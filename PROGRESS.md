@@ -18,5 +18,10 @@ Status: implementing
 - [ ] M6 — Config, SARIF, polish, release prep
 
 ## Follow-ups (non-blocking review findings, ideas)
+- M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
+- M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
+- M0 security: `Cli.main` prints `ex.Message` unsanitized. Apply `Text.sanitizeForTerminal` (M1) at the CLI boundary once it exists.
+- M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
+- M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
 
 ## Notes for the next session

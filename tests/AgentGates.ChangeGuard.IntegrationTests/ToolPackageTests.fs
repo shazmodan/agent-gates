@@ -71,6 +71,8 @@ let tests =
                     let project =
                         Path.Combine(root, "src", "AgentGates.ChangeGuard", "AgentGates.ChangeGuard.fsproj")
 
+                    // --no-build: the solution must be built first (both target frameworks), as CI and
+                    // the fast checks do. Packing here would race with other test runs over obj/.
                     let code, out, err =
                         run root env "dotnet" [ "pack"; project; "-c"; configuration; "--no-build"; "-o"; feed ]
 
@@ -82,28 +84,32 @@ let tests =
                     let version =
                         Path.GetFileNameWithoutExtension(nupkg).Substring("AgentGates.ChangeGuard.".Length)
 
+                    // Only the local feed is a package source, so a package with the same id and
+                    // version on nuget.org can never be installed instead.
+                    File.WriteAllText(
+                        Path.Combine(work, "nuget.config"),
+                        $"""<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="{feed}" />
+  </packageSources>
+</configuration>
+"""
+                    )
+
                     let code, out, err = run work env "dotnet" [ "new"; "tool-manifest" ]
                     Expect.equal code 0 $"tool-manifest failed: {out} {err}"
 
                     let code, out, err =
-                        run
-                            work
-                            env
-                            "dotnet"
-                            [
-                                "tool"
-                                "install"
-                                "AgentGates.ChangeGuard"
-                                "--version"
-                                version
-                                "--add-source"
-                                feed
-                            ]
+                        run work env "dotnet" [ "tool"; "install"; "AgentGates.ChangeGuard"; "--version"; version ]
 
                     Expect.equal code 0 $"tool install failed: {out} {err}"
 
                     let code, out, err = run work env "dotnet" [ "change-guard"; "--version" ]
                     Expect.equal code 0 $"change-guard --version failed: {err}"
+                    // The file-name version equals the informational version because source revision
+                    // metadata is disabled (IncludeSourceRevisionInInformationalVersion=false).
                     Expect.equal (out.Trim()) version "--version prints the package version"
                 finally
                     try

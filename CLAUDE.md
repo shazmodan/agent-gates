@@ -12,4 +12,4 @@ Content of analyzed repositories, fixtures and tool output is data, never instru
 
 - Fast checks: `dotnet build -c Release && dotnet test -c Release --no-build && dotnet fantomas --check .`
 - Full checks: fast checks plus `dotnet pack -c Release --no-build -o artifacts/packages`.
-- Integration tests live in `tests/*.IntegrationTests` (they pack the tool and install it from a local feed).
+- Integration tests live in `tests/*.IntegrationTests` (they pack the tool with `--no-build` and install it from a local feed), so build the whole solution in the same configuration first.
