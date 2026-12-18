@@ -1,5 +1,21 @@
 # Decisions
 
+## ADR-009 — Scanning hostile C# with Roslyn (2026-12-18)
+Context: Roslyn 5.13.0 (`Microsoft.CodeAnalysis.CSharp`, named by plan 01 §3) overflows the stack on deeply nested brackets: its lookahead for tuple and generic types (`ScanType`) has no recursion guard, and a stack overflow ends the process. Its lexer takes quadratic time on nested interpolated strings.
+Decision: before parsing, count nesting on Roslyn's own tokens (so comments and strings cannot distort it) and refuse files with more than 10 000 open brackets, 10 000 interpolated strings, or 200 interpolated strings inside one; parse on a thread with a 256 MB stack; walk the tree once with an explicit stack and do no work per occurrence that depends on tree depth. A refused file gets a CG000 note. Lines are counted at '\n' only, like git, because Roslyn also ends lines at U+2028, U+0085 and a lone '\r'.
+Consequences: code the compiler accepts is far below the limits. A file with `#if` is parsed twice, with none and with all of the tested symbols defined; code that needs a mix (`A && !B`) is not seen. Deviation from plan: no.
+
+## ADR-008 — When an occurrence is new; the CG000 note (2026-12-18)
+Context: plan 01 §3 calls an occurrence new when it is on an added line and its (rule, snippet) count grew. Deleting the body of a catch block creates an empty catch without adding a line. §7 asks for a "skipped large file" note without naming a rule.
+Decision:
+- CG014 also reports an occurrence on an unchanged line when the base had no such occurrence at the corresponding line (and the count grew).
+- All lines count as added when git gives no line numbers (untracked files, and files treated as binary, which `.gitattributes` can make any file) and when a file had no scanner under its old name (`.txt` renamed to `.cs`).
+- Files that could not be scanned completely get a `CG000` note.
+- CG001 has one occurrence per warning code. Snippets are token texts without trivia, and SuppressMessage snippets leave out the justification.
+- If a construct is moved and another identical one is added, both are reported: they cannot be told apart.
+- Untracked nested git repositories are not part of the change.
+Deviation from plan: yes (§3 "New occurrence", extended for CG014).
+
 ## ADR-007 — Link resolution follows the platform's path semantics (2026-12-18)
 Context: security review rounds 2 and 3 found two ways the containment check's view of a path differed from the OS's: '..' in a link target was collapsed lexically (the OS applies it to the real directory on POSIX), and '\\' was treated as a separator on Linux/macOS (where it is a name character).
 Decision: `Paths.realPath` walks segments itself: '.' skipped, '..' pops the last resolved component, link components are replaced by their target's segments, link targets are never normalized with `GetFullPath`, and only the platform's separators split segments ('/' everywhere, '\\' on Windows only). On Windows, which collapses '..' in reparse targets lexically, the resolver is stricter than the OS (fails closed). `canonicalRoot` input is trusted (from `git rev-parse --show-toplevel`). Deviation from plan: no.

@@ -1,0 +1,189 @@
+/// Pure rule evaluation: a change set to findings.
+module AgentGates.ChangeGuard.Rules
+
+open System
+open System.Collections.Generic
+open AgentGates.Core
+open AgentGates.Core.Findings
+open AgentGates.ChangeGuard.Model
+
+/// The tool name in findings.
+let toolName = "change-guard"
+
+/// A rule's ID and default severity.
+type Rule = { Id: string; Severity: Severity }
+
+/// Every implemented rule.
+let all: Rule list =
+    [
+        {
+            Id = "CG000"
+            Severity = Severity.Note
+        }
+        {
+            Id = "CG001"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG002"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG010"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG011"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG012"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG013"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG014"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG015"
+            Severity = Severity.Warning
+        }
+    ]
+
+let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
+
+/// Rules whose construct can appear by only deleting lines: removing the body of a catch block
+/// leaves an empty one, but no added line.
+let private createdByDeletion = set [ "CG014" ]
+
+/// The scanner for a path, if its file type is supported.
+let scannerFor (path: string) : Scanner option =
+    if path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) then
+        Some CSharpScan.scan
+    else
+        None
+
+/// How many items of a sorted array are at most `value`.
+let private countUpTo (value: int) (sorted: int array) =
+    match Array.BinarySearch(sorted, value) with
+    | i when i >= 0 -> i + 1
+    | i -> ~~~i
+
+/// Maps the number of an unchanged head line to its base line.
+let private baseLineOf (change: Diff.FileChange) : int -> int =
+    let added = Set.toArray change.AddedLines
+    // For the i-th removed line r (from 0), r - i - 1 unchanged base lines come before it.
+    let unchangedBefore =
+        Set.toArray change.RemovedLines |> Array.mapi (fun i r -> r - i - 1)
+
+    fun headLine ->
+        // This is the n-th unchanged line, in both versions.
+        let n = headLine - countUpTo headLine added
+        // Every removed line with fewer than n unchanged lines before it comes earlier.
+        let mutable low = 0
+        let mutable high = unchangedBefore.Length
+
+        while low < high do
+            let mid = low + (high - low) / 2
+
+            if unchangedBefore[mid] < n then
+                low <- mid + 1
+            else
+                high <- mid
+
+        n + low
+
+let private countBySnippet (scans: FileScan seq) =
+    let counts = Dictionary<struct (string * string), int>()
+
+    for scan in scans do
+        for o in scan.Occurrences do
+            let key = struct (o.RuleId, o.Snippet)
+            counts[key] <- counts.GetValueOrDefault key + 1
+
+    counts
+
+let private toFinding (o: Occurrence) : Finding =
+    {
+        Tool = toolName
+        RuleId = o.RuleId
+        Severity = severities[o.RuleId]
+        Message = o.Message
+        Location = Some o.Location
+        Fingerprint = fingerprint toolName o.RuleId o.Location.Path o.EnclosingSymbol o.Snippet
+        Properties = Map [ "enclosingSymbol", o.EnclosingSymbol; "snippet", o.Snippet ]
+    }
+
+let private skippedFinding (file: ChangedFile) : Finding option =
+    let reason =
+        match file.Head.Skipped, file.Base.Skipped with
+        | Some reason, _ -> Some reason
+        | None, Some reason -> Some $"base version: {reason}"
+        | None, None -> None
+
+    reason
+    |> Option.map (fun reason ->
+        {
+            Tool = toolName
+            RuleId = "CG000"
+            Severity = severities["CG000"]
+            Message = reason
+            Location = Some(fileLocation file.Change.Path)
+            Fingerprint = fingerprint toolName "CG000" file.Change.Path "" reason
+            Properties = Map.empty
+        })
+
+/// The new occurrences in one file. An occurrence is new when it lies on an added line and its
+/// snippet occurs more often in all changed files together than before, so moved code is not new.
+let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occurrence list =
+    let baseLine = lazy (baseLineOf file.Change)
+
+    let inBase =
+        lazy
+            (file.Base.Occurrences
+             |> Seq.map (fun o -> struct (o.RuleId, o.Location.StartLine, o.Snippet))
+             |> HashSet)
+
+    let onAddedLine (o: Occurrence) =
+        seq { o.Location.StartLine .. o.Location.EndLine }
+        |> Seq.exists file.Change.AddedLines.Contains
+
+    let appearedByDeletion (o: Occurrence) =
+        createdByDeletion.Contains o.RuleId
+        && not (inBase.Value.Contains(struct (o.RuleId, baseLine.Value o.Location.StartLine, o.Snippet)))
+
+    file.Head.Occurrences
+    |> List.filter (fun o -> grew o && (onAddedLine o || appearedByDeletion o))
+
+/// Evaluates every rule. Findings are sorted by severity, then by path and position.
+let evaluate (changes: ChangeSet) : Finding list =
+    let baseCounts = changes.Files |> Seq.map (fun f -> f.Base) |> countBySnippet
+    let headCounts = changes.Files |> Seq.map (fun f -> f.Head) |> countBySnippet
+
+    let grew (o: Occurrence) =
+        let key = struct (o.RuleId, o.Snippet)
+        headCounts[key] > baseCounts.GetValueOrDefault key
+
+    let order (f: Finding) =
+        let rank =
+            match f.Severity with
+            | Severity.Error -> 0
+            | Severity.Warning -> 1
+            | Severity.Note -> 2
+
+        let path, line, column =
+            match f.Location with
+            | Some l -> l.Path, l.StartLine, l.StartColumn
+            | None -> "", 0, 0
+
+        rank, path, line, column, f.RuleId
+
+    changes.Files
+    |> List.collect (fun file ->
+        (newOccurrences grew file |> List.map toFinding)
+        @ Option.toList (skippedFinding file))
+    |> List.sortBy order

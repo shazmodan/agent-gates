@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M2 — Rule engine and C# rules (next)
-Status: not started
+Milestone: plan 01 M2 — Rule engine and C# rules (branch feature/m2-csharp-rules)
+Status: in review (round 1)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -18,6 +18,10 @@ Status: not started
   - [x] T1.5 Paths and Text.sanitizeForTerminal
   - [x] T1.6 FixtureRepo (tests/AgentGates.TestSupport)
 - [ ] M2 — Rule engine and C# rules
+  - [x] T2.1 Model, Collect, Rules.evaluate
+  - [x] T2.2 CSharpScan for CG001, CG002, CG010–CG015
+  - [x] T2.3 Text renderer, `--format json`
+  - [x] T2.4 docs/rules (plus CG000, ADR-008)
 - [ ] M3 — F# rules
 - [ ] M4 — Test integrity
 - [ ] M5 — MSBuild, editorconfig, dependencies, change shape
@@ -26,7 +30,6 @@ Status: not started
 ## Follow-ups (non-blocking review findings, ideas)
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
-- M0 security: `Cli.main` prints `ex.Message` unsanitized. `Text.sanitizeForTerminal` exists since M1; apply it at the CLI boundary in M2 when the CLI starts reading repositories.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
 
