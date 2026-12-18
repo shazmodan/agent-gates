@@ -18,6 +18,10 @@
     <Compile Include="Sarif.fs" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AgentGates.TestSupport" />
+    <InternalsVisibleTo Include="AgentGates.Core.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="MinVer" PrivateAssets="all" />
   </ItemGroup>
 </Project>

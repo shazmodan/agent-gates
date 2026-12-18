@@ -39,13 +39,16 @@ let validateRef (ref: string) : Result<string, GitError> =
         Error(InvalidRef ref)
     elif ref.Contains ".." then
         Error(InvalidRef ref)
+    elif ref.Contains ':' then
+        Error(InvalidRef ref)
     elif ref |> Seq.exists (fun c -> Char.IsWhiteSpace c || Char.IsControl c) then
         Error(InvalidRef ref)
     else
         Ok ref
 
+/// A full SHA-1 (40) or SHA-256 (64) object name.
 let private isSha (s: string) =
-    s.Length >= 40 && s |> Seq.forall Uri.IsHexDigit
+    (s.Length = 40 || s.Length = 64) && s |> Seq.forall Uri.IsHexDigit
 
 /// Arguments placed before every git subcommand.
 let private baseArgs () =
@@ -71,11 +74,22 @@ let private baseArgs () =
         "diff.ignoreSubmodules=all"
         "-c"
         "core.quotePath=true"
+        // The output format must not depend on user or repository config (Diff.parse reads it).
+        "-c"
+        "diff.noprefix=false"
+        "-c"
+        "diff.mnemonicPrefix=false"
+        "-c"
+        "diff.relative=false"
+        "-c"
+        "color.ui=false"
     ]
 
 let private environment: Process.EnvironmentSpec =
     {
-        Base = Process.Inherit
+        // Minimal environment: CI secrets never reach git. Global git config (under HOME) belongs
+        // to the machine's owner and is trusted; system config is skipped.
+        Base = Process.Minimal
         // Inherited GIT_* variables (GIT_DIR, GIT_EXTERNAL_DIFF, GIT_CONFIG_PARAMETERS, …) could
         // redirect or extend what git runs.
         RemovePrefixes = [ "GIT_" ]
@@ -105,6 +119,9 @@ let private withDiffHardening (args: string list) =
         command :: flags @ (rest |> List.filter (fun a -> not (List.contains a flags)))
     | _ -> args
 
+/// Longest stderr kept in a GitFailed error.
+let private maxErrorText = 4096
+
 let private runIn (workDir: string) (extra: string list) (args: string list) =
     async {
         let spec =
@@ -114,6 +131,12 @@ let private runIn (workDir: string) (extra: string list) (args: string list) =
 
         match! Process.run spec with
         | Error e -> return Error(GitProcess e)
+        | Ok r when r.StdErr.Length > maxErrorText ->
+            return
+                Ok
+                    { r with
+                        StdErr = r.StdErr.Substring(0, maxErrorText) + "…"
+                    }
         | Ok r -> return Ok r
     }
 
@@ -130,8 +153,9 @@ let exec (repo: Repo) (args: string list) : Async<Result<string, GitError>> =
     }
 
 /// Runs a hardened git command in a directory that need not be a repository yet (e.g. `init`).
-/// Prefer `exec` with an opened `Repo`, which also neutralizes the repository's filter drivers.
-let execIn (directory: string) (args: string list) : Async<Result<string, GitError>> =
+/// It does not neutralize filter drivers, so it is internal (tests use it to build fixtures);
+/// tools use `exec` with an opened `Repo`.
+let internal execIn (directory: string) (args: string list) : Async<Result<string, GitError>> =
     async {
         match! runIn directory [] args with
         | Error e -> return Error e
@@ -139,10 +163,13 @@ let execIn (directory: string) (args: string list) : Async<Result<string, GitErr
         | Ok r -> return Ok r.StdOut
     }
 
+/// Driver names from `git config -z --get-regexp` output (records "key\nvalue\0"), so names
+/// containing spaces are found too.
 let private filterDriverNames (configOutput: string) =
-    Text.splitLines configOutput
-    |> List.choose (fun line ->
-        let key = (line.Split(' ', 2)[0])
+    configOutput.Split('\000', StringSplitOptions.RemoveEmptyEntries)
+    |> List.ofArray
+    |> List.choose (fun record ->
+        let key = record.Split('\n', 2)[0]
 
         if key.StartsWith "filter." && key.LastIndexOf '.' > "filter.".Length then
             Some(key.Substring("filter.".Length, key.LastIndexOf '.' - "filter.".Length))
@@ -161,7 +188,7 @@ let openRepo (startDirectory: string) : Async<Result<Repo, GitError>> =
         | Ok r ->
             let root = Paths.canonicalRoot (r.StdOut.Trim())
 
-            match! runIn root [] [ "config"; "--get-regexp"; @"^filter\." ] with
+            match! runIn root [] [ "config"; "-z"; "--get-regexp"; @"^filter\." ] with
             | Error e -> return Error e
             | Ok c when c.ExitCode <> 0 && c.ExitCode <> 1 -> return Error(GitFailed("config", c.ExitCode, c.StdErr))
             | Ok c ->
@@ -229,7 +256,16 @@ type NameStatus =
         OldPath: RepoPath option
     }
 
-let private diffArgs = [ "diff"; "--no-color"; "--ignore-submodules=all" ]
+let private diffArgs =
+    [
+        "diff"
+        "--no-color"
+        "--ignore-submodules=all"
+        "--no-relative"
+        "--src-prefix=a/"
+        "--dst-prefix=b/"
+        "--inter-hunk-context=0"
+    ]
 
 let private requireSha (sha: string) =
     if isSha sha then Ok sha else Error(InvalidRef sha)
@@ -240,7 +276,7 @@ let private headArgs (head: string option) =
     | Some h -> requireSha h |> Result.map List.singleton
 
 let private toRepoPaths (raw: string list) =
-    let parsed = raw |> List.map Paths.repoPath
+    let parsed = raw |> List.map Paths.ofGitPath
 
     match
         parsed
@@ -282,7 +318,7 @@ let nameStatus (repo: Repo) (baseSha: string) (headSha: string option) : Async<R
                         | Ok _ -> Error(GitFailed("diff", 0, "unexpected rename record"))
                         | Error e -> Error e
                     | status :: path :: rest when status.Length > 0 ->
-                        match Paths.repoPath path with
+                        match Paths.ofGitPath path with
                         | Ok p ->
                             parse
                                 ({

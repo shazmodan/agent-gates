@@ -55,8 +55,12 @@ let private arr (items: JsonNode seq) : JsonNode =
 
     a
 
+/// A repository-relative path as a relative URI reference: each segment percent-encoded.
+let private toUri (path: string) =
+    path.Split '/' |> Array.map Uri.EscapeDataString |> String.concat "/"
+
 let private location (l: Location) : JsonNode =
-    let artifact = obj [ "uri", str l.Path; "uriBaseId", str "%SRCROOT%" ]
+    let artifact = obj [ "uri", str (toUri l.Path); "uriBaseId", str "%SRCROOT%" ]
 
     let physical =
         if l.StartLine >= 1 then
@@ -321,17 +325,30 @@ let private readRun (runNode: JsonNode) : ReadRun =
         Findings = findings
     }
 
+/// Largest SARIF text `read` accepts (characters).
+[<Literal>]
+let MaxSarifLength = 100_000_000
+
 /// Reads a SARIF log tolerantly: missing optional parts get defaults (level → rule default →
 /// warning; message → markdown → empty). Fails only when the text is not JSON or has no runs array.
+/// Relative URIs are percent-decoded; `file:` URIs become local paths. Paths are NOT checked
+/// for containment here: callers map them against the repository root (`Paths.toRepoPath` /
+/// `Paths.repoPath`) and must reject what fails.
 let read (json: string) : Result<ReadRun list, string> =
-    try
-        let options = JsonNodeOptions(PropertyNameCaseInsensitive = false)
+    if isNull json || json.Length > MaxSarifLength then
+        Error $"could not read SARIF: input missing or larger than {MaxSarifLength} characters"
+    else
+        try
+            let options = JsonNodeOptions(PropertyNameCaseInsensitive = false)
 
-        let doc =
-            JsonNode.Parse(json, Nullable options, JsonDocumentOptions(MaxDepth = 128))
+            let doc =
+                JsonNode.Parse(json, Nullable options, JsonDocumentOptions(MaxDepth = 128))
 
-        match doc |> Option.ofObj |> Option.bind (prop "runs") with
-        | Some(:? JsonArray as runs) -> Ok(runs |> Seq.filter (isNull >> not) |> Seq.map readRun |> List.ofSeq)
-        | _ -> Error "could not read SARIF: no 'runs' array"
-    with :? JsonException as ex ->
-        Error $"could not read SARIF: {ex.Message}"
+            match doc |> Option.ofObj |> Option.bind (prop "runs") with
+            | Some(:? JsonArray as runs) -> Ok(runs |> Seq.filter (isNull >> not) |> Seq.map readRun |> List.ofSeq)
+            | _ -> Error "could not read SARIF: no 'runs' array"
+        with
+        | :? JsonException as ex -> Error $"could not read SARIF: {Text.sanitizeForTerminal ex.Message}"
+        | :? InvalidOperationException as ex -> Error $"could not read SARIF: {Text.sanitizeForTerminal ex.Message}"
+        | :? FormatException as ex -> Error $"could not read SARIF: {Text.sanitizeForTerminal ex.Message}"
+        | :? ArgumentException as ex -> Error $"could not read SARIF: {Text.sanitizeForTerminal ex.Message}"

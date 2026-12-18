@@ -126,6 +126,40 @@ let private applyEnvironment (env: IDictionary<string, string>) (spec: Environme
     for (key, value) in spec.Set do
         env[key] <- value
 
+/// Resolves a bare executable name to an absolute path using only absolute PATH entries, so a
+/// program in the current directory (or a relative PATH entry) can never be picked up. On Windows,
+/// a name without an extension is looked up with ".exe". A name containing a directory separator
+/// must already be absolute. Returns None when nothing suitable is found.
+let resolveExecutable (pathVariable: string) (fileName: string) : string option =
+    let hasDirectory = fileName.Contains '/' || fileName.Contains '\\'
+
+    if hasDirectory then
+        if Path.IsPathFullyQualified fileName && File.Exists fileName then
+            Some fileName
+        else
+            None
+    else
+        let candidates =
+            if OperatingSystem.IsWindows() && not (Path.HasExtension fileName) then
+                [ fileName + ".exe" ]
+            else
+                [ fileName ]
+
+        let isExecutable (full: string) =
+            File.Exists full
+            && (OperatingSystem.IsWindows()
+                || (File.GetUnixFileMode full
+                    &&& (UnixFileMode.UserExecute
+                         ||| UnixFileMode.GroupExecute
+                         ||| UnixFileMode.OtherExecute))
+                   <> UnixFileMode.None)
+
+        (if isNull pathVariable then "" else pathVariable).Split(Path.PathSeparator)
+        |> Seq.map (fun d -> d.Trim().Trim('"'))
+        |> Seq.filter (fun d -> d.Length > 0 && Path.IsPathFullyQualified d)
+        |> Seq.collect (fun d -> candidates |> Seq.map (fun c -> Path.Combine(d, c)))
+        |> Seq.tryFind isExecutable
+
 /// Reads a stream fully, up to `limit` bytes; returns the bytes and whether the limit was hit.
 let private readCapped (stream: Stream) (limit: int) (onExceeded: unit -> unit) : Task<byte array * bool> =
     task {
@@ -165,114 +199,138 @@ let run (spec: ProcessSpec) : Async<Result<ProcessResult, ProcessError>> =
     async {
         let! cancel = Async.CancellationToken
 
-        let psi =
-            ProcessStartInfo(
-                spec.FileName,
-                WorkingDirectory = spec.WorkingDirectory,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                CreateNoWindow = true
-            )
+        match resolveExecutable (Environment.GetEnvironmentVariable "PATH") spec.FileName with
+        | None -> return Error(StartFailed(spec.FileName, "executable not found on PATH (absolute entries only)"))
+        | Some executable ->
 
-        for a in spec.Arguments do
-            psi.ArgumentList.Add a
+            let psi =
+                ProcessStartInfo(
+                    executable,
+                    WorkingDirectory = spec.WorkingDirectory,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    RedirectStandardInput = true,
+                    CreateNoWindow = true
+                )
 
-        applyEnvironment psi.Environment spec.Environment
+            for a in spec.Arguments do
+                psi.ArgumentList.Add a
 
-        let started =
-            try
-                let p = new Process(StartInfo = psi)
+            applyEnvironment psi.Environment spec.Environment
+            // Windows: children must not search their current directory for programs either.
+            psi.Environment["NoDefaultCurrentDirectoryInExePath"] <- "1"
 
-                if p.Start() then
-                    Ok p
-                else
-                    p.Dispose()
-                    Error(StartFailed(spec.FileName, "the process did not start"))
-            with
-            | :? ComponentModel.Win32Exception as ex -> Error(StartFailed(spec.FileName, ex.Message))
-            | :? IOException as ex -> Error(StartFailed(spec.FileName, ex.Message))
-            | :? InvalidOperationException as ex -> Error(StartFailed(spec.FileName, ex.Message))
+            let started =
+                try
+                    let p = new Process(StartInfo = psi)
 
-        match started with
-        | Error e -> return Error e
-        | Ok p ->
-            use p = p
-            let stopwatch = Stopwatch.StartNew()
-            let pid = p.Id
-            let overflow = ref false
+                    if p.Start() then
+                        Ok p
+                    else
+                        p.Dispose()
+                        Error(StartFailed(spec.FileName, "the process did not start"))
+                with
+                | :? ComponentModel.Win32Exception as ex -> Error(StartFailed(spec.FileName, ex.Message))
+                | :? IOException as ex -> Error(StartFailed(spec.FileName, ex.Message))
+                | :? InvalidOperationException as ex -> Error(StartFailed(spec.FileName, ex.Message))
 
-            let onExceeded () =
-                overflow.Value <- true
-                killTree p
+            match started with
+            | Error e -> return Error e
+            | Ok p ->
+                use p = p
+                let stopwatch = Stopwatch.StartNew()
+                let pid = p.Id
+                let overflow = ref false
 
-            let stdoutTask =
-                readCapped p.StandardOutput.BaseStream spec.MaxOutputBytes onExceeded
+                let onExceeded () =
+                    overflow.Value <- true
+                    killTree p
 
-            let stderrTask =
-                readCapped p.StandardError.BaseStream spec.MaxOutputBytes onExceeded
+                let stdoutTask =
+                    readCapped p.StandardOutput.BaseStream spec.MaxOutputBytes onExceeded
 
-            try
-                match spec.StandardInput with
-                | Some input -> do! p.StandardInput.WriteAsync input |> Async.AwaitTask
-                | None -> ()
+                let stderrTask =
+                    readCapped p.StandardError.BaseStream spec.MaxOutputBytes onExceeded
 
-                p.StandardInput.Close()
-            with :? IOException ->
-                () // the child exited without reading its input
+                use timeout = new CancellationTokenSource(spec.Timeout)
+                use linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancel)
 
-            use timeout = new CancellationTokenSource(spec.Timeout)
-            use linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancel)
-
-            let! exited =
-                async {
-                    try
-                        do! p.WaitForExitAsync(linked.Token) |> Async.AwaitTask
-                        return true
-                    with
-                    | :? OperationCanceledException -> return false
-                    | :? AggregateException as ex when (ex.InnerException :? OperationCanceledException) -> return false
-                }
-
-            if not exited then
-                killTree p
-                p.WaitForExit()
-
-            // Pipes close once the tree is gone. A grandchild that outlives the child can keep them
-            // open, so wait for the output only as long as the timeout still allows.
-            let remaining = max (TimeSpan.FromSeconds 1.0) (spec.Timeout - stopwatch.Elapsed)
-
-            let! drained =
-                async {
-                    try
+                // Writing stdin is bounded by the same timeout and cancellation.
+                try
+                    match spec.StandardInput with
+                    | Some input ->
                         do!
-                            Task.WhenAll(stdoutTask :> Task, stderrTask :> Task).WaitAsync(remaining)
+                            p.StandardInput.BaseStream
+                                .WriteAsync(ReadOnlyMemory(UTF8Encoding(false).GetBytes input), linked.Token)
+                                .AsTask()
                             |> Async.AwaitTask
+                    | None -> ()
 
-                        return true
-                    with
-                    | :? TimeoutException -> return false
-                    | :? AggregateException as ex when (ex.InnerException :? TimeoutException) -> return false
-                }
+                    p.StandardInput.Close()
+                with
+                | :? IOException -> () // the child exited without reading its input
+                | :? OperationCanceledException -> ()
+                | :? AggregateException as ex when
+                    (ex.InnerException :? OperationCanceledException
+                     || ex.InnerException :? IOException)
+                    ->
+                    ()
 
-            let stdoutBytes = if drained then fst stdoutTask.Result else [||]
-            let stderrBytes = if drained then fst stderrTask.Result else [||]
+                let! exited =
+                    async {
+                        try
+                            do! p.WaitForExitAsync(linked.Token) |> Async.AwaitTask
+                            return true
+                        with
+                        | :? OperationCanceledException -> return false
+                        | :? AggregateException as ex when (ex.InnerException :? OperationCanceledException) ->
+                            return false
+                    }
 
-            if not exited && cancel.IsCancellationRequested then
-                return Error(Cancelled spec.FileName)
-            elif not exited || not drained then
-                return Error(TimedOut(spec.FileName, spec.Timeout, pid))
-            elif overflow.Value then
-                return Error(OutputLimitExceeded(spec.FileName, spec.MaxOutputBytes))
-            else
-                return
-                    Ok
-                        {
-                            ExitCode = p.ExitCode
-                            StdOut = decode stdoutBytes
-                            StdErr = decode stderrBytes
-                            Duration = stopwatch.Elapsed
-                            ProcessId = pid
-                        }
+                if not exited then
+                    killTree p
+                    p.WaitForExit()
+
+                // Pipes close once the tree is gone. A grandchild that outlives the child can keep them
+                // open, so wait for the output only as long as the timeout still allows.
+                let remaining = max (TimeSpan.FromSeconds 1.0) (spec.Timeout - stopwatch.Elapsed)
+
+                let! drained =
+                    async {
+                        try
+                            do!
+                                Task.WhenAll(stdoutTask :> Task, stderrTask :> Task).WaitAsync(remaining)
+                                |> Async.AwaitTask
+
+                            return true
+                        with
+                        | :? TimeoutException -> return false
+                        | :? AggregateException as ex when (ex.InnerException :? TimeoutException) -> return false
+                    }
+
+                if not drained then
+                    // The child exited but something (a grandchild) still holds its pipes. Kill what
+                    // is still reachable; see PROGRESS follow-ups for orphaned grandchildren.
+                    killTree p
+
+                let stdoutBytes = if drained then fst stdoutTask.Result else [||]
+                let stderrBytes = if drained then fst stderrTask.Result else [||]
+
+                if not exited && cancel.IsCancellationRequested then
+                    return Error(Cancelled spec.FileName)
+                elif not exited || not drained then
+                    return Error(TimedOut(spec.FileName, spec.Timeout, pid))
+                elif overflow.Value then
+                    return Error(OutputLimitExceeded(spec.FileName, spec.MaxOutputBytes))
+                else
+                    return
+                        Ok
+                            {
+                                ExitCode = p.ExitCode
+                                StdOut = decode stdoutBytes
+                                StdErr = decode stderrBytes
+                                Duration = stopwatch.Elapsed
+                                ProcessId = pid
+                            }
     }

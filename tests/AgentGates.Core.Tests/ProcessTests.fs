@@ -53,6 +53,41 @@ let tests =
                 | Ok r -> Expect.equal (r.StdOut.Trim()) ("'" + arg.Replace("'", "'\\''") + "'") "one literal argument"
                 | Error e -> failtestf "%A" e
 
+            testCase "executables resolve only from absolute PATH entries, never relative ones or the current directory"
+            <| fun () ->
+                let dir = tempDirectory "agent-gates-path"
+
+                try
+                    let name = "agent-gates-fake-tool"
+
+                    let file =
+                        Path.Combine(dir, (if OperatingSystem.IsWindows() then name + ".exe" else name))
+
+                    File.WriteAllText(file, "")
+
+                    if not (OperatingSystem.IsWindows()) then
+                        File.SetUnixFileMode(file, UnixFileMode.UserRead ||| UnixFileMode.UserExecute)
+
+                    let relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), dir)
+                    let sep = string Path.PathSeparator
+
+                    Expect.equal
+                        (Process.resolveExecutable (String.concat sep [ "."; ""; relative ]) name)
+                        None
+                        "relative entries ignored"
+
+                    Expect.equal
+                        (Process.resolveExecutable (String.concat sep [ "."; relative; dir ]) name)
+                        (Some file)
+                        "absolute entry used"
+
+                    Expect.equal
+                        (Process.resolveExecutable dir ("." + string Path.DirectorySeparatorChar + name))
+                        None
+                        "relative path name refused"
+                finally
+                    deleteTree dir
+
             testCase "a missing executable is StartFailed"
             <| fun () ->
                 match runSync (Process.spec "agent-gates-no-such-program" [] (Path.GetTempPath())) with
@@ -86,7 +121,7 @@ let tests =
                         Expect.isFalse (isRunning grandchild) "grandchild is gone"
                     | other -> failtestf "expected TimedOut, got %A" other
                 finally
-                    deleteTree dir
+                    deleteTreeWithRetry dir
 
             testCase "output above the cap is OutputLimitExceeded"
             <| fun () ->

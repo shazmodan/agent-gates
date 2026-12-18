@@ -111,6 +111,27 @@ let tests =
                     Expect.equal run.Rules[0].HelpText (Some "Remove the suppression and fix the warning.") "help text"
                 | other -> failtestf "%A" other
 
+            testCase "paths with %, spaces, #, ? and Unicode round-trip and are written as valid URI references"
+            <| fun () ->
+                let names = [ "a%20b.txt"; "dir with space/x#1?.cs"; "café/日本.fs"; "a%2e%2e/x" ]
+
+                let run =
+                    { sampleRun with
+                        Findings =
+                            names
+                            |> List.map (fun n -> finding "CG010" Severity.Warning (Some(fileLocation n)) Map.empty)
+                    }
+
+                let json = Sarif.write [ run ]
+
+                for n in names do
+                    Expect.isFalse (json.Contains($"\"{n}\"")) $"raw path {n} is encoded"
+
+                match Sarif.read json with
+                | Ok [ back ] ->
+                    Expect.equal (back.Findings |> List.map (fun f -> f.Location.Value.Path)) names "decoded back"
+                | other -> failtestf "%A" other
+
             testCase "read tolerates missing optional parts"
             <| fun () ->
                 let minimal =

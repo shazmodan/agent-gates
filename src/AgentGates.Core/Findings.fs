@@ -47,11 +47,17 @@ type Finding =
         Properties: Map<string, string>
     }
 
-/// First 16 hex characters of SHA-256 over `tool|ruleId|path|enclosingSymbol|normalizedSnippet`.
+/// First 16 hex characters of SHA-256 over `tool|ruleId|path|enclosingSymbol|normalizedSnippet`,
+/// each field length-prefixed so that no two different field tuples can produce the same input.
 /// Line numbers are deliberately not part of it.
 let fingerprint (tool: string) (ruleId: string) (path: string) (enclosingSymbol: string) (snippet: string) : string =
+    let fields =
+        [| tool; ruleId; path; enclosingSymbol; Text.normalizeWhitespace snippet |]
+
     let input =
-        String.Join("|", [| tool; ruleId; path; enclosingSymbol; Text.normalizeWhitespace snippet |])
+        fields
+        |> Array.map (fun f -> let f = (if isNull f then "" else f) in $"{f.Length}:{f}")
+        |> String.concat "|"
 
     let hash = SHA256.HashData(Encoding.UTF8.GetBytes input)
     Convert.ToHexString(hash).Substring(0, 16).ToLowerInvariant()

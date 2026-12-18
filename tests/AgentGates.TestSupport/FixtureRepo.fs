@@ -22,6 +22,22 @@ let deleteTree (dir: string) =
 
         Directory.Delete(dir, true)
 
+/// Deletes a directory tree, retrying for up to 10 s while files are still in use (on Windows a
+/// killed process releases its working directory and files a moment after it exits).
+let deleteTreeWithRetry (dir: string) =
+    let deadline = DateTime.UtcNow.AddSeconds 10.0
+
+    let rec attempt () =
+        try
+            deleteTree dir
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException when DateTime.UtcNow < deadline ->
+            Threading.Thread.Sleep 200
+            attempt ()
+
+    attempt ()
+
 /// A new temporary directory under the system temp path.
 let tempDirectory (prefix: string) =
     let dir = Path.Combine(Path.GetTempPath(), $"{prefix}-{Guid.NewGuid():N}")

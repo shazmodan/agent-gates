@@ -84,13 +84,49 @@ let tests =
                 Expect.equal (untracked |> List.map (fun p -> p.Value)) [ "café.txt" ] "untracked, Unicode name intact"
 
                 let diff = Git.unifiedDiff repo mb None [ rp "keep.txt" ] |> sync |> ok "diff"
-                let parsed = Diff.parse diff |> List.exactlyOne
+
+                let parsed =
+                    (match Diff.parse diff with
+                     | Ok c -> c
+                     | Error e -> failtest e)
+                    |> List.exactlyOne
+
                 Expect.equal parsed.AddedLines (set [ 2; 4 ]) "added lines"
                 Expect.equal parsed.RemovedLines (set [ 2 ]) "removed lines"
 
                 Expect.equal (Git.showFile repo mb (rp "keep.txt") |> sync |> ok "show") "1\n2\n3\n" "base content"
                 Expect.isTrue (Git.isTracked repo (rp "keep.txt") |> sync |> ok "tracked") "tracked"
                 Expect.isFalse (Git.isTracked repo (rp "café.txt") |> sync |> ok "untracked") "not tracked"
+
+            testCase "diff output is unaffected by repository diff config (prefixes, relative, hunk merging, colour)"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("sub/f.txt", "1\n2\n3\n4\n5\n6\n")
+                let b = fx.Commit "base"
+                fx.Write("sub/f.txt", "X\n2\n3\n4\n5\nY\n")
+
+                for key, value in
+                    [
+                        "diff.mnemonicPrefix", "true"
+                        "diff.noprefix", "true"
+                        "diff.relative", "true"
+                        "diff.interHunkContext", "10"
+                        "diff.renames", "false"
+                        "color.ui", "always"
+                    ] do
+                    fx.Git [ "config"; key; value ] |> ignore
+
+                let repo = fx.Open()
+
+                match Diff.parse (Git.unifiedDiff repo b None [] |> sync |> ok "diff") with
+                | Ok [ fc ] ->
+                    Expect.equal fc.Path "sub/f.txt" "path with a/ b/ prefixes stripped"
+                    Expect.equal fc.AddedLines (set [ 1; 6 ]) "hunks not merged across unchanged lines"
+                    Expect.equal fc.RemovedLines (set [ 1; 6 ]) "removed"
+                | other -> failtestf "%A" other
+
+                let names = Git.nameStatus repo b None |> sync |> ok "nameStatus"
+                Expect.equal (names |> List.map (fun n -> n.Path.Value)) [ "sub/f.txt" ] "name-status path"
 
             testCase "a diff of the commit range (head given) works without the working tree"
             <| fun () ->
@@ -101,7 +137,12 @@ let tests =
                 let h = fx.Commit "head"
                 fx.Write("a.txt", "dirty working tree\n")
                 let repo = fx.Open()
-                let changes = Diff.parse (Git.unifiedDiff repo b (Some h) [] |> sync |> ok "diff")
+
+                let changes =
+                    match Diff.parse (Git.unifiedDiff repo b (Some h) [] |> sync |> ok "diff") with
+                    | Ok c -> c
+                    | Error e -> failtest e
+
                 Expect.equal (changes |> List.exactlyOne).AddedLines (set [ 2 ]) "only the commit range"
 
             testCase "a malicious repository config, attributes and hooks run nothing through Git.*"

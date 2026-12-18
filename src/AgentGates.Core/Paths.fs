@@ -59,8 +59,8 @@ let private pathComparison =
 
 let private looksAbsolute (p: string) =
     p.StartsWith "/"
-    || p.StartsWith "\\"
-    || (p.Length >= 2 && p[1] = ':')
+    || (OperatingSystem.IsWindows()
+        && (p.StartsWith "\\" || (p.Length >= 2 && p[1] = ':')))
     || Path.IsPathRooted p
 
 /// Parses a repository-relative path. Accepts '\' or '/' separators; rejects absolute paths,
@@ -84,40 +84,85 @@ let repoPath (path: string) : Result<RepoPath, PathError> =
         else
             Ok(RepoPath(String.Join("/", segments)))
 
+/// Parses a path as git reports it (with `-z`): '/' is the only separator and every other
+/// character, including '\\', ':' and control characters, is part of a name. Rejects only what
+/// cannot be a repository path: empty, absolute, NUL, '.' or '..' segments.
+let ofGitPath (path: string) : Result<RepoPath, PathError> =
+    if String.IsNullOrEmpty path then
+        Error EmptyPath
+    elif path.Contains '\000' then
+        Error(InvalidCharacters path)
+    elif path.StartsWith "/" then
+        Error(AbsolutePath path)
+    else
+        let segments = path.Split '/'
+
+        if segments |> Array.exists (fun s -> s = ".." || s = "." || s = "") then
+            Error(Traversal path)
+        else
+            Ok(RepoPath path)
+
 let private isWithin (root: string) (full: string) =
     let root = Path.TrimEndingDirectorySeparator root
 
     String.Equals(full, root, pathComparison)
     || full.StartsWith(root + string Path.DirectorySeparatorChar, pathComparison)
 
-/// Canonicalizes a directory path (absolute, no trailing separator, links in the root itself resolved).
-let canonicalRoot (root: string) : string =
-    let full = Path.TrimEndingDirectorySeparator(Path.GetFullPath root)
-    let info = DirectoryInfo full
+/// Maximum number of links followed while resolving one path (like the OS limit for symlinks).
+let private maxLinkHops = 40
 
-    match info.LinkTarget with
-    | null -> full
-    | _ ->
-        match info.ResolveLinkTarget true with
-        | null -> full
-        | target -> Path.TrimEndingDirectorySeparator(Path.GetFullPath target.FullName)
-
-let private linkTargetOf (path: string) : string option =
+let private linkTarget (path: string) : string option =
     let info: FileSystemInfo =
         if Directory.Exists path then
             DirectoryInfo path
         else
             FileInfo path
 
-    if info.Exists && not (isNull info.LinkTarget) then
-        match info.ResolveLinkTarget true with
-        | null -> Some(Path.GetFullPath(Path.Combine(Path.GetDirectoryName path, info.LinkTarget)))
-        | target -> Some(Path.GetFullPath target.FullName)
-    else
-        None
+    match info.LinkTarget with
+    | null -> None
+    | target -> Some target
+
+/// Resolves every link along an absolute path, like realpath(3): each component that is a link is
+/// replaced by its target (relative targets resolve against the link's directory), and resolution
+/// continues through the target, so links inside a link's target are followed too. Components
+/// that do not exist are appended as they are. Fails with None after too many hops (a loop).
+let private realPath (path: string) : string option =
+    let rec resolve (resolved: string) (remaining: string list) (hops: int) =
+        match remaining with
+        | [] -> Some resolved
+        | segment :: rest ->
+            let next = Path.Combine(resolved, segment)
+
+            match linkTarget next with
+            | None -> resolve next rest hops
+            | Some _ when hops >= maxLinkHops -> None
+            | Some target ->
+                let full = Path.GetFullPath(Path.Combine(resolved, target))
+                let root = Path.GetPathRoot full
+
+                let parts =
+                    full.Substring(root.Length).Split([| '/'; '\\' |], StringSplitOptions.RemoveEmptyEntries)
+
+                resolve root (List.ofArray parts @ rest) (hops + 1)
+
+    let full = Path.GetFullPath path
+    let root = Path.GetPathRoot full
+
+    let parts =
+        full.Substring(root.Length).Split([| '/'; '\\' |], StringSplitOptions.RemoveEmptyEntries)
+
+    resolve root (List.ofArray parts) 0
+    |> Option.map Path.TrimEndingDirectorySeparator
+
+/// Canonicalizes a directory path: absolute, no trailing separator, every link resolved.
+let canonicalRoot (root: string) : string =
+    match realPath root with
+    | Some real -> real
+    | None -> Path.TrimEndingDirectorySeparator(Path.GetFullPath root)
 
 /// Resolves a repository-relative path to an absolute path inside `root` (a canonical root from
-/// `canonicalRoot`). Fails when the path, or any existing link along it, points outside the root.
+/// `canonicalRoot`). Every link along the path, including links inside link targets, is resolved
+/// and the real path must stay inside the root; otherwise the result is `SymlinkEscape`.
 let resolveWithin (root: string) (path: RepoPath) : Result<string, PathError> =
     let full =
         Path.GetFullPath(Path.Combine(root, path.Value.Replace('/', Path.DirectorySeparatorChar)))
@@ -125,20 +170,10 @@ let resolveWithin (root: string) (path: RepoPath) : Result<string, PathError> =
     if not (isWithin root full) then
         Error(OutsideRoot path.Value)
     else
-        // Check every existing component from the root down for links that leave the root.
-        let segments = path.Value.Split '/'
-
-        let rec check (current: string) (remaining: string list) =
-            match remaining with
-            | [] -> Ok full
-            | segment :: rest ->
-                let next = Path.Combine(current, segment)
-
-                match linkTargetOf next with
-                | Some target when not (isWithin root target) -> Error(SymlinkEscape(path.Value, target))
-                | _ -> check next rest
-
-        check root (List.ofArray segments)
+        match realPath full with
+        | None -> Error(SymlinkEscape(path.Value, "(too many links)"))
+        | Some real when not (isWithin root real) -> Error(SymlinkEscape(path.Value, real))
+        | Some _ -> Ok full
 
 /// Converts an absolute path inside `root` into a repository-relative path.
 let toRepoPath (root: string) (fullPath: string) : Result<RepoPath, PathError> =

@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M1 — Core library (branch feature/m1-core-library)
-Status: in review
+Status: in review (round 2)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -29,6 +29,10 @@ Status: in review
 - M0 security: `Cli.main` prints `ex.Message` unsanitized. `Text.sanitizeForTerminal` exists since M1; apply it at the CLI boundary in M2 when the CLI starts reading repositories.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
+
+- M1 security: orphaned grandchildren when a child exits normally but leaves pipes open (needs job objects / process groups). See ADR-006.
+- M1 security: restrict `Git.exec` to an allow-list once the gate runner's needs are known (plan 05 M4). See ADR-006.
+- M1 security: callers of `Sarif.read` must map locations through `Paths` and reject failures (plan 05 M1).
 
 ## Notes for the next session
 - `Globs.fs` and `Config.fs` from plan 01 §7 are not in M1's tasks; add them in M2/M6 when first needed.

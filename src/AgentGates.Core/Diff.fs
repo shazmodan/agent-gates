@@ -205,12 +205,28 @@ let private range (start: int) (count: int) =
     else
         Set.ofSeq (seq { start .. start + count - 1 })
 
+/// Most changed lines (added + removed, all files) one diff may describe; bounds memory use.
+[<Literal>]
+let MaxChangedLines = 2_000_000
+
+let private tryInt (g: Group) (fallback: int) =
+    if not g.Success then
+        Some fallback
+    else
+        match Int32.TryParse(g.Value, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture) with
+        | true, v -> Some v
+        | _ -> None
+
 /// Parses the output of `git diff --unified=0` (any number of files). Content lines are ignored;
 /// only hunk headers and file headers are read, so CRLF content and `\ No newline` markers are harmless.
-let parse (diffText: string) : FileChange list =
+/// Fails when a hunk header has numbers out of range or the diff describes more than
+/// `MaxChangedLines` changed lines.
+let parse (diffText: string) : Result<FileChange list, string> =
     let lines = Text.splitLines diffText
     let results = Collections.Generic.List<FileChange>()
     let mutable current: Builder option = None
+    let mutable total = 0L
+    let mutable failure: string option = None
 
     let flush () =
         match current with
@@ -221,7 +237,9 @@ let parse (diffText: string) : FileChange list =
         | None -> ()
 
     for line in lines do
-        if line.StartsWith "diff --git " then
+        if failure.IsSome then
+            ()
+        elif line.StartsWith "diff --git " then
             flush ()
 
             let header = headerPaths (line.Substring "diff --git ".Length)
@@ -240,18 +258,32 @@ let parse (diffText: string) : FileChange list =
                     if line.StartsWith "@@ " then
                         let m = hunkRegex.Match line
 
-                        if m.Success then
-                            let count (g: Group) = if g.Success then int g.Value else 1
-                            let oldStart = int m.Groups[1].Value
-                            let newStart = int m.Groups[3].Value
+                        match
+                            m.Success,
+                            tryInt m.Groups[1] 0,
+                            tryInt m.Groups[2] 1,
+                            tryInt m.Groups[3] 0,
+                            tryInt m.Groups[4] 1
+                        with
+                        | true, Some oldStart, Some oldCount, Some newStart, Some newCount when
+                            int64 oldStart + int64 oldCount < int64 Int32.MaxValue
+                            && int64 newStart + int64 newCount < int64 Int32.MaxValue
+                            ->
+                            total <- total + int64 oldCount + int64 newCount
 
-                            { b with
-                                InHunk = true
-                                Removed = Set.union b.Removed (range oldStart (count m.Groups[2]))
-                                Added = Set.union b.Added (range newStart (count m.Groups[4]))
-                            }
-                        else
+                            if total > int64 MaxChangedLines then
+                                failure <- Some $"diff describes more than {MaxChangedLines} changed lines"
+                                b
+                            else
+                                { b with
+                                    InHunk = true
+                                    Removed = Set.union b.Removed (range oldStart oldCount)
+                                    Added = Set.union b.Added (range newStart newCount)
+                                }
+                        | true, _, _, _, _ ->
+                            failure <- Some $"invalid hunk header: {Text.sanitizeForTerminal line}"
                             b
+                        | false, _, _, _, _ -> b
                     elif b.InHunk then
                         b
                     elif line.StartsWith "--- " then
@@ -281,5 +313,8 @@ let parse (diffText: string) : FileChange list =
 
                 current <- Some updated
 
-    flush ()
-    List.ofSeq results
+    match failure with
+    | Some f -> Error f
+    | None ->
+        flush ()
+        Ok(List.ofSeq results)

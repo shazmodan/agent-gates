@@ -33,4 +33,11 @@ let tests =
                         Findings.fingerprint "t" "R" "p" "s" "y"
                     ] do
                     Expect.notEqual other baseFp "differs"
+
+            testCase "fields containing the separator cannot collide"
+            <| fun () ->
+                Expect.notEqual
+                    (Findings.fingerprint "t" "R" "a|b" "c" "x")
+                    (Findings.fingerprint "t" "R" "a" "b|c" "x")
+                    "shifted separator"
         ]

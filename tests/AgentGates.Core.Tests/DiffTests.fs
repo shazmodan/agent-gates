@@ -7,7 +7,12 @@ open AgentGates.Core
 open AgentGates.Core.Diff
 open AgentGates.TestSupport.FixtureRepo
 
-let private single text = parse text |> List.exactlyOne
+let private parseOk text =
+    match parse text with
+    | Ok changes -> changes
+    | Error e -> failtestf "parse failed: %s" e
+
+let private single text = parseOk text |> List.exactlyOne
 
 /// Per base line: how many new lines to insert before it, and what happens to the line.
 type LineOp =
@@ -106,7 +111,7 @@ let tests =
                 let text =
                     "diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 0..1\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,2 @@\n+a\n+b\ndiff --git a/d.txt b/d.txt\ndeleted file mode 100644\nindex 1..0\n--- a/d.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
 
-                match parse text with
+                match parseOk text with
                 | [ n; d ] ->
                     Expect.equal (n.Path, n.Status, n.AddedLines) ("n.txt", Added, set [ 1; 2 ]) "added file"
                     Expect.equal (d.Path, d.Status, d.RemovedLines) ("d.txt", Deleted, set [ 1 ]) "deleted file"
@@ -117,7 +122,7 @@ let tests =
                 let text =
                     "diff --git a/old.txt b/new.txt\nsimilarity index 100%\nrename from old.txt\nrename to new.txt\ndiff --git a/o2 b/n2\nsimilarity index 80%\nrename from o2\nrename to n2\nindex 1..2 100644\n--- a/o2\n+++ b/n2\n@@ -2 +2 @@\n-a\n+b\n"
 
-                match parse text with
+                match parseOk text with
                 | [ r1; r2 ] ->
                     Expect.equal (r1.Path, r1.Status) ("new.txt", Renamed "old.txt") "pure rename"
                     Expect.isEmpty r1.AddedLines "no lines"
@@ -167,6 +172,18 @@ let tests =
 
                 Expect.equal (fc.Path, fc.Status) ("my file.bin", Added) "header path"
 
+            testCase "a hunk header with out-of-range numbers is an error, not an exception"
+            <| fun () ->
+                let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +99999999999 @@\n+a\n"
+                Expect.isError (parse text) "overflow"
+
+            testCase "a diff describing more than MaxChangedLines lines is refused"
+            <| fun () ->
+                let text =
+                    $"diff --git a/x b/x\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,{MaxChangedLines + 1} @@\n"
+
+                Expect.isError (parse text) "too large"
+
             testCase "unquotePath leaves plain paths alone"
             <| fun () -> Expect.equal (unquotePath "a/b c.txt") "a/b c.txt" "plain"
 
@@ -190,7 +207,10 @@ let tests =
                             | Ok d -> d
                             | Error e -> failwith (Git.describe e)
 
-                        let changes = parse diff
+                        let changes =
+                            match parse diff with
+                            | Ok c -> c
+                            | Error e -> failwith e
 
                         let added, removed =
                             match changes with

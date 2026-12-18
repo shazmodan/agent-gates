@@ -2,31 +2,40 @@
 module AgentGates.Core.Text
 
 open System
+open System.Globalization
 open System.Text
 
-let private isBidiControl (c: char) =
-    (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')
-
-let private isStripped (c: char) =
-    (c < ' ' && c <> '\t' && c <> '\n' && c <> '\r')
-    || c = '\u007F'
-    || (c >= '\u0080' && c <= '\u009F')
-    || isBidiControl c
-
-/// Makes text from analyzed files safe to print on one terminal line: tabs and line breaks
-/// become spaces; other C0/C1 control characters (including ESC, so no ANSI sequences survive),
-/// DEL and Unicode bidirectional overrides are removed.
+/// Makes text from analyzed files safe to print on one terminal line: tabs, line breaks and
+/// Unicode line/paragraph separators become spaces; C0/C1 control characters (including ESC, so
+/// no ANSI sequences survive), DEL, every format character (Unicode category Cf: bidi overrides
+/// and marks, zero-width characters, BOM, tag characters) and lone surrogates are removed.
 let sanitizeForTerminal (text: string) : string =
     if isNull text then
         ""
     else
         let sb = StringBuilder(text.Length)
+        let mutable i = 0
 
-        for c in text do
-            if c = '\t' || c = '\n' || c = '\r' then
-                sb.Append ' ' |> ignore
-            elif not (isStripped c) then
-                sb.Append c |> ignore
+        while i < text.Length do
+            let c = text[i]
+
+            if Char.IsHighSurrogate c && i + 1 < text.Length && Char.IsLowSurrogate text[i + 1] then
+                // A valid pair: keep it unless it is a format character (e.g. tag characters).
+                if CharUnicodeInfo.GetUnicodeCategory(text, i) <> UnicodeCategory.Format then
+                    sb.Append(c).Append(text[i + 1]) |> ignore
+
+                i <- i + 2
+            else
+                match CharUnicodeInfo.GetUnicodeCategory c with
+                | _ when c = '\t' || c = '\n' || c = '\r' -> sb.Append ' ' |> ignore
+                | UnicodeCategory.LineSeparator
+                | UnicodeCategory.ParagraphSeparator -> sb.Append ' ' |> ignore
+                | UnicodeCategory.Control
+                | UnicodeCategory.Format
+                | UnicodeCategory.Surrogate -> ()
+                | _ -> sb.Append c |> ignore
+
+                i <- i + 1
 
         sb.ToString()
 

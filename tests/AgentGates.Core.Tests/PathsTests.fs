@@ -50,7 +50,13 @@ let tests =
 
             testCase "repoPath rejects absolute paths"
             <| fun () ->
-                for p in [ "/etc/passwd"; @"C:\Windows\win.ini"; @"\\server\share\x"; "C:x" ] do
+                let absolute =
+                    if OperatingSystem.IsWindows() then
+                        [ "/etc/passwd"; @"C:\Windows\win.ini"; @"\\server\share\x"; "C:x" ]
+                    else
+                        [ "/etc/passwd" ]
+
+                for p in absolute do
                     Expect.equal (repoPath p) (Error(AbsolutePath p)) p
 
             testCase "repoPath rejects empty paths and control characters"
@@ -91,6 +97,43 @@ let tests =
                     Directory.Delete(Path.Combine(root, "link"))
                     deleteTree root
                     deleteTree outside
+
+            testCase "resolveWithin rejects a link whose target passes through another link that leaves the root"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+                let outside = tempDirectory "agent-gates-outside"
+
+                try
+                    Directory.CreateDirectory(Path.Combine(outside, "deeper")) |> ignore
+                    File.WriteAllText(Path.Combine(outside, "deeper", "secret.txt"), "x")
+                    Directory.CreateDirectory(Path.Combine(root, "sub")) |> ignore
+                    // sub/escape -> outside; evil -> <root>/sub/escape/deeper (looks inside the root).
+                    createDirectoryLink (Path.Combine(root, "sub", "escape")) outside
+                    createDirectoryLink (Path.Combine(root, "evil")) (Path.Combine(root, "sub", "escape", "deeper"))
+
+                    let p =
+                        match repoPath "evil/secret.txt" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    match resolveWithin root p with
+                    | Error(SymlinkEscape("evil/secret.txt", _)) -> ()
+                    | other -> failtestf "expected SymlinkEscape, got %A" other
+                finally
+                    Directory.Delete(Path.Combine(root, "evil"))
+                    Directory.Delete(Path.Combine(root, "sub", "escape"))
+                    deleteTree root
+                    deleteTree outside
+
+            testCase "ofGitPath keeps backslashes, colons and control characters as name characters"
+            <| fun () ->
+                for name in [ @"dir/a\b.txt"; "a:b.txt"; "new\nline.txt" ] do
+                    match ofGitPath name with
+                    | Ok p -> Expect.equal p.Value name "unchanged"
+                    | Error e -> failtestf "%s: %A" name e
+
+                Expect.isTrue (isError (ofGitPath "../x")) "traversal"
+                Expect.isTrue (isError (ofGitPath "/x")) "absolute"
 
             testCase "resolveWithin accepts a link that stays inside the root"
             <| fun () ->
