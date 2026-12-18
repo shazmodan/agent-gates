@@ -1,5 +1,34 @@
 # Decisions
 
+## ADR-007 — Link resolution follows the platform's path semantics (2026-12-18)
+Context: security review rounds 2 and 3 found two ways the containment check's view of a path differed from the OS's: '..' in a link target was collapsed lexically (the OS applies it to the real directory on POSIX), and '\\' was treated as a separator on Linux/macOS (where it is a name character).
+Decision: `Paths.realPath` walks segments itself: '.' skipped, '..' pops the last resolved component, link components are replaced by their target's segments, link targets are never normalized with `GetFullPath`, and only the platform's separators split segments ('/' everywhere, '\\' on Windows only). On Windows, which collapses '..' in reparse targets lexically, the resolver is stricter than the OS (fails closed). `canonicalRoot` input is trusted (from `git rev-parse --show-toplevel`). Deviation from plan: no.
+
+## ADR-006 — M1 review round 1: resolution and rebuttals (2026-12-18)
+Context: reviewer and security-reviewer raised blocking and non-blocking findings on M1.
+Decision (fixed): diff output pinned (`--src-prefix=a/ --dst-prefix=b/ --no-relative --inter-hunk-context=0`, `-c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false -c color.ui=false`); SARIF URIs percent-encoded per segment; `Paths.resolveWithin` resolves every link along the path like realpath(3) (max 40 hops) and checks the real path; `Process.run` resolves bare executable names from absolute PATH entries only and sets `NoDefaultCurrentDirectoryInExePath=1`; git children get the `Minimal` environment; `Git.execIn` is internal; filter names read with `config -z`; `Paths.ofGitPath` for git-reported paths (only '/' separates; drive-letter check Windows-only in `repoPath`); `Diff.parse` returns `Result` (overflow-safe numbers, at most `MaxChangedLines` = 2 000 000 changed lines; deviation from plan §7's `-> FileChange list`); stdin bounded by the timeout; `sanitizeForTerminal` strips all Cf characters and lone surrogates, maps Zl/Zp to spaces; fingerprint fields length-prefixed (format change before any release); SHAs must be exactly 40 or 64 hex; refs with ':' rejected; `GitFailed` stderr truncated to 4 KB; `Sarif.read` caps input at 100 M characters and catches all parse exceptions.
+Rebuttals / deferred (non-blocking):
+- `Git.exec` stays public with arbitrary subcommands: the gate runner needs `worktree add/remove/prune` and similar; an allow-list would be speculative now. Every call still gets the full hardening (filters, hooks, fsmonitor, ext-diff, textconv). Revisit when the gate's needs are known (plan 05 M4).
+- `Sarif.read` does not check path containment: it has no repository root. Callers (gate, plan 05 M1) must map every location through `Paths.toRepoPath`/`Paths.repoPath` and reject failures; documented on `read`.
+- A grandchild that outlives a child which exited normally can keep the pipes open; `Process.run` then times out and kills what is still reachable, but an orphaned grandchild cannot be found from a dead parent. Fixing needs Windows job objects / POSIX process groups; recorded as a follow-up. The timeout case (child still alive) kills the whole tree and is tested.
+- Global git config (under HOME) is trusted as the machine owner's; system config is skipped. Repository config is untrusted and neutralized per call.
+Deviation from plan: yes, `Diff.parse` signature (plan 01 §7).
+
+## ADR-005 — SARIF schema from SchemaStore (draft-07); FileChange carries IsBinary (2026-12-18)
+Context: the OASIS copy of the SARIF 2.1.0 schema declares JSON Schema draft-04, which JsonSchema.Net (named by plan 01 M1) does not support. SchemaStore publishes the same schema as draft-07, with `additionalProperties: false` (stricter).
+Decision: vendor `tests/schemas/sarif-schema-2.1.0.json` from SchemaStore and write `$schema: https://json.schemastore.org/sarif-2.1.0.json`. `Diff.FileChange` gains `IsBinary` (plan 01 §7 types are a starting point) so binary files are explicit rather than "no lines". `Location` with `StartLine = 0` means a file-level location (no SARIF region). Deviation from plan: no.
+
+## ADR-004 — Hardened git runner details beyond 00 §12.2 (2026-12-18)
+Context: 00 §12.2 lists the baseline hardening. Writing the malicious-repository test showed further routes to code execution.
+Decision:
+- `core.hooksPath` points at a fresh, never-created directory under the temp path (random name per call) instead of creating an empty one: no hooks can exist there and nothing needs cleaning up.
+- `--no-ext-diff --no-textconv` are inserted by the runner itself after `diff`, `log`, `show`, `whatchanged`, `format-patch` (and `--no-textconv` after `blame`/`annotate`), so callers of `Git.exec` cannot forget them. The test caught `log -p` running a textconv driver before this.
+- Filter drivers (`filter.<name>.clean/smudge/process`), which git runs on working-tree files during `diff`/`status`/`add`, are discovered once per `Git.openRepo` (`git config --get-regexp ^filter\.`, which executes nothing) and overridden with empty commands on every later call. A driver name that cannot be passed safely to `-c` (contains `=` or a newline) makes `openRepo` fail with `UnsafeConfig`.
+- Also set: `--literal-pathspecs` (no pathspec magic from user paths), `log.showSignature=false` (no `gpg.program`), `diff.ignoreSubmodules=all`, `GIT_NO_LAZY_FETCH=1`; inherited `GIT_*` variables are removed from the child environment before ours are set.
+- File contents are read with `git cat-file blob <sha>:<path>` (never filtered) rather than `git show`.
+- Ref validation rejects empty, > 255 chars, leading `-`, any `..`, whitespace and control characters; refs are resolved to SHAs with `rev-parse --verify --end-of-options`, and every later command takes SHAs only.
+Consequences: one extra `git config` call per repository. Deviation from plan: no (stricter than 00 §12.2).
+
 ## ADR-003 — Expecto 10.2.3 instead of Expecto 11 (2026-12-17)
 Context: the only VSTest adapter for Expecto, YoloDev.Expecto.TestSdk, supports Expecto `>= 10.2.3` (0.16.1); its 1.0.0 release requires Expecto `< 10`. Expecto 11.1.1 therefore cannot run under `dotnet test`.
 Decision: pin Expecto 10.2.3 and YoloDev.Expecto.TestSdk 0.16.1. Consequences: revisit when the adapter supports Expecto 11. Deviation from plan: no (the plan names no version).

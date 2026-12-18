@@ -1,0 +1,104 @@
+/// Temporary git repositories for tests (00 §11). Independent of the machine's global git
+/// config for identity and line endings; every git call uses the hardened runner.
+module AgentGates.TestSupport.FixtureRepo
+
+open System
+open System.IO
+open AgentGates.Core
+
+let private orFail (what: string) (result: Result<'T, Git.GitError>) : 'T =
+    match result with
+    | Ok v -> v
+    | Error e -> failwithf "%s: %s" what (Git.describe e)
+
+/// Deletes a directory tree, clearing read-only attributes (git object files) first.
+let deleteTree (dir: string) =
+    if Directory.Exists dir then
+        for f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories) do
+            try
+                File.SetAttributes(f, FileAttributes.Normal)
+            with _ ->
+                ()
+
+        Directory.Delete(dir, true)
+
+/// Deletes a directory tree, retrying for up to 10 s while files are still in use (on Windows a
+/// killed process releases its working directory and files a moment after it exits).
+let deleteTreeWithRetry (dir: string) =
+    let deadline = DateTime.UtcNow.AddSeconds 10.0
+
+    let rec attempt () =
+        try
+            deleteTree dir
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException when DateTime.UtcNow < deadline ->
+            Threading.Thread.Sleep 200
+            attempt ()
+
+    attempt ()
+
+/// A new temporary directory under the system temp path.
+let tempDirectory (prefix: string) =
+    let dir = Path.Combine(Path.GetTempPath(), $"{prefix}-{Guid.NewGuid():N}")
+
+    Directory.CreateDirectory dir |> ignore
+    Path.GetFullPath dir
+
+/// A temporary git repository with `main` as the initial branch. Dispose to delete it.
+type FixtureRepo private (root: string) =
+    /// Creates an empty repository.
+    static member Create() =
+        let root = tempDirectory "agent-gates-fixture"
+
+        let git args =
+            Git.execIn root args
+            |> Async.RunSynchronously
+            |> orFail (String.Join(" ", List.toArray args))
+
+        git [ "init"; "-q"; "-b"; "main" ] |> ignore
+        git [ "config"; "user.name"; "Fixture" ] |> ignore
+        git [ "config"; "user.email"; "fixture@example.invalid" ] |> ignore
+        git [ "config"; "commit.gpgsign"; "false" ] |> ignore
+        git [ "config"; "core.autocrlf"; "false" ] |> ignore
+        git [ "config"; "core.safecrlf"; "false" ] |> ignore
+        new FixtureRepo(Paths.canonicalRoot root)
+
+    /// The repository root (canonical).
+    member _.Root = root
+
+    /// Full path of a repository-relative path.
+    member _.FullPath(path: string) =
+        Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))
+
+    /// Writes a file (creating directories) with exactly this content (no newline translation).
+    member this.Write(path: string, content: string) =
+        let full = this.FullPath path
+        Directory.CreateDirectory(Path.GetDirectoryName full) |> ignore
+        File.WriteAllText(full, content)
+
+    /// Deletes a file.
+    member this.Delete(path: string) = File.Delete(this.FullPath path)
+
+    /// Runs a hardened git command in the repository and returns stdout; fails the test on error.
+    member _.Git(args: string list) =
+        Git.execIn root args
+        |> Async.RunSynchronously
+        |> orFail (String.Join(" ", List.toArray args))
+
+    /// Stages everything and commits; returns the new commit SHA.
+    member this.Commit(message: string) =
+        this.Git [ "add"; "-A" ] |> ignore
+        this.Git [ "commit"; "-q"; "--allow-empty"; "-m"; message ] |> ignore
+        (this.Git [ "rev-parse"; "HEAD" ]).Trim()
+
+    /// Opens the repository through the hardened runner.
+    member _.Open() =
+        Git.openRepo root |> Async.RunSynchronously |> orFail "openRepo"
+
+    interface IDisposable with
+        member _.Dispose() =
+            try
+                deleteTree root
+            with _ ->
+                ()

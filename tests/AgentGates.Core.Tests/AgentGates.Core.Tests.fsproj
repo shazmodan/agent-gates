@@ -6,14 +6,27 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="SmokeTests.fs" />
+    <Compile Include="TextTests.fs" />
+    <Compile Include="PathsTests.fs" />
+    <Compile Include="ProcessTests.fs" />
+    <Compile Include="GitTests.fs" />
+    <Compile Include="DiffTests.fs" />
+    <Compile Include="FindingsTests.fs" />
+    <Compile Include="SarifTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\schemas\sarif-schema-2.1.0.json" Link="schemas\sarif-schema-2.1.0.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Expecto" />
+    <PackageReference Include="Expecto.FsCheck" />
+    <PackageReference Include="JsonSchema.Net" />
     <PackageReference Include="YoloDev.Expecto.TestSdk" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgentGates.Core\AgentGates.Core.fsproj" />
+    <ProjectReference Include="..\AgentGates.TestSupport\AgentGates.TestSupport.fsproj" />
   </ItemGroup>
 </Project>

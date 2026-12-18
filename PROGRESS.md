@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M1 — Core library (next)
+Milestone: plan 01 M2 — Rule engine and C# rules (next)
 Status: not started
 
 ## Milestones (plan 01 — change guard)
@@ -10,7 +10,13 @@ Status: not started
   - [x] T0.1 Repo layout, projects, build settings, tool manifest
   - [x] T0.2 CI workflow
   - [x] T0.3 `--help`/`--version`; tool packs and installs from a local feed (integration test)
-- [ ] M1 — Core library
+- [x] M1 — Core library (merged 2026-12-18; one more security round, per the owner's standing instruction to take the recommended option: round 4 approved, its Windows drive-relative link finding fixed and approved in round 5)
+  - [x] T1.1 Process.run
+  - [x] T1.2 Hardened Git runner and functions
+  - [x] T1.3 Diff.parse
+  - [x] T1.4 Findings, fingerprint, Sarif.write/read
+  - [x] T1.5 Paths and Text.sanitizeForTerminal
+  - [x] T1.6 FixtureRepo (tests/AgentGates.TestSupport)
 - [ ] M2 — Rule engine and C# rules
 - [ ] M3 — F# rules
 - [ ] M4 — Test integrity
@@ -20,10 +26,18 @@ Status: not started
 ## Follow-ups (non-blocking review findings, ideas)
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
-- M0 security: `Cli.main` prints `ex.Message` unsanitized. Apply `Text.sanitizeForTerminal` (M1) at the CLI boundary once it exists.
+- M0 security: `Cli.main` prints `ex.Message` unsanitized. `Text.sanitizeForTerminal` exists since M1; apply it at the CLI boundary in M2 when the CLI starts reading repositories.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
 
+- M1 security: orphaned grandchildren when a child exits normally but leaves pipes open (needs job objects / process groups). See ADR-006.
+- M1 security: restrict `Git.exec` to an allow-list once the gate runner's needs are known (plan 05 M4). See ADR-006.
+- M1 security (round 5): `canonicalRoot` falls back to a lexically normalized root when `realPath` returns None; make it report an error instead.
+- M1 security (round 4): `repoPath` maps '\' to '/' on every platform (fail-closed); git-reported paths must go through `ofGitPath`, never `repoPath`.
+- M1 security: callers of `Sarif.read` must map locations through `Paths` and reject failures (plan 05 M1).
+
 ## Notes for the next session
+- `Globs.fs` and `Config.fs` from plan 01 §7 are not in M1's tasks; add them in M2/M6 when first needed.
+- The Core test suite takes about 2 minutes on Windows (the 200-case diff property test commits per case).
 - The tool-install integration test packs with `--no-build`: build the whole solution in the same configuration first.
 - Expecto is 10.2.3 (ADR-003); FCS must be 43.13.405 to match FSharp.Core 10.1.405 (ADR-002).

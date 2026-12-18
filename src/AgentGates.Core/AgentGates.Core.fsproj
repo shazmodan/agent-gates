@@ -9,6 +9,17 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Version.fs" />
+    <Compile Include="Text.fs" />
+    <Compile Include="Paths.fs" />
+    <Compile Include="Process.fs" />
+    <Compile Include="Git.fs" />
+    <Compile Include="Diff.fs" />
+    <Compile Include="Findings.fs" />
+    <Compile Include="Sarif.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentGates.TestSupport" />
+    <InternalsVisibleTo Include="AgentGates.Core.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MinVer" PrivateAssets="all" />
