@@ -122,36 +122,46 @@ let private linkTarget (path: string) : string option =
     | null -> None
     | target -> Some target
 
-/// Resolves every link along an absolute path, like realpath(3): each component that is a link is
-/// replaced by its target (relative targets resolve against the link's directory), and resolution
-/// continues through the target, so links inside a link's target are followed too. Components
-/// that do not exist are appended as they are. Fails with None after too many hops (a loop).
+let private splitSegments (path: string) =
+    path.Split([| '/'; '\\' |], StringSplitOptions.RemoveEmptyEntries)
+    |> List.ofArray
+
+/// Resolves every link along an absolute path, like realpath(3), one segment at a time: '.' is
+/// skipped, '..' removes the last *resolved* component (so it applies to the real directory, never
+/// lexically), and a component that is a link is replaced by its target's segments (absolute
+/// targets restart from their own root; relative ones continue from the link's directory), so links
+/// inside link targets are followed too. Link targets are never normalized with GetFullPath.
+/// Components that do not exist are appended as they are. None after too many hops (a loop).
 let private realPath (path: string) : string option =
-    let rec resolve (resolved: string) (remaining: string list) (hops: int) =
+    let full = Path.GetFullPath path // the input itself contains no links-before-'..' issue: callers pass rooted paths without '..'
+    let fsRoot = Path.GetPathRoot full
+
+    let build (root: string) (resolved: string list) =
+        List.rev resolved |> List.fold (fun acc seg -> Path.Combine(acc, seg)) root
+
+    let rec resolve (root: string) (resolved: string list) (remaining: string list) (hops: int) =
         match remaining with
-        | [] -> Some resolved
+        | [] -> Some(build root resolved)
+        | "." :: rest -> resolve root resolved rest hops
+        | ".." :: rest ->
+            let parent =
+                match resolved with
+                | [] -> []
+                | _ :: up -> up
+
+            resolve root parent rest hops
         | segment :: rest ->
-            let next = Path.Combine(resolved, segment)
+            let next = build root (segment :: resolved)
 
             match linkTarget next with
-            | None -> resolve next rest hops
+            | None -> resolve root (segment :: resolved) rest hops
             | Some _ when hops >= maxLinkHops -> None
-            | Some target ->
-                let full = Path.GetFullPath(Path.Combine(resolved, target))
-                let root = Path.GetPathRoot full
+            | Some target when Path.IsPathFullyQualified target ->
+                let targetRoot = Path.GetPathRoot target
+                resolve targetRoot [] (splitSegments (target.Substring targetRoot.Length) @ rest) (hops + 1)
+            | Some target -> resolve root resolved (splitSegments target @ rest) (hops + 1)
 
-                let parts =
-                    full.Substring(root.Length).Split([| '/'; '\\' |], StringSplitOptions.RemoveEmptyEntries)
-
-                resolve root (List.ofArray parts @ rest) (hops + 1)
-
-    let full = Path.GetFullPath path
-    let root = Path.GetPathRoot full
-
-    let parts =
-        full.Substring(root.Length).Split([| '/'; '\\' |], StringSplitOptions.RemoveEmptyEntries)
-
-    resolve root (List.ofArray parts) 0
+    resolve fsRoot [] (splitSegments (full.Substring fsRoot.Length)) 0
     |> Option.map Path.TrimEndingDirectorySeparator
 
 /// Canonicalizes a directory path: absolute, no trailing separator, every link resolved.

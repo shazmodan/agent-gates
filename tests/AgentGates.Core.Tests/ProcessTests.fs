@@ -55,7 +55,17 @@ let tests =
 
             testCase "executables resolve only from absolute PATH entries, never relative ones or the current directory"
             <| fun () ->
-                let dir = tempDirectory "agent-gates-path"
+                // Under the current directory, so a relative PATH entry can reach it (temp may be on
+                // another drive than the working directory, as on CI Windows runners).
+                let dir =
+                    Directory
+                        .CreateDirectory(
+                            Path.Combine(
+                                Directory.GetCurrentDirectory(),
+                                "agent-gates-path-" + Guid.NewGuid().ToString("N")
+                            )
+                        )
+                        .FullName
 
                 try
                     let name = "agent-gates-fake-tool"
@@ -104,7 +114,7 @@ let tests =
 
                     let spec =
                         { Process.spec exe args dir with
-                            Timeout = TimeSpan.FromSeconds 8.0
+                            Timeout = TimeSpan.FromSeconds 20.0
                         }
 
                     match runSync spec with

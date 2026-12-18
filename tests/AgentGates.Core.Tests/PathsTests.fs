@@ -125,6 +125,85 @@ let tests =
                     deleteTree root
                     deleteTree outside
 
+            testCase "resolveWithin applies '..' in a link target to the real directory, not lexically"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+                let outsideParent = tempDirectory "agent-gates-outside"
+
+                try
+                    let outside = Path.Combine(outsideParent, "dir")
+                    Directory.CreateDirectory(outside) |> ignore
+                    Directory.CreateDirectory(Path.Combine(outsideParent, "secret")) |> ignore
+                    Directory.CreateDirectory(Path.Combine(root, "sub", "secret")) |> ignore
+                    // sub/escape -> <outsideParent>/dir; evil -> sub/escape/../secret.
+                    // Lexically that is <root>/sub/secret (inside); really <outsideParent>/secret.
+                    createDirectoryLink (Path.Combine(root, "sub", "escape")) outside
+                    let evil = Path.Combine(root, "evil")
+
+                    let isSymlink =
+                        try
+                            Directory.CreateSymbolicLink(evil, Path.Combine("sub", "escape", "..", "secret"))
+                            |> ignore
+
+                            true
+                        with
+                        | :? UnauthorizedAccessException
+                        | :? IOException when OperatingSystem.IsWindows() ->
+                            // No symlink privilege: a junction is the only link available, and
+                            // mklink stores its target normalized, so the attack shape cannot exist.
+                            createDirectoryLink
+                                evil
+                                (Path.Combine(root, "sub", "escape")
+                                 + string Path.DirectorySeparatorChar
+                                 + ".."
+                                 + string Path.DirectorySeparatorChar
+                                 + "secret")
+
+                            false
+
+                    let p =
+                        match repoPath "evil" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    if isSymlink then
+                        // A '..' after a link is resolved physically (POSIX) or, on Windows, more
+                        // strictly than the OS does; either way the escape must be reported.
+                        match resolveWithin root p with
+                        | Error(SymlinkEscape("evil", _)) -> ()
+                        | other -> failtestf "expected SymlinkEscape, got %A" other
+                    else
+                        let stored = DirectoryInfo(evil).LinkTarget
+                        Expect.isFalse (stored.Contains "..") $"junction target is stored normalized: {stored}"
+                        Expect.isOk (resolveWithin root p) "the junction really points inside the root"
+                finally
+                    Directory.Delete(Path.Combine(root, "evil"))
+                    Directory.Delete(Path.Combine(root, "sub", "escape"))
+                    deleteTree root
+                    deleteTree outsideParent
+
+            testCase "resolveWithin rejects a dangling link that points outside the root"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+
+                let missing =
+                    Path.Combine(Path.GetTempPath(), "agent-gates-missing-" + Guid.NewGuid().ToString("N"))
+
+                try
+                    createDirectoryLink (Path.Combine(root, "dangling")) missing
+
+                    let p =
+                        match repoPath "dangling/x.txt" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    match resolveWithin root p with
+                    | Error(SymlinkEscape("dangling/x.txt", _)) -> ()
+                    | other -> failtestf "expected SymlinkEscape, got %A" other
+                finally
+                    Directory.Delete(Path.Combine(root, "dangling"))
+                    deleteTree root
+
             testCase "ofGitPath keeps backslashes, colons and control characters as name characters"
             <| fun () ->
                 for name in [ @"dir/a\b.txt"; "a:b.txt"; "new\nline.txt" ] do

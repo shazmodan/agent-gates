@@ -309,10 +309,9 @@ let run (spec: ProcessSpec) : Async<Result<ProcessResult, ProcessError>> =
                         | :? AggregateException as ex when (ex.InnerException :? TimeoutException) -> return false
                     }
 
-                if not drained then
-                    // The child exited but something (a grandchild) still holds its pipes. Kill what
-                    // is still reachable; see PROGRESS follow-ups for orphaned grandchildren.
-                    killTree p
+                // If the output did not drain, the child exited but something it started (a grandchild) still
+                // holds its pipes. That grandchild is orphaned: it cannot be found from an exited parent
+                // (needs job objects / process groups; PROGRESS follow-up). The call reports TimedOut.
 
                 let stdoutBytes = if drained then fst stdoutTask.Result else [||]
                 let stderrBytes = if drained then fst stderrTask.Result else [||]
