@@ -1,11 +1,11 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M0 — Scaffolding (branch feature/m0-scaffolding)
-Status: implementing
+Milestone: plan 01 M1 — Core library (next)
+Status: not started
 
 ## Milestones (plan 01 — change guard)
-- [ ] M0 — Scaffolding
+- [x] M0 — Scaffolding (merged 2026-12-17)
   - [x] T0.4 Bootstrap main, private GitHub repo
   - [x] T0.1 Repo layout, projects, build settings, tool manifest
   - [x] T0.2 CI workflow
@@ -25,3 +25,5 @@ Status: implementing
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
 
 ## Notes for the next session
+- The tool-install integration test packs with `--no-build`: build the whole solution in the same configuration first.
+- Expecto is 10.2.3 (ADR-003); FCS must be 43.13.405 to match FSharp.Core 10.1.405 (ADR-002).
