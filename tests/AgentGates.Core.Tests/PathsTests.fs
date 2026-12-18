@@ -1,0 +1,124 @@
+module AgentGates.Core.Tests.PathsTests
+
+open System
+open System.IO
+open Expecto
+open AgentGates.Core
+open AgentGates.Core.Paths
+open AgentGates.TestSupport.FixtureRepo
+
+/// Creates a directory link. Uses a symbolic link; on Windows without the privilege to create
+/// one, falls back to a junction, which is the reparse point any user can create.
+let private createDirectoryLink (link: string) (target: string) =
+    try
+        Directory.CreateSymbolicLink(link, target) |> ignore
+    with
+    | :? UnauthorizedAccessException
+    | :? IOException when OperatingSystem.IsWindows() ->
+        let psi =
+            Diagnostics.ProcessStartInfo("cmd.exe", UseShellExecute = false, CreateNoWindow = true)
+
+        for a in [ "/c"; "mklink"; "/J"; link; target ] do
+            psi.ArgumentList.Add a
+
+        use p = Diagnostics.Process.Start psi
+        p.WaitForExit()
+
+        if p.ExitCode <> 0 then
+            failwith "could not create a junction"
+
+let private isError result =
+    match result with
+    | Error _ -> true
+    | Ok _ -> false
+
+[<Tests>]
+let tests =
+    testList
+        "Paths"
+        [
+            testCase "repoPath normalizes separators and '.' segments"
+            <| fun () ->
+                match repoPath @"src\.\Auth/Token.cs" with
+                | Ok p -> Expect.equal p.Value "src/Auth/Token.cs" "normalized"
+                | Error e -> failtestf "unexpected %A" e
+
+            testCase "repoPath rejects '..' segments"
+            <| fun () ->
+                Expect.equal (repoPath "../outside.txt") (Error(Traversal "../outside.txt")) "leading .."
+                Expect.equal (repoPath "src/../../x") (Error(Traversal "src/../../x")) "inner .."
+
+            testCase "repoPath rejects absolute paths"
+            <| fun () ->
+                for p in [ "/etc/passwd"; @"C:\Windows\win.ini"; @"\\server\share\x"; "C:x" ] do
+                    Expect.equal (repoPath p) (Error(AbsolutePath p)) p
+
+            testCase "repoPath rejects empty paths and control characters"
+            <| fun () ->
+                Expect.equal (repoPath "") (Error EmptyPath) "empty"
+                Expect.isTrue (isError (repoPath "a\u0000b")) "NUL"
+                Expect.isTrue (isError (repoPath "a\nb")) "newline"
+
+            testCase "resolveWithin rejects an absolute path outside the root"
+            <| fun () ->
+                let root = tempDirectory "agent-gates-paths"
+
+                try
+                    let outside = Path.Combine(Path.GetTempPath(), "elsewhere.txt")
+                    Expect.isTrue (isError (toRepoPath root outside)) "absolute path outside root"
+                finally
+                    deleteTree root
+
+            testCase "resolveWithin rejects a link that points outside the root"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+                let outside = tempDirectory "agent-gates-outside"
+
+                try
+                    File.WriteAllText(Path.Combine(outside, "secret.txt"), "x")
+                    createDirectoryLink (Path.Combine(root, "link")) outside
+
+                    let p =
+                        match repoPath "link/secret.txt" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    match resolveWithin root p with
+                    | Error(SymlinkEscape("link/secret.txt", _)) -> ()
+                    | other -> failtestf "expected SymlinkEscape, got %A" other
+                finally
+                    // Remove the link itself first so the target is never traversed.
+                    Directory.Delete(Path.Combine(root, "link"))
+                    deleteTree root
+                    deleteTree outside
+
+            testCase "resolveWithin accepts a link that stays inside the root"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+
+                try
+                    Directory.CreateDirectory(Path.Combine(root, "real")) |> ignore
+                    File.WriteAllText(Path.Combine(root, "real", "a.txt"), "x")
+                    createDirectoryLink (Path.Combine(root, "inner")) (Path.Combine(root, "real"))
+
+                    let p =
+                        match repoPath "inner/a.txt" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    Expect.isOk (resolveWithin root p) "link inside the root is fine"
+                finally
+                    Directory.Delete(Path.Combine(root, "inner"))
+                    deleteTree root
+
+            testCase "toRepoPath converts an inside path"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+
+                try
+                    match toRepoPath root (Path.Combine(root, "src", "a.fs")) with
+                    | Ok p -> Expect.equal p.Value "src/a.fs" "relative with /"
+                    | Error e -> failtestf "%A" e
+                finally
+                    deleteTree root
+        ]
