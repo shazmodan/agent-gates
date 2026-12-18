@@ -1,0 +1,188 @@
+module AgentGates.Core.Tests.GitTests
+
+open System
+open System.IO
+open Expecto
+open AgentGates.Core
+open AgentGates.TestSupport.FixtureRepo
+
+let private sync a = Async.RunSynchronously a
+
+let private ok what result =
+    match result with
+    | Ok v -> v
+    | Error e -> failtestf "%s: %s" what (Git.describe e)
+
+let private rp (s: string) =
+    match Paths.repoPath s with
+    | Ok p -> p
+    | Error e -> failtestf "%A" e
+
+/// Runs plain, unhardened git, as a careless tool would (used only to prove the traps work).
+let private plainGit (dir: string) (args: string list) =
+    Process.run (Process.spec "git" args dir) |> sync |> ignore
+
+[<Tests>]
+let tests =
+    testList
+        "Git"
+        [
+            testCase "option-like and range refs are rejected with InvalidRef"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                fx.Commit "base" |> ignore
+                let repo = fx.Open()
+
+                for bad in [ "-x"; "--output=/tmp/x"; "main..HEAD"; "a b"; "" ] do
+                    match Git.resolveCommit repo bad |> sync with
+                    | Error(Git.InvalidRef r) -> Expect.equal r bad "names the ref"
+                    | other -> failtestf "%s: expected InvalidRef, got %A" bad other
+
+                    match Git.mergeBase repo bad "HEAD" |> sync with
+                    | Error(Git.InvalidRef _) -> ()
+                    | other -> failtestf "%s: expected InvalidRef from mergeBase, got %A" bad other
+
+            testCase "a ref that does not exist is InvalidRef"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Commit "base" |> ignore
+
+                match Git.resolveCommit (fx.Open()) "no-such-branch" |> sync with
+                | Error(Git.InvalidRef "no-such-branch") -> ()
+                | other -> failtestf "expected InvalidRef, got %A" other
+
+            testCase "functions report changes, renames, untracked files and file contents"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("keep.txt", "1\n2\n3\n")
+                fx.Write("old name.txt", "same content here\nline two\nline three\n")
+                fx.Write("gone.txt", "x\n")
+                let baseSha = fx.Commit "base"
+                fx.Git [ "checkout"; "-q"; "-b"; "feature" ] |> ignore
+                fx.Write("keep.txt", "1\nTWO\n3\n4\n")
+                fx.Git [ "mv"; "old name.txt"; "new name.txt" ] |> ignore
+                fx.Delete "gone.txt"
+                fx.Write("café.txt", "new\n")
+                let repo = fx.Open()
+
+                let mb = Git.mergeBase repo "main" "HEAD" |> sync |> ok "mergeBase"
+                Expect.equal mb baseSha "merge-base"
+
+                let changes = Git.nameStatus repo mb None |> sync |> ok "nameStatus"
+                let byPath = changes |> List.map (fun c -> c.Path.Value, c) |> Map.ofList
+                Expect.equal byPath["keep.txt"].Status 'M' "modified"
+                Expect.equal byPath["gone.txt"].Status 'D' "deleted"
+                Expect.equal byPath["new name.txt"].Status 'R' "renamed"
+
+                Expect.equal
+                    (byPath["new name.txt"].OldPath |> Option.map (fun p -> p.Value))
+                    (Some "old name.txt")
+                    "old path"
+
+                let untracked = Git.untrackedFiles repo |> sync |> ok "untracked"
+                Expect.equal (untracked |> List.map (fun p -> p.Value)) [ "café.txt" ] "untracked, Unicode name intact"
+
+                let diff = Git.unifiedDiff repo mb None [ rp "keep.txt" ] |> sync |> ok "diff"
+                let parsed = Diff.parse diff |> List.exactlyOne
+                Expect.equal parsed.AddedLines (set [ 2; 4 ]) "added lines"
+                Expect.equal parsed.RemovedLines (set [ 2 ]) "removed lines"
+
+                Expect.equal (Git.showFile repo mb (rp "keep.txt") |> sync |> ok "show") "1\n2\n3\n" "base content"
+                Expect.isTrue (Git.isTracked repo (rp "keep.txt") |> sync |> ok "tracked") "tracked"
+                Expect.isFalse (Git.isTracked repo (rp "café.txt") |> sync |> ok "untracked") "not tracked"
+
+            testCase "a diff of the commit range (head given) works without the working tree"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "1\n")
+                let b = fx.Commit "base"
+                fx.Write("a.txt", "1\n2\n")
+                let h = fx.Commit "head"
+                fx.Write("a.txt", "dirty working tree\n")
+                let repo = fx.Open()
+                let changes = Diff.parse (Git.unifiedDiff repo b (Some h) [] |> sync |> ok "diff")
+                Expect.equal (changes |> List.exactlyOne).AddedLines (set [ 2 ]) "only the commit range"
+
+            testCase "a malicious repository config, attributes and hooks run nothing through Git.*"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                let markers = tempDirectory "agent-gates-markers"
+
+                try
+                    let marker name =
+                        Path.Combine(markers, name).Replace('\\', '/')
+
+                    fx.Write(".gitattributes", "*.txt diff=evil filter=evil\n")
+                    fx.Write("a.txt", "one\n")
+                    let baseSha = fx.Commit "base"
+
+                    File.AppendAllText(
+                        fx.FullPath ".git/config",
+                        $"""
+[core]
+	fsmonitor = "touch '{marker "fsmonitor"}'; false"
+[diff]
+	external = "touch '{marker "external"}'; true"
+[diff "evil"]
+	textconv = "touch '{marker "textconv"}'; cat"
+[filter "evil"]
+	clean = "touch '{marker "filter"}'; cat"
+	smudge = "touch '{marker "filter"}'; cat"
+"""
+                    )
+
+                    let hook = fx.FullPath ".git/hooks/pre-commit"
+                    let hookMarker = marker "hook"
+                    File.WriteAllText(hook, $"#!/bin/sh\ntouch '{hookMarker}'\n")
+
+                    if not (OperatingSystem.IsWindows()) then
+                        File.SetUnixFileMode(
+                            hook,
+                            UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
+                        )
+
+                    fx.Write("a.txt", "two\n")
+                    fx.Write("b.txt", "untracked\n")
+
+                    // Every Git.* function, hardened.
+                    let repo = fx.Open()
+                    let a = rp "a.txt"
+                    Git.resolveCommit repo "HEAD" |> sync |> ok "resolveCommit" |> ignore
+                    Git.mergeBase repo "main" "HEAD" |> sync |> ok "mergeBase" |> ignore
+                    Git.nameStatus repo baseSha None |> sync |> ok "nameStatus" |> ignore
+                    Git.unifiedDiff repo baseSha None [ a ] |> sync |> ok "unifiedDiff" |> ignore
+                    Git.unifiedDiff repo baseSha None [] |> sync |> ok "unifiedDiff all" |> ignore
+                    Git.showFile repo baseSha a |> sync |> ok "showFile" |> ignore
+                    Git.untrackedFiles repo |> sync |> ok "untrackedFiles" |> ignore
+                    Git.isTracked repo a |> sync |> ok "isTracked" |> ignore
+                    Git.exec repo [ "status"; "--porcelain" ] |> sync |> ok "status" |> ignore
+                    Git.exec repo [ "add"; "-A" ] |> sync |> ok "add" |> ignore
+
+                    Git.exec repo [ "commit"; "-q"; "-m"; "hardened" ]
+                    |> sync
+                    |> ok "commit"
+                    |> ignore
+
+                    Git.exec repo [ "log"; "-p"; "-1" ] |> sync |> ok "log" |> ignore
+                    Git.exec repo [ "show"; "HEAD" ] |> sync |> ok "show" |> ignore
+                    Git.exec repo [ "blame"; "--"; "a.txt" ] |> sync |> ok "blame" |> ignore
+
+                    let fired = Directory.GetFiles markers |> Array.map Path.GetFileName
+                    Expect.isEmpty fired (sprintf "no trap fired through the hardened runner, but these did: %A" fired)
+
+                    // Canaries: the same traps do fire through plain git, so the test can fail.
+                    fx.Write("a.txt", "three\n")
+                    plainGit fx.Root [ "status" ]
+                    plainGit fx.Root [ "diff" ]
+                    plainGit fx.Root [ "diff"; "--no-ext-diff" ]
+                    plainGit fx.Root [ "add"; "-A" ]
+                    plainGit fx.Root [ "commit"; "-q"; "-m"; "plain" ]
+
+                    for name in [ "fsmonitor"; "external"; "textconv"; "filter"; "hook" ] do
+                        Expect.isTrue
+                            (File.Exists(Path.Combine(markers, name)))
+                            ("canary: plain git runs the trap " + name)
+                finally
+                    deleteTree markers
+        ]
