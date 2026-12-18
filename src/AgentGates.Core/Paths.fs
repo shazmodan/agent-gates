@@ -138,7 +138,8 @@ let private splitSegments (path: string) =
 /// lexically), and a component that is a link is replaced by its target's segments (absolute
 /// targets restart from their own root; relative ones continue from the link's directory), so links
 /// inside link targets are followed too. Link targets are never normalized with GetFullPath.
-/// Components that do not exist are appended as they are. None after too many hops (a loop).
+/// Components that do not exist are appended as they are. None after too many hops (a loop) or for
+/// a link target that cannot be resolved (a Windows target relative to a drive's current directory).
 let private realPath (path: string) : string option =
     // GetFullPath collapses '..' in the caller's own input lexically. Inputs are trusted: a root from
     // `git rev-parse --show-toplevel`, or root + a RepoPath (which has no '..' segments).
@@ -168,6 +169,13 @@ let private realPath (path: string) : string option =
             | Some target when Path.IsPathFullyQualified target ->
                 let targetRoot = Path.GetPathRoot target
                 resolve targetRoot [] (splitSegments (target.Substring targetRoot.Length) @ rest) (hops + 1)
+            // Rooted but not fully qualified (Windows only). "\x" starts at the root of the current
+            // drive; "C:x" depends on a per-drive current directory, which cannot be known: reject it.
+            | Some target when Path.IsPathRooted target ->
+                if separators |> Array.contains target[0] then
+                    resolve root [] (splitSegments target @ rest) (hops + 1)
+                else
+                    None
             | Some target -> resolve root resolved (splitSegments target @ rest) (hops + 1)
 
     resolve fsRoot [] (splitSegments (full.Substring fsRoot.Length)) 0
@@ -191,7 +199,7 @@ let resolveWithin (root: string) (path: RepoPath) : Result<string, PathError> =
         Error(OutsideRoot path.Value)
     else
         match realPath full with
-        | None -> Error(SymlinkEscape(path.Value, "(too many links)"))
+        | None -> Error(SymlinkEscape(path.Value, "(too many links, or an unresolvable link target)"))
         | Some real when not (isWithin root real) -> Error(SymlinkEscape(path.Value, real))
         | Some _ -> Ok full
 
