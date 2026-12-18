@@ -122,9 +122,16 @@ let private linkTarget (path: string) : string option =
     | null -> None
     | target -> Some target
 
+/// The characters this platform's file system treats as separators: '/' everywhere, and '\\' only
+/// on Windows (on Linux and macOS '\\' is an ordinary file-name character).
+let private separators =
+    if OperatingSystem.IsWindows() then
+        [| '/'; '\\' |]
+    else
+        [| '/' |]
+
 let private splitSegments (path: string) =
-    path.Split([| '/'; '\\' |], StringSplitOptions.RemoveEmptyEntries)
-    |> List.ofArray
+    path.Split(separators, StringSplitOptions.RemoveEmptyEntries) |> List.ofArray
 
 /// Resolves every link along an absolute path, like realpath(3), one segment at a time: '.' is
 /// skipped, '..' removes the last *resolved* component (so it applies to the real directory, never
@@ -133,7 +140,9 @@ let private splitSegments (path: string) =
 /// inside link targets are followed too. Link targets are never normalized with GetFullPath.
 /// Components that do not exist are appended as they are. None after too many hops (a loop).
 let private realPath (path: string) : string option =
-    let full = Path.GetFullPath path // the input itself contains no links-before-'..' issue: callers pass rooted paths without '..'
+    // GetFullPath collapses '..' in the caller's own input lexically. Inputs are trusted: a root from
+    // `git rev-parse --show-toplevel`, or root + a RepoPath (which has no '..' segments).
+    let full = Path.GetFullPath path
     let fsRoot = Path.GetPathRoot full
 
     let build (root: string) (resolved: string list) =
@@ -165,6 +174,7 @@ let private realPath (path: string) : string option =
     |> Option.map Path.TrimEndingDirectorySeparator
 
 /// Canonicalizes a directory path: absolute, no trailing separator, every link resolved.
+/// The input must be trusted (e.g. from `git rev-parse --show-toplevel`): '..' in it is collapsed lexically.
 let canonicalRoot (root: string) : string =
     match realPath root with
     | Some real -> real

@@ -182,6 +182,37 @@ let tests =
                     deleteTree root
                     deleteTree outsideParent
 
+            testCase "a backslash is a name character on Linux and macOS, a separator on Windows"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+                let outside = tempDirectory "agent-gates-outside"
+
+                try
+                    File.WriteAllText(Path.Combine(outside, "passwd"), "x")
+
+                    let p =
+                        match ofGitPath @"a\../passwd" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    if OperatingSystem.IsWindows() then
+                        // No file can be named "a\.." on Windows: the OS reads <root>\passwd, and so
+                        // does the resolver.
+                        Expect.equal (resolveWithin root p) (Ok(Path.Combine(root, "passwd"))) "same path as the OS"
+                    else
+                        // A single component named "a\.." that is a link to a directory outside.
+                        Directory.CreateSymbolicLink(Path.Combine(root, @"a\.."), outside) |> ignore
+
+                        match resolveWithin root p with
+                        | Error(SymlinkEscape _) -> ()
+                        | other -> failtestf "expected SymlinkEscape, got %A" other
+                finally
+                    if not (OperatingSystem.IsWindows()) then
+                        File.Delete(Path.Combine(root, @"a\.."))
+
+                    deleteTree root
+                    deleteTree outside
+
             testCase "resolveWithin rejects a dangling link that points outside the root"
             <| fun () ->
                 let root = canonicalRoot (tempDirectory "agent-gates-paths")
