@@ -21,9 +21,9 @@ let private summary (findings: Finding list) =
     findings
     |> List.map (fun f -> f.RuleId, f.Location |> Option.map (fun l -> l.Path, l.StartLine))
 
-let private expectSkipNote (findings: Finding list) =
+let private expectSkipped (findings: Finding list) =
     let f = List.exactlyOne findings
-    Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Note) "a note, nothing else"
+    Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Error) "an error, nothing else"
     f
 
 [<Tests>]
@@ -111,18 +111,37 @@ let tests =
                     repo.Write("src/A.cs", "class A { }\r\n\r\n#pragma warning disable CS1\r\n")
                     Expect.equal (summary (analyze repo None)) [ "CG001", Some("src/A.cs", 3) ] "line 3")
 
-            testCase "a file over 2 MB is skipped with a note"
+            testCase "a file over 2 MB is an error, not a pass"
             <| fun () ->
                 withRepo (fun repo ->
                     repo.Write("src/Big.cs", pragma + String('/', Collect.maxFileSize))
-                    let f = expectSkipNote (analyze repo None)
+                    let f = expectSkipped (analyze repo None)
                     Expect.stringContains f.Message "2 MB" "says why")
 
-            testCase "a file that is not UTF-8 text is skipped with a note"
+            testCase "a file that is not UTF-8 text is an error, not a pass"
             <| fun () ->
                 withRepo (fun repo ->
                     File.WriteAllText(repo.FullPath "src/Wide.cs", pragma, Encoding.Unicode)
-                    expectSkipNote (analyze repo None) |> ignore)
+                    expectSkipped (analyze repo None) |> ignore)
+
+            testCase "changing a file that could not be scanned before either is a warning"
+            <| fun () ->
+                withRepo (fun repo ->
+                    let big = String('/', Collect.maxFileSize + 1)
+                    repo.Write("src/Big.cs", big)
+                    repo.Commit "big" |> ignore
+                    repo.Write("src/Big.cs", big + "\n// more\n")
+                    let f = analyze repo None |> List.exactlyOne
+                    Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Warning) "warning")
+
+            testCase "making an unscannable file scannable is a note"
+            <| fun () ->
+                withRepo (fun repo ->
+                    repo.Write("src/Big.cs", String('/', Collect.maxFileSize + 1))
+                    repo.Commit "big" |> ignore
+                    repo.Write("src/Big.cs", "class Big { }\n")
+                    let f = analyze repo None |> List.exactlyOne
+                    Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Note) "note")
 
             testCase "a symbolic link is not followed"
             <| fun () ->
@@ -144,7 +163,7 @@ let tests =
                                 false
 
                         if created then
-                            expectSkipNote (analyze repo None) |> ignore
+                            expectSkipped (analyze repo None) |> ignore
                     finally
                         deleteTree outside)
 

@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M2 — Rule engine and C# rules (branch feature/m2-csharp-rules)
-Status: in review (round 1)
+Status: in review (round 2)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)

@@ -79,6 +79,7 @@ let tests =
                 Expect.equal (str root "head") "working-tree" "head"
                 let items = root.GetProperty("findings").EnumerateArray() |> List.ofSeq
                 Expect.equal (items |> List.map (fun i -> str i "ruleId")) [ "CG001"; "CG010"; "CG000" ] "rules"
+                Expect.equal (str items[0] "tool") "change-guard" "tool of a finding"
                 Expect.equal (str items[0] "severity") "error" "severity"
                 Expect.equal (str items[0] "fingerprint") "0123456789abcdef" "fingerprint"
                 let location = items[0].GetProperty "location"

@@ -1,20 +1,20 @@
 # Decisions
 
 ## ADR-009 — Scanning hostile C# with Roslyn (2026-12-18)
-Context: Roslyn 5.13.0 (`Microsoft.CodeAnalysis.CSharp`, named by plan 01 §3) overflows the stack on deeply nested brackets: its lookahead for tuple and generic types (`ScanType`) has no recursion guard, and a stack overflow ends the process. Its lexer takes quadratic time on nested interpolated strings.
-Decision: before parsing, count nesting on Roslyn's own tokens (so comments and strings cannot distort it) and refuse files with more than 10 000 open brackets, 10 000 interpolated strings, or 200 interpolated strings inside one; parse on a thread with a 256 MB stack; walk the tree once with an explicit stack and do no work per occurrence that depends on tree depth. A refused file gets a CG000 note. Lines are counted at '\n' only, like git, because Roslyn also ends lines at U+2028, U+0085 and a lone '\r'.
+Context: Roslyn 5.13.0 (`Microsoft.CodeAnalysis.CSharp`, named by plan 01 §3) overflows the stack on deeply nested brackets: its lookahead for tuple and generic types (`ScanType`) has no recursion guard, and a stack overflow ends the process. Its lexer takes quadratic time on nested interpolated strings, and its parser exponential time on some short inputs (`a ? [a ? [` …: it doubles per level, and 200 levels never end) without reacting to its cancellation token.
+Decision: before parsing, count nesting on Roslyn's own tokens (so comments and strings cannot distort it) and refuse files with more than 2 000 open brackets (the C# compiler fails with CS8078 between 1 000 and 3 000), 10 000 brackets inside one interpolated string, 10 000 interpolated strings, or 200 interpolated strings inside one; parse on a background thread with a 256 MB stack and stop waiting after 20 s (.NET cannot stop the thread; it ends with the process); walk the tree once with an explicit stack and do no work per occurrence that depends on tree depth. A refused file gets CG000. If a parser thread cannot be started, the run fails with exit 2. Lines are counted at '\n' only, like git, because Roslyn also ends lines at U+2028, U+0085 and a lone '\r'.
 Consequences: code the compiler accepts is far below the limits. A file with `#if` is parsed twice, with none and with all of the tested symbols defined; code that needs a mix (`A && !B`) is not seen. Deviation from plan: no.
 
-## ADR-008 — When an occurrence is new; the CG000 note (2026-12-18)
+## ADR-008 — When an occurrence is new; CG000 for unscanned files (2026-12-18)
 Context: plan 01 §3 calls an occurrence new when it is on an added line and its (rule, snippet) count grew. Deleting the body of a catch block creates an empty catch without adding a line. §7 asks for a "skipped large file" note without naming a rule.
 Decision:
 - CG014 also reports an occurrence on an unchanged line when the base had no such occurrence at the corresponding line (and the count grew).
 - All lines count as added when git gives no line numbers (untracked files, and files treated as binary, which `.gitattributes` can make any file) and when a file had no scanner under its old name (`.txt` renamed to `.cs`).
-- Files that could not be scanned completely get a `CG000` note.
+- Files that could not be scanned completely get `CG000`: an error when the change made them unscannable, a warning when they already were, a note when only the base version was. The plan says note, but a note passes the gate, so padding a file past 2 MB or saving it as UTF-16 would hide everything in it (security review, round 1). UTF-16 files are not decoded: git gives their committed content as bytes that the runner reads as UTF-8, and the error is enough.
 - CG001 has one occurrence per warning code. Snippets are token texts without trivia, and SuppressMessage snippets leave out the justification.
-- If a construct is moved and another identical one is added, both are reported: they cannot be told apart.
+- If a construct is moved and another identical one is added, both are reported: they cannot be told apart. Likewise, deleting one construct cancels out adding an identical one elsewhere in the change; this follows from the counting in §3 and is stated in the README.
 - Untracked nested git repositories are not part of the change.
-Deviation from plan: yes (§3 "New occurrence", extended for CG014).
+Deviation from plan: yes (§3 "New occurrence", extended for CG014; §7 and 00 §12.3, severity of skipped files).
 
 ## ADR-007 — Link resolution follows the platform's path semantics (2026-12-18)
 Context: security review rounds 2 and 3 found two ways the containment check's view of a path differed from the OS's: '..' in a link target was collapsed lexically (the OS applies it to the real directory on POSIX), and '\\' was treated as a separator on Linux/macOS (where it is a name character).

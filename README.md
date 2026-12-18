@@ -16,6 +16,10 @@ dotnet change-guard [--since <ref>] [--head <ref>] [--repo <path>] [--format tex
 
 Compares the working tree, including untracked files, with the merge-base of `--since` (default `main`) and reports constructs that the change added. It reads the repository and runs `git`; it never builds or runs repository code. Exit codes: 0 clean, 1 findings at or above `--fail-on` (default `error`), 2 tool error.
 
+A changed file that cannot be scanned is an error (CG000), not a pass.
+
+Occurrences are counted across the whole change, so that moved code is not reported. The other side of this: adding a suppression while deleting an identical one elsewhere in the same change is not reported.
+
 Implemented so far, for C#: see [docs/rules](docs/rules).
 
 Shared library: `AgentGates.Core`.

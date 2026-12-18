@@ -208,15 +208,6 @@ let detailTests =
                 let source = "class C { void M( { x!.; \n#pragma warning disable CS1\n"
                 Expect.isNonEmpty (scanFor "CG001" source) "pragma found"
 
-            testCase "very deep expressions finish quickly"
-            <| fun () ->
-                // Postfix operators nest one syntax level each, without the parser's recursion limit.
-                let source = inMethod ("var x = a" + String.replicate 100_000 "!" + ";")
-                let watch = Stopwatch.StartNew()
-                let found = scanFor "CG010" source
-                Expect.equal found.Length 100_000 "every operator"
-                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 20.0) "linear time"
-
             testCase "ordinary deep nesting is scanned completely"
             <| fun () ->
                 let source =
@@ -231,6 +222,36 @@ let detailTests =
                 let result = CSharpScan.scan "src/A.cs" source
                 Expect.isNone result.Skipped "fully scanned"
                 Expect.equal (List.length (scanFor "CG010" source)) 1 "found inside"
+
+            testCase "shortening text never splits a surrogate pair"
+            <| fun () ->
+                // Both alignments, so that one of them has a pair across each length limit.
+                for prefix in [ ""; "a" ] do
+                    let source = inMethod ("F(\"" + prefix + String.replicate 1_000 "😀" + "\")!.G();")
+                    let o = scanFor "CG010" source |> List.exactlyOne
+
+                    for text in [ o.Message; o.Snippet ] do
+                        Expect.isFalse (text.EnumerateRunes() |> Seq.contains Text.Rune.ReplacementChar) "valid UTF-16"
+
+            testCase "an #if is found after every character the compiler treats as white space"
+            <| fun () ->
+                for space in [ " "; "\t"; "\u000C"; "\u001A"; "\uFEFF"; "\u00A0"; "/**/" ] do
+                    for symbol in [ "X"; "\\u0058" ] do
+                        let code = "class A { int M() => x!; }"
+
+                        // When the line is no directive, the code is active and found anyway.
+                        let source = "class B { }\n" + space + "#if " + symbol + "\n" + code + "\n#endif"
+                        Expect.hasLength (scanFor "CG010" source) 1 $"after %A{space}, symbol {symbol}"
+
+            testCase "enclosing symbols have bounded length and stay distinct"
+            <| fun () ->
+                let name = String('N', 300)
+                let nested = String.replicate 50 ("class " + name + " { ")
+                let source = nested + "int A() => x!; int B() => x!;"
+
+                let symbols = scanFor "CG010" source |> List.map (fun o -> o.EnclosingSymbol)
+                Expect.hasLength (List.distinct symbols) 2 "distinct"
+                Expect.all symbols (fun s -> s.Length <= 1_500) "bounded"
 
             testCase "?. names its receiver in the snippet"
             <| fun () ->
@@ -279,5 +300,37 @@ let detailTests =
             testCase "nesting beyond the limit is reported as not fully scanned"
             <| fun () ->
                 let source = inMethod ("var x = " + String.replicate 200_000 "(" + "1;")
+                Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped "skipped reason"
+        ]
+
+/// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.
+[<Tests>]
+let expensiveTests =
+    testSequenced
+    <| testList
+        "C# scan limits"
+        [
+            testCase "very deep expressions finish quickly"
+            <| fun () ->
+                // Postfix operators nest one syntax level each, without the parser's recursion limit.
+                let source = inMethod ("var x = a" + String.replicate 100_000 "!" + ";")
+                let watch = Stopwatch.StartNew()
+                let found = scanFor "CG010" source
+                Expect.equal found.Length 100_000 "every operator"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 20.0) "linear time"
+
+            testCase "nesting just under the limit is parsed without a crash"
+            <| fun () ->
+                for opening in [ "("; "A<"; "["; "{"; "(int, (" ] do
+                    let levels =
+                        1_900 / (opening |> Seq.filter (fun c -> "(<[{".Contains c) |> Seq.length)
+
+                    CSharpScan.scan "src/A.cs" (inMethod ("var x = " + String.replicate levels opening + "1;"))
+                    |> ignore
+
+            testCase "a file that makes the parser run forever is given up on"
+            <| fun () ->
+                // Roslyn's time doubles with every level here: 20 levels take seconds, 200 never end.
+                let source = inMethod ("var x = " + String.replicate 200 "a ? [" + "1;")
                 Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped "skipped reason"
         ]

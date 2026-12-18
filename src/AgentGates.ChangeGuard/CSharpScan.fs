@@ -5,9 +5,10 @@ module AgentGates.ChangeGuard.CSharpScan
 
 open System
 open System.Collections.Generic
-open System.Runtime.ExceptionServices
+open System.Security.Cryptography
 open System.Text
 open System.Threading
+open System.Threading.Tasks
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
@@ -37,6 +38,15 @@ let private maxSnippet = 1000
 
 /// Longest source excerpt in a message.
 let private maxExcerpt = 80
+
+/// The start of a text, at most `limit` characters, without splitting a surrogate pair.
+let private prefix (limit: int) (text: string) =
+    if text.Length <= limit then
+        text
+    elif Char.IsHighSurrogate text[limit - 1] then
+        text.Substring(0, limit - 1)
+    else
+        text.Substring(0, limit)
 
 // ---- Names ----
 
@@ -295,6 +305,18 @@ let rec private directives (token: SyntaxToken) : SyntaxNode seq =
 
 // ---- Walking ----
 
+/// Longest enclosing symbol kept as it is. Without a bound, nested types with long names would
+/// take memory proportional to the depth times the file size.
+let private maxSymbol = 1000
+
+/// Replaces the end of an overlong symbol with a hash of the whole, so symbols stay distinct.
+let private boundSymbol (symbol: string) =
+    if symbol.Length <= maxSymbol then
+        symbol
+    else
+        let hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes symbol))
+        prefix (maxSymbol / 2) symbol + "…" + hash.Substring(0, 16)
+
 /// Walks the tree once. Returns the raw occurrences and every token, both in source order.
 let private walk (root: SyntaxNode) : List<Found> * List<SyntaxToken> =
     let found = List<Found>()
@@ -331,8 +353,8 @@ let private walk (root: SyntaxNode) : List<Found> * List<SyntaxToken> =
             let scope =
                 match declaredName node with
                 | None -> scope
-                | Some name when scope = "" -> Text.normalizeWhitespace name
-                | Some name -> scope + "." + Text.normalizeWhitespace name
+                | Some name when scope = "" -> boundSymbol (Text.normalizeWhitespace name)
+                | Some name -> boundSymbol (scope + "." + Text.normalizeWhitespace name)
 
             report scope (nodeRules node)
 
@@ -382,14 +404,22 @@ let private truncate (limit: int) (text: string) =
     if text.Length <= limit then
         text
     else
-        text.Substring(0, limit) + "…"
+        prefix limit text + "…"
 
 // ---- Nesting limits ----
 
 /// Deepest bracket nesting parsed. Roslyn guards most of its recursion against stack overflow, but
-/// not its lookahead for tuple and generic types, so nesting must be bounded before parsing. Real
-/// code is nowhere near this.
-let private maxNesting = 10_000
+/// not its lookahead for tuple and generic types, so nesting must be bounded before parsing. The
+/// C# compiler itself gives up at about this depth.
+let private maxNesting = 2_000
+
+/// Most opening brackets inside one interpolated string. Its text may be a large HTML or JSON
+/// template, so this cannot be as low as `maxNesting`.
+let private maxInterpolatedBrackets = 10_000
+
+/// Longest time for one parse of a file. Roslyn backtracks exponentially on some short inputs
+/// (`a ? [a ? [a ? [` …) and does not react to cancellation while it does.
+let private parseTimeout = TimeSpan.FromSeconds 20.0
 
 /// Most interpolated strings in a file. Roslyn's lexer recurses for interpolated strings inside
 /// interpolated strings, and takes quadratic time when they are unterminated.
@@ -447,30 +477,29 @@ let private nestsTooDeeply (text: string) (options: CSharpParseOptions) : bool =
                 else
                     0
 
-            parens + brackets + braces + angles + insideToken > maxNesting
+            parens + brackets + braces + angles > maxNesting
+            || insideToken > maxInterpolatedBrackets
             || (isInterpolated && interpolationStarts token.Text > maxNestedInterpolations)))
 
-/// Runs a function on a thread with a large stack.
-let private onLargeStack (work: unit -> 'T) : 'T =
-    let mutable result = Unchecked.defaultof<Result<'T, ExceptionDispatchInfo>>
+/// Runs a function on a thread with a large stack. None when it takes longer than `parseTimeout`:
+/// .NET cannot stop a thread, so it is left behind as a background thread, which ends with the process.
+let private onParserThread (work: unit -> 'T) : 'T option =
+    let completion = TaskCompletionSource<'T>()
 
     let body () =
-        result <-
-            try
-                Ok(work ())
-            with ex ->
-                Error(ExceptionDispatchInfo.Capture ex)
+        try
+            completion.SetResult(work ())
+        with ex ->
+            completion.SetException ex
 
     let thread = Thread(body, parserStackSize)
     thread.IsBackground <- true
     thread.Start()
-    thread.Join()
 
-    match result with
-    | Ok value -> value
-    | Error ex ->
-        ex.Throw()
-        failwith "unreachable"
+    if thread.Join parseTimeout then
+        Some(completion.Task.GetAwaiter().GetResult())
+    else
+        None
 
 /// Scans one parse of the text. Also says whether the parser gave up on part of it.
 let private scanParsed (path: string) (text: string) (options: CSharpParseOptions) : Occurrence list * bool =
@@ -496,7 +525,7 @@ let private scanParsed (path: string) (text: string) (options: CSharpParseOption
             if sb.Length > 0 then
                 sb.Append ' ' |> ignore
 
-            sb.Append(s, 0, min s.Length maxSnippet) |> ignore
+            sb.Append(prefix maxSnippet s) |> ignore
 
         for part in parts do
             match part with
@@ -520,7 +549,9 @@ let private scanParsed (path: string) (text: string) (options: CSharpParseOption
 
                 if first < tokens.Count && tokens[first].SpanStart < span.End then
                     let start = tokens[first].SpanStart
-                    text.Substring(start, min (span.End - start) (4 * maxExcerpt))
+
+                    text.Substring(start, min (span.End - start) (4 * maxExcerpt + 1))
+                    |> prefix (4 * maxExcerpt)
                 else
                     ""
 
@@ -554,30 +585,41 @@ let private scanOnce (path: string) (text: string) (symbols: string list) : Occu
     let options =
         CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
 
-    onLargeStack (fun () ->
+    onParserThread (fun () ->
         if nestsTooDeeply text options then
             [], true
         else
             scanParsed path text options)
+    |> Option.defaultValue ([], true)
 
-/// Every symbol tested by an `#if` or `#elif`, including nested ones in inactive code.
+/// Every symbol tested by an `#if` or `#elif`, including nested ones in inactive code, which Roslyn
+/// does not parse. White space and identifiers follow Roslyn's rules, not .NET's.
 let private conditionalSymbols (text: string) : string list =
-    let isIdentifier (c: char) = Char.IsLetterOrDigit c || c = '_'
+    let afterSpace (line: string) =
+        match line |> Seq.tryFindIndex (SyntaxFacts.IsWhitespace >> not) with
+        | Some i -> line.Substring i
+        | None -> ""
+
+    let condition (line: string) =
+        let line = afterSpace line
+
+        if line.StartsWith '#' then
+            let directive = afterSpace (line.Substring 1)
+
+            [ "if"; "elif" ]
+            |> List.tryFind (fun keyword -> directive.StartsWith(keyword, StringComparison.Ordinal))
+            |> Option.map (fun keyword -> directive.Substring keyword.Length)
+        else
+            None
 
     if not (text.Contains '#') then
         []
     else
         text.Split('\n', '\r', '\u0085', '\u2028', '\u2029')
-        |> Seq.map (fun line -> line.TrimStart())
-        |> Seq.filter (fun line -> line.StartsWith '#')
-        |> Seq.map (fun line -> line.Substring(1).TrimStart())
-        |> Seq.filter (fun line ->
-            line.StartsWith("if", StringComparison.Ordinal)
-            || line.StartsWith("elif", StringComparison.Ordinal))
-        |> Seq.collect (fun line ->
-            String.map (fun c -> if isIdentifier c then c else ' ') line
-            |> fun s -> s.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-        |> Seq.filter (fun word -> word <> "if" && word <> "elif" && word <> "true" && word <> "false")
+        |> Seq.choose condition
+        |> Seq.collect SyntaxFactory.ParseTokens
+        |> Seq.filter (fun token -> token.IsKind SyntaxKind.IdentifierToken)
+        |> Seq.map (fun token -> token.ValueText)
         |> Seq.distinct
         |> List.ofSeq
 
@@ -588,9 +630,17 @@ let scan: Scanner =
         let plain, plainGaveUp = scanOnce path text []
 
         let occurrences, gaveUp =
-            match conditionalSymbols text with
-            | [] -> plain, plainGaveUp
-            | symbols ->
+            // A file that was refused is not looked at further: its text may be hostile to the lexer.
+            let symbols =
+                if plainGaveUp then
+                    Some []
+                else
+                    onParserThread (fun () -> conditionalSymbols text)
+
+            match symbols with
+            | None -> plain, true
+            | Some [] -> plain, plainGaveUp
+            | Some symbols ->
                 let defined, definedGaveUp = scanOnce path text symbols
 
                 let key (o: Occurrence) =
@@ -607,7 +657,7 @@ let scan: Scanner =
             Occurrences = occurrences
             Skipped =
                 if gaveUp then
-                    Some "code is nested too deeply to parse; part of the file was not scanned"
+                    Some "code is nested too deeply or takes too long to parse; not scanned completely"
                 else
                     None
         }

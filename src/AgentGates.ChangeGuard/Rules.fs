@@ -18,7 +18,7 @@ let all: Rule list =
     [
         {
             Id = "CG000"
-            Severity = Severity.Note
+            Severity = Severity.Error
         }
         {
             Id = "CG001"
@@ -118,19 +118,22 @@ let private toFinding (o: Occurrence) : Finding =
         Properties = Map [ "enclosingSymbol", o.EnclosingSymbol; "snippet", o.Snippet ]
     }
 
+/// A file the tool could not check must not pass: the change could hide anything in it. It is an
+/// error when this change made the file unscannable, and a warning when it already was.
 let private skippedFinding (file: ChangedFile) : Finding option =
-    let reason =
+    let skipped =
         match file.Head.Skipped, file.Base.Skipped with
-        | Some reason, _ -> Some reason
-        | None, Some reason -> Some $"base version: {reason}"
+        | Some reason, None -> Some(Severity.Error, reason)
+        | Some reason, Some _ -> Some(Severity.Warning, reason)
+        | None, Some reason -> Some(Severity.Note, $"base version: {reason}")
         | None, None -> None
 
-    reason
-    |> Option.map (fun reason ->
+    skipped
+    |> Option.map (fun (severity, reason) ->
         {
             Tool = toolName
             RuleId = "CG000"
-            Severity = severities["CG000"]
+            Severity = severity
             Message = reason
             Location = Some(fileLocation file.Change.Path)
             Fingerprint = fingerprint toolName "CG000" file.Change.Path "" reason

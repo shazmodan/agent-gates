@@ -88,6 +88,7 @@ let json (info: ReportInfo) (findings: Finding list) : string =
 
     for f in findings do
         writer.WriteStartObject()
+        writer.WriteString("tool", f.Tool)
         writer.WriteString("ruleId", f.RuleId)
         writer.WriteString("severity", severityName f.Severity)
         writer.WriteString("message", f.Message)
