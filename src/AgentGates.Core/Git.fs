@@ -368,7 +368,8 @@ let showFile (repo: Repo) (sha: string) (path: RepoPath) : Async<Result<string, 
             | other -> return other
     }
 
-/// Untracked files that are not ignored (respects .gitignore).
+/// Untracked files that are not ignored (respects .gitignore). Git lists a nested repository as one
+/// entry ending in '/'; it is a separate repository, so it is left out.
 let untrackedFiles (repo: Repo) : Async<Result<RepoPath list, GitError>> =
     async {
         match! exec repo [ "ls-files"; "--others"; "--exclude-standard"; "-z" ] with
@@ -377,6 +378,7 @@ let untrackedFiles (repo: Repo) : Async<Result<RepoPath list, GitError>> =
             return
                 out.Split('\000', StringSplitOptions.RemoveEmptyEntries)
                 |> List.ofArray
+                |> List.filter (fun path -> not (path.EndsWith '/'))
                 |> toRepoPaths
     }
 

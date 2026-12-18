@@ -6,6 +6,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="SmokeTests.fs" />
+    <Compile Include="CSharpScanTests.fs" />
+    <Compile Include="CSharpRuleTests.fs" />
+    <Compile Include="CollectTests.fs" />
+    <Compile Include="ReportTests.fs" />
+    <Compile Include="CliTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>
@@ -15,5 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgentGates.ChangeGuard\AgentGates.ChangeGuard.fsproj" />
+    <ProjectReference Include="..\AgentGates.TestSupport\AgentGates.TestSupport.fsproj" />
   </ItemGroup>
 </Project>
