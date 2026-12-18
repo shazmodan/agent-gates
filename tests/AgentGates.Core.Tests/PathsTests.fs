@@ -27,6 +27,13 @@ let private createDirectoryLink (link: string) (target: string) =
         if p.ExitCode <> 0 then
             failwith "could not create a junction"
 
+/// Removes a directory link (symlink or junction) without touching its target, dangling or not.
+let private deleteLink (link: string) =
+    if OperatingSystem.IsWindows() then
+        Directory.Delete link
+    else
+        File.Delete link
+
 let private isError result =
     match result with
     | Error _ -> true
@@ -94,7 +101,7 @@ let tests =
                     | other -> failtestf "expected SymlinkEscape, got %A" other
                 finally
                     // Remove the link itself first so the target is never traversed.
-                    Directory.Delete(Path.Combine(root, "link"))
+                    deleteLink (Path.Combine(root, "link"))
                     deleteTree root
                     deleteTree outside
 
@@ -120,8 +127,8 @@ let tests =
                     | Error(SymlinkEscape("evil/secret.txt", _)) -> ()
                     | other -> failtestf "expected SymlinkEscape, got %A" other
                 finally
-                    Directory.Delete(Path.Combine(root, "evil"))
-                    Directory.Delete(Path.Combine(root, "sub", "escape"))
+                    deleteLink (Path.Combine(root, "evil"))
+                    deleteLink (Path.Combine(root, "sub", "escape"))
                     deleteTree root
                     deleteTree outside
 
@@ -177,8 +184,8 @@ let tests =
                         Expect.isFalse (stored.Contains "..") $"junction target is stored normalized: {stored}"
                         Expect.isOk (resolveWithin root p) "the junction really points inside the root"
                 finally
-                    Directory.Delete(Path.Combine(root, "evil"))
-                    Directory.Delete(Path.Combine(root, "sub", "escape"))
+                    deleteLink (Path.Combine(root, "evil"))
+                    deleteLink (Path.Combine(root, "sub", "escape"))
                     deleteTree root
                     deleteTree outsideParent
 
@@ -232,7 +239,7 @@ let tests =
                     | Error(SymlinkEscape("dangling/x.txt", _)) -> ()
                     | other -> failtestf "expected SymlinkEscape, got %A" other
                 finally
-                    Directory.Delete(Path.Combine(root, "dangling"))
+                    deleteLink (Path.Combine(root, "dangling"))
                     deleteTree root
 
             testCase "ofGitPath keeps backslashes, colons and control characters as name characters"
@@ -261,7 +268,7 @@ let tests =
 
                     Expect.isOk (resolveWithin root p) "link inside the root is fine"
                 finally
-                    Directory.Delete(Path.Combine(root, "inner"))
+                    deleteLink (Path.Combine(root, "inner"))
                     deleteTree root
 
             testCase "toRepoPath converts an inside path"
