@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dotnet --list-sdks)",
+      "Bash(dotnet package search *)",
+      "Bash(dotnet --version)",
+      "Bash(dotnet --list-runtimes)"
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>true</IsPackable>
+    <PackageId>AgentGates.Core</PackageId>
+    <Description>Shared library for the agent-gates tools: hardened git, process runner, diff parsing, findings and SARIF.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <MinVerTagPrefix>core-v</MinVerTagPrefix>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Version.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MinVer" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
