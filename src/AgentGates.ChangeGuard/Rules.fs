@@ -119,12 +119,11 @@ let private toFinding (o: Occurrence) : Finding =
     }
 
 /// A file the tool could not check must not pass: the change could hide anything in it. It is an
-/// error when this change made the file unscannable, and a warning when it already was.
+/// error even when the base version could not be scanned either.
 let private skippedFinding (file: ChangedFile) : Finding option =
     let skipped =
         match file.Head.Skipped, file.Base.Skipped with
-        | Some reason, None -> Some(Severity.Error, reason)
-        | Some reason, Some _ -> Some(Severity.Warning, reason)
+        | Some reason, _ -> Some(Severity.Error, reason)
         | None, Some reason -> Some(Severity.Note, $"base version: {reason}")
         | None, None -> None
 

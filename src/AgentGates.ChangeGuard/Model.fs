@@ -24,10 +24,17 @@ type FileScan =
         Occurrences: Occurrence list
         /// Why the file could not be scanned (completely), if so.
         Skipped: string option
+        /// The parser was given up on and may still be using a thread.
+        TimedOut: bool
     }
 
 /// The scan of a file that does not exist, or that no scanner handles.
-let emptyScan: FileScan = { Occurrences = []; Skipped = None }
+let emptyScan: FileScan =
+    {
+        Occurrences = []
+        Skipped = None
+        TimedOut = false
+    }
 
 /// Scans the text of the file at a repository-relative path.
 type Scanner = string -> string -> FileScan

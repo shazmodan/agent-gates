@@ -581,7 +581,13 @@ let private scanParsed (path: string) (text: string) (options: CSharpParseOption
 
     occurrences, gaveUp
 
-let private scanOnce (path: string) (text: string) (symbols: string list) : Occurrence list * bool =
+/// How much of a file one parse covered.
+type private Outcome =
+    | Complete
+    | TooDeep
+    | TimedOut
+
+let private scanOnce (path: string) (text: string) (symbols: string list) : Occurrence list * Outcome =
     let options =
         CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
 
@@ -590,7 +596,8 @@ let private scanOnce (path: string) (text: string) (symbols: string list) : Occu
             [], true
         else
             scanParsed path text options)
-    |> Option.defaultValue ([], true)
+    |> Option.map (fun (occurrences, gaveUp) -> occurrences, (if gaveUp then TooDeep else Complete))
+    |> Option.defaultValue ([], TimedOut)
 
 /// Every symbol tested by an `#if` or `#elif`, including nested ones in inactive code, which Roslyn
 /// does not parse. White space and identifiers follow Roslyn's rules, not .NET's.
@@ -627,37 +634,30 @@ let private conditionalSymbols (text: string) : string list =
 /// with none and with all of the tested symbols defined, so both sides of a simple condition are seen.
 let scan: Scanner =
     fun path text ->
-        let plain, plainGaveUp = scanOnce path text []
+        let merge first second =
+            first @ second
+            |> List.distinctBy (fun (o: Occurrence) ->
+                struct (o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet))
+            |> List.sortBy (fun o -> o.Location.StartLine, o.Location.StartColumn)
 
-        let occurrences, gaveUp =
+        let occurrences, outcome =
+            match scanOnce path text [] with
+            | plain, Complete ->
+                match onParserThread (fun () -> conditionalSymbols text) with
+                | None -> plain, TimedOut
+                | Some [] -> plain, Complete
+                | Some symbols ->
+                    let defined, outcome = scanOnce path text symbols
+                    merge plain defined, outcome
             // A file that was refused is not looked at further: its text may be hostile to the lexer.
-            let symbols =
-                if plainGaveUp then
-                    Some []
-                else
-                    onParserThread (fun () -> conditionalSymbols text)
-
-            match symbols with
-            | None -> plain, true
-            | Some [] -> plain, plainGaveUp
-            | Some symbols ->
-                let defined, definedGaveUp = scanOnce path text symbols
-
-                let key (o: Occurrence) =
-                    struct (o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet)
-
-                let merged =
-                    plain @ defined
-                    |> List.distinctBy key
-                    |> List.sortBy (fun o -> o.Location.StartLine, o.Location.StartColumn)
-
-                merged, plainGaveUp || definedGaveUp
+            | refused -> refused
 
         {
             Occurrences = occurrences
             Skipped =
-                if gaveUp then
-                    Some "code is nested too deeply or takes too long to parse; not scanned completely"
-                else
-                    None
+                match outcome with
+                | Complete -> None
+                | TooDeep -> Some "code is nested too deeply to parse; not scanned completely"
+                | TimedOut -> Some "code takes too long to parse; not scanned completely"
+            TimedOut = (outcome = TimedOut)
         }

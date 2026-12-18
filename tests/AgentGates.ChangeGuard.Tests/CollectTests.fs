@@ -124,7 +124,7 @@ let tests =
                     File.WriteAllText(repo.FullPath "src/Wide.cs", pragma, Encoding.Unicode)
                     expectSkipped (analyze repo None) |> ignore)
 
-            testCase "changing a file that could not be scanned before either is a warning"
+            testCase "changing a file that could not be scanned before either is an error"
             <| fun () ->
                 withRepo (fun repo ->
                     let big = String('/', Collect.maxFileSize + 1)
@@ -132,7 +132,7 @@ let tests =
                     repo.Commit "big" |> ignore
                     repo.Write("src/Big.cs", big + "\n// more\n")
                     let f = analyze repo None |> List.exactlyOne
-                    Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Warning) "warning")
+                    Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Error) "error")
 
             testCase "making an unscannable file scannable is a note"
             <| fun () ->
@@ -142,6 +142,37 @@ let tests =
                     repo.Write("src/Big.cs", "class Big { }\n")
                     let f = analyze repo None |> List.exactlyOne
                     Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Note) "note")
+
+            testCase "after a few parser timeouts the remaining files are not scanned"
+            <| fun () ->
+                withRepo (fun repo ->
+                    let fileCount = 60
+
+                    for i in 1..fileCount do
+                        repo.Write($"src/T{i}.cs", "class T { }\n")
+
+                    let mutable calls = 0
+
+                    let slowScanner: Model.Scanner =
+                        fun _ _ ->
+                            Threading.Interlocked.Increment &calls |> ignore
+
+                            { Model.emptyScan with
+                                Skipped = Some "slow"
+                                TimedOut = true
+                            }
+
+                    let result =
+                        Collect.run (fun _ -> Some slowScanner) (repo.Open()) "main" None
+                        |> Async.RunSynchronously
+
+                    match result with
+                    | Error e -> failtest (Collect.describe e)
+                    | Ok changes ->
+                        Expect.isLessThanOrEqual calls (Collect.maxTimeouts + 8) "only scans already running continue"
+                        let findings = Rules.evaluate changes
+                        Expect.hasLength findings fileCount "every file is reported"
+                        Expect.all findings (fun f -> f.Severity = Severity.Error) "as errors")
 
             testCase "a symbolic link is not followed"
             <| fun () ->

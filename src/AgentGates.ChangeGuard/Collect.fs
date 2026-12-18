@@ -5,6 +5,7 @@ module AgentGates.ChangeGuard.Collect
 open System
 open System.IO
 open System.Text
+open System.Threading
 open AgentGates.Core
 open AgentGates.Core.Paths
 open AgentGates.ChangeGuard.Model
@@ -20,6 +21,10 @@ let maxFileSize = 2 * 1024 * 1024
 
 /// Most changed files analyzed in one run (00 §12.3).
 let maxFiles = 20_000
+
+/// After this many parser timeouts, no more files are scanned. Each timeout costs its full waiting
+/// time and leaves a busy thread behind, so hostile files must not add up.
+let maxTimeouts = 3
 
 /// Files read and scanned at the same time.
 let private parallelism = 8
@@ -79,17 +84,29 @@ let private readWorkingTree (repo: Git.Repo) (path: RepoPath) : Content =
         | :? IOException
         | :? UnauthorizedAccessException -> Unreadable "file could not be read; not scanned"
 
-let private scanContent (scanner: Scanner) (path: string) (content: Content) : FileScan =
+/// Scans a file unless the run has had `maxTimeouts` parser timeouts, which are counted in `timeouts`.
+let private scanContent (timeouts: int ref) (scanner: Scanner) (path: string) (content: Content) : FileScan =
     match content with
     | Missing -> emptyScan
     | Unreadable reason -> { emptyScan with Skipped = Some reason }
-    | Content text -> scanner path text
+    | Content _ when Volatile.Read &timeouts.contents >= maxTimeouts ->
+        { emptyScan with
+            Skipped = Some "too many other files took too long to parse; not scanned"
+        }
+    | Content text ->
+        let scan = scanner path text
+
+        if scan.TimedOut then
+            Interlocked.Increment &timeouts.contents |> ignore
+
+        scan
 
 let private repoPath (path: string) : Result<RepoPath, CollectError> =
     Paths.ofGitPath path |> Result.mapError (Git.InvalidPath >> Git)
 
 /// Reads and scans both versions of one changed file.
 let private load
+    (timeouts: int ref)
     (scannerFor: string -> Scanner option)
     (repo: Git.Repo)
     (baseSha: string)
@@ -154,7 +171,7 @@ let private load
 
             let scan (scanner: Scanner option) path content =
                 match scanner with
-                | Some scanner -> scanContent scanner path content
+                | Some scanner -> scanContent timeouts scanner path content
                 | None -> emptyScan
 
             return
@@ -225,8 +242,10 @@ let run
                 if files.Length > maxFiles then
                     return Error(TooManyFiles files.Length)
                 else
+                    let timeouts = ref 0
+
                     let! loaded =
-                        Async.Parallel(files |> List.map (load scannerFor repo baseSha headSha), parallelism)
+                        Async.Parallel(files |> List.map (load timeouts scannerFor repo baseSha headSha), parallelism)
 
                     let failure =
                         loaded
