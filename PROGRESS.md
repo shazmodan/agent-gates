@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M2 — Rule engine and C# rules (branch feature/m2-csharp-rules)
-Status: in review (round 3)
+Milestone: plan 01 M3 — F# rules (next)
+Status: not started
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -17,7 +17,7 @@ Status: in review (round 3)
   - [x] T1.4 Findings, fingerprint, Sarif.write/read
   - [x] T1.5 Paths and Text.sanitizeForTerminal
   - [x] T1.6 FixtureRepo (tests/AgentGates.TestSupport)
-- [ ] M2 — Rule engine and C# rules
+- [x] M2 — Rule engine and C# rules (merged 2026-12-19; reviewer approved in round 1, security in round 3)
   - [x] T2.1 Model, Collect, Rules.evaluate
   - [x] T2.2 CSharpScan for CG001, CG002, CG010–CG015
   - [x] T2.3 Text renderer, `--format json`
@@ -39,7 +39,13 @@ Status: in review (round 3)
 - M1 security (round 4): `repoPath` maps '\' to '/' on every platform (fail-closed); git-reported paths must go through `ofGitPath`, never `repoPath`.
 - M1 security: callers of `Sarif.read` must map locations through `Paths` and reject failures (plan 05 M1).
 
+- M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
+- M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
+
 ## Notes for the next session
+- M3 says F# parse errors give a `Note`; since M2 an unscanned head file is a CG000 error (ADR-008). Decide in M3 how the two fit together (a file that does not parse does not compile either).
+- M3: check FCS for the same problems as Roslyn (ADR-009): stack overflow on deep nesting, exponential time. `onParserThread` in CSharpScan.fs can be shared.
+- Run the hostile-input tests with `DOTNET_GCHeapHardLimit=0x100000000` when changing the limits, so that a mistake cannot exhaust the machine's memory.
 - `Globs.fs` and `Config.fs` from plan 01 §7 are not in M1's tasks; add them in M2/M6 when first needed.
 - The Core test suite takes about 2 minutes on Windows (the 200-case diff property test commits per case).
 - The tool-install integration test packs with `--no-build`: build the whole solution in the same configuration first.
