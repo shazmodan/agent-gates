@@ -1,8 +1,16 @@
 # Progress — agent-gates
 
+## BLOCKED — plan 01 M1 needs a human decision (2026-12-18)
+**What:** M1 (Core library) is complete on branch `feature/m1-core-library`, all tests green locally (Core.Tests 59/59 on net8.0 and net10.0), but it cannot be merged under the review rules.
+**Why:** the security reviewer raised a new blocking finding in its third and final round (00 §5.4 allows 3 rounds; the human's standing instructions allow at most two re-reviews): `Paths.realPath` split link targets on '\\' on every platform, so on Linux a link named `a\\..` could be resolved as `a`, `..` and escape the root. Merge criteria (00 §6.2) require blocking findings to be *confirmed* resolved by the reviewer.
+**What was done:** the finding is fixed in commit 3b8b565 (separators are '/' everywhere and '\\' only on Windows) with a test for both platforms ("a backslash is a name character on Linux and macOS, a separator on Windows"); CI runs it on Linux and Windows. The reviewer's other round-3 notes are non-blocking: `canonicalRoot` input documented as trusted; `Git.exec` staying public accepted with conditions (hardening inside `exec`, allow-list follow-up in plan 05 M4).
+**Review history:** round 1 — 2 blocking (reviewer) + 2 blocking (security); round 2 — reviewer approved, security 1 blocking ('..' in link targets collapsed lexically); round 3 — security 1 blocking (this one). Each was a real bypass of the symlink-containment check and each was fixed with a test.
+**Decision needed:** either (a) approve merging M1 with the round-3 fix unconfirmed by the reviewer, or (b) authorize one more security-review round on commit 3b8b565, after which M1 merges if it approves.
+**Meanwhile:** plan 05 depends on plan 01 and waits. Work continues on plan 02 in its own repository (`fsharp-cognitive-complexity`), which does not depend on this branch until its integration milestone (M6); see that repo's DECISIONS.md.
+
 ## Current
 Milestone: plan 01 M1 — Core library (branch feature/m1-core-library)
-Status: in review (round 2)
+Status: blocked (see BLOCKED above)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
