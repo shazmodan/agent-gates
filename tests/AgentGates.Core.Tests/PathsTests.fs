@@ -220,6 +220,41 @@ let tests =
                     deleteTree root
                     deleteTree outside
 
+            testCase "on Windows a link target rooted at the drive (\\x) resolves from the drive root"
+            <| fun () ->
+                if not (OperatingSystem.IsWindows()) then
+                    skiptest "drive-relative link targets exist only on Windows"
+
+                let root = canonicalRoot (tempDirectory "agent-gates-paths")
+                let outside = tempDirectory "agent-gates-outside"
+                let link = Path.Combine(root, "l")
+
+                try
+                    File.WriteAllText(Path.Combine(outside, "passwd"), "x")
+                    // "\Users\...\agent-gates-outside-…": rooted, but without a drive.
+                    let driveRelative = outside.Substring(Path.GetPathRoot(outside).Length - 1)
+
+                    try
+                        Directory.CreateSymbolicLink(link, driveRelative) |> ignore
+                    with
+                    | :? UnauthorizedAccessException
+                    | :? IOException -> skiptest "no privilege to create symbolic links"
+
+                    let p =
+                        match repoPath "l/passwd" with
+                        | Ok p -> p
+                        | Error e -> failtestf "%A" e
+
+                    match resolveWithin root p with
+                    | Error(SymlinkEscape _) -> ()
+                    | other -> failtestf "expected SymlinkEscape, got %A" other
+                finally
+                    if not (isNull (FileInfo(link).LinkTarget)) then
+                        deleteLink link
+
+                    deleteTree root
+                    deleteTree outside
+
             testCase "resolveWithin rejects a dangling link that points outside the root"
             <| fun () ->
                 let root = canonicalRoot (tempDirectory "agent-gates-paths")
