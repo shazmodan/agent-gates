@@ -29,6 +29,15 @@ let private counts (rule: string) (cases: (string * string * int) list) =
                 <| fun () -> Expect.equal (List.length (scanFor rule source)) expected source
         ]
 
+/// Definitions that each double the size of the condition when it is written out, over this many symbols.
+let private doublingDefinitions (symbols: int) : string =
+    lines
+        [
+            for i in 1..60 do
+                let before, after = i % symbols, (i + 1) % symbols
+                $"#if B{before} != !B{before}\n#define B{after}\n#endif\n#if B{after} && !A\n#endif"
+        ]
+
 [<Tests>]
 let countTests =
     testList
@@ -626,16 +635,40 @@ let conditionalTests =
 
             testCase "definitions that double the condition each time are refused without waiting"
             <| fun () ->
-                let source =
+                for symbols in [ 12; 61 ] do
+                    let result = CSharpScan.scan "a.cs" (doublingDefinitions symbols)
+                    Expect.isSome result.Skipped $"{symbols} symbols: refused"
+                    Expect.isFalse result.TimedOut $"{symbols} symbols: by the size limit"
+
+            testCase "a chain of 32 symbols is scanned, one more is an error"
+            <| fun () ->
+                let source count =
                     lines
                         [
-                            for i in 1..60 ->
-                                $"#if B{i % 12} != !B{i % 12}\n#define B{(i + 1) % 12}\n#endif\n#if B{(i + 1) % 12} && !A\n#endif"
+                            for i in 1..count do
+                                (if i = 1 then "#if" else "#elif") + $" NET{i}"
+                                code
+
+                            "#endif"
                         ]
 
-                let result = CSharpScan.scan "a.cs" source
-                Expect.isSome result.Skipped "refused"
-                Expect.isFalse result.TimedOut "by the size limit"
+                scansLines [ 2..2..64 ] "32 symbols" (source 32)
+                Expect.isSome (CSharpScan.scan "src/A.cs" (source 33)).Skipped "33 symbols"
+
+            testCase "256 combinations are scanned, one more is an error"
+            <| fun () ->
+                let symbols = [ for i in 1..8 -> $"S{i}" ]
+                let source = lines [ for s in symbols -> $"#if {s}\n{code}\n#endif" ]
+                // Splits the combination with all eight symbols in two.
+                let extra = "\n#if " + String.Join("&&", symbols) + "&&T\n#endif"
+
+                scansLines [ 2..3..23 ] "256 combinations" source
+                Expect.isSome (CSharpScan.scan "src/A.cs" (source + extra)).Skipped "257 combinations"
+
+            testCase "a branch that only the whole search shows to be unreachable is ignored"
+            <| fun () ->
+                let parity = String.Join("==", [ for i in 1..10 -> $"S{i}" ])
+                scansLines [] "unreachable" $"#if ({parity})&&!({parity})\n{code}\n#endif"
 
             testCase "every combination of eight independent symbols is scanned, more are an error"
             <| fun () ->
@@ -740,17 +773,47 @@ let conditionalTests =
                 // Roslyn's stack comes first: the text does not show whether these are directives.
                 Expect.isSome (CSharpScan.scan "src/A.cs" (source 10_001)).Skipped "too many to be safe"
 
-            testCase "malformed directives are not called hidden"
+            testCase "malformed directives are scanned, not called hidden"
             <| fun () ->
                 for source in
                     [
-                        "#if A\n#region\n#endif\n#endregion"
-                        "#if A\n#if B\n#else\n#else\n#endif\n#endif"
+                        $"#if A\n#region\n#endif\n#endregion\n{code}"
+                        $"#if A\n#region\n#else\n#endif\n{code}"
+                        $"#if A\n#if B\n#else\n#else\n{code}\n#endif\n#endif"
+                        $"#if A\n#else\n#elif B\n#endif\n{code}"
                     ] do
-                    match (CSharpScan.scan "src/A.cs" source).Skipped with
-                    | Some reason -> Expect.stringContains reason "malformed" source
-                    // The compiler rejects these files whatever is defined.
-                    | None -> ()
+                    // The compiler rejects these files whatever is defined, but every parse sees the
+                    // same directives, so nothing is hidden.
+                    scansLines [ 5 ] source source
+
+            testCase "text like a directive that is hidden in every combination is accepted"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            "#if A"
+                            code
+                            "#endif"
+                            "/*"
+                            "#if B"
+                            "#else"
+                            "*/"
+                            "class S { string s = @\""
+                            "#if C"
+                            "#endif"
+                            "\"; int M() => y!; }"
+                        ]
+
+                scansLines [ 2; 11 ] "scanned" source
+
+            testCase "a directive that is hidden in only some combinations is an error"
+            <| fun () ->
+                for (first, last) in [ "/*", "*/"; "class S { string s = @\"", "\"; }" ] do
+                    let source =
+                        lines [ "#if A"; first; "#endif"; "#if B"; code; "#endif"; "#if A"; last; "#endif" ]
+
+                    let result = CSharpScan.scan "src/A.cs" source
+                    Expect.stringContains (Option.defaultValue "" result.Skipped) "hidden" first
 
             testCase "hidden directives are recognized after every line end and white space"
             <| fun () ->
@@ -828,9 +891,11 @@ let deepSyntaxTests =
                 Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 20.0) "linear time"
         ]
 
+/// One at a time, because the time of each is checked.
 [<Tests>]
 let hostileInputTests =
-    testList
+    oneAtATime "C#"
+    <| testList
         "C# hostile input"
         [
             for opening in [ "("; "A<"; "["; "{"; "(int, (" ] do
@@ -869,23 +934,16 @@ let hostileInputTests =
                     + repeat 95_000 "#define B\n#undef B\n"
                     + "#endif\n#if B && !C\n#endif"
                     // Each definition doubles the size of the condition when it is written out.
-                    "definitions that build on each other",
-                    lines
-                        [
-                            // Few symbols, so that the size of the conditions decides.
-                            for i in 1..60 ->
-                                $"#if B{i % 12} != !B{i % 12}\n#define B{(i + 1) % 12}\n#endif\n#if B{(i + 1) % 12} && !A\n#endif"
-                        ]
+                    "definitions that build on each other", doublingDefinitions 12
+                    "definitions that build on each other, each with its own symbol", doublingDefinitions 61
 
                     "deep conditions that build on each other",
                     repeat 900 ("#if " + repeat 450 "!(A==" + "\n#define A\n#endif\n")
-                    // Every set of symbols is tried for every one of these branches.
+                    // Only known to be unreachable when all 11 symbols are decided, so every set of them
+                    // is tried for every one of these branches.
                     "branches that no set reaches",
-                    repeat
-                        500
-                        ("#if A&&!A&&("
-                         + String.Join("||", [ for i in 1..600 -> $"S{i % 11}" ])
-                         + ")\n#endif\n")
+                    (let parity = String.Join("==", [ for i in 1..240 -> $"S{i % 11}" ])
+                     repeat 500 $"#if ({parity})&&!({parity})\n#endif\n")
 
                     "marks on one line", "// " + repeat 900_000 "# "
                     "marks with white space", "//" + repeat 10_000 ("#" + repeat 180 " ")
@@ -909,6 +967,9 @@ let hostileInputTests =
 
                     "every combination of 16 symbols that give two",
                     repeat 10 ("#if " + String.Join("==", [ for i in 1..16 -> $"S{i}" ]) + "\n#endif\n")
+                    // Far too many sets to try, so the time limit ends it.
+                    "every combination of 32 symbols that give two",
+                    repeat 10 ("#if " + String.Join("==", [ for i in 1..32 -> $"S{i}" ]) + "\n#endif\n")
                 ] do
                 testCase $"#if in a hostile file takes bounded time and memory: {name}"
                 <| fun () -> expectBounded CSharpScan.scanText "src/A.cs" source |> ignore
@@ -922,6 +983,22 @@ let hostileInputTests =
 
                 Expect.isSome result.Skipped "not complete"
                 Expect.hasLength result.Occurrences 1 "the first parse"
+
+            testCase "what the first parse found is kept when the parser gives up on a later one"
+            <| fun () ->
+                // Roslyn gives up (CS8078) when little stack is left. How deep that is depends on how far
+                // the JIT has optimized it: with the real stack of 256 MB, even 1 900 000 levels fit
+                // once it is warm. With 16 MB, 200 000 levels are too many either way.
+                let deep = inMethod ("var x = " + String.replicate 1_000_000 "!" + "a;")
+                let source = $"class A {{ int M() => x!; }}\n#if A\n{deep}\n#endif"
+                let found = ResizeArray<Model.Occurrence>()
+
+                let result =
+                    withStack 16 (fun () ->
+                        CSharpScan.scanText "src/A.cs" source Threading.CancellationToken.None found.AddRange)
+
+                Expect.stringContains (Option.defaultValue "" result.Skipped) "nested too deeply" "not complete"
+                Expect.equal [ for o in found -> o.Location.StartLine ] [ 1 ] "the first parse"
         ]
 
 /// One at a time: the random files take several times as long next to other tests, the next test
@@ -941,16 +1018,23 @@ let sequencedTests =
                     o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet
 
                 let mutable complete = 0
+                let mutable compiled = 0
 
-                for _ in 1..1_000 do
+                let compiles source symbols =
+                    let text = activeCSharp symbols source
+                    CSharpSyntaxTree.ParseText(text).GetDiagnostics() |> Seq.isEmpty
+
+                for _ in 1..1_500 do
                     let source = randomSource random
 
                     if (scan source).Skipped.IsNone then
                         complete <- complete + 1
+                        compiled <- compiled + (allSymbolSets |> List.filter (compiles source) |> List.length)
                         expectEveryCombination identify scan activeCSharp allSymbolSets source
 
                 // Otherwise the test would prove nothing.
                 Expect.isGreaterThan complete 300 "files scanned completely"
+                Expect.isGreaterThan compiled 1_000 "sets of symbols that compile"
 
             testCase "all parses of a file share one time limit"
             <| fun () ->

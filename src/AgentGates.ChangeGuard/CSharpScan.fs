@@ -427,7 +427,7 @@ let private nestsTooDeeply (cancellation: CancellationToken) (text: string) (opt
             || insideToken > maxInterpolatedBrackets
             || (isInterpolated && interpolationStarts token.Text > maxNestedInterpolations)))
 
-/// Scans one parse of the text. The directives are None when the parser gave up on part of it.
+/// Scans one parse of the text. The directives are None when the parser gave up.
 let private scanParsed
     (cancellation: CancellationToken)
     (path: string)
@@ -501,7 +501,7 @@ let private scanParsed
                 }
         ]
 
-    // CS8078: the parser's recursion limit; the rest of the file is one skipped token.
+    // CS8078: the parser's recursion limit; the tree is empty then.
     let gaveUp =
         root.ContainsDiagnostics
         && tree.GetDiagnostics() |> Seq.exists (fun d -> d.Id = "CS8078")
@@ -630,15 +630,16 @@ let internal scanText
         else
             match scanParsed cancellation path text options with
             | occurrences, Some directives -> Ok(occurrences, List.map toSeen directives)
-            | occurrences, None ->
-                report occurrences
-                tooDeep
+            | _, None -> tooDeep
 
     if hasDangerousDirectives text then
         skipped "#if conditions are too long or too many to parse; not scanned completely"
     else
         Conditional.scanAll cancellation report Set.empty parse
 
+/// What `scan` uses.
+let internal limited = limitedTo parseTimeout scanText
+
 /// Scans a C# source text for CG001, CG002 and CG010–CG015. Text with `#if` is scanned once for every
 /// combination of branches that the compiler can see.
-let scan: Scanner = fun path text -> scanWithin parseTimeout (scanText path text)
+let scan: Scanner = limited.Scan

@@ -21,6 +21,20 @@ let shortLimit = TimeSpan.FromSeconds 1.0
 /// Most memory that one scan may allocate.
 let private maxAllocated = 8_000_000_000L
 
+/// Runs a function on a thread with a stack of this size.
+let withStack (megabytes: int) (work: unit -> 'T) : 'T =
+    let completion = Threading.Tasks.TaskCompletionSource<'T>()
+
+    let body () =
+        try
+            completion.SetResult(work ())
+        with ex ->
+            completion.SetException ex
+
+    let thread = Thread(body, megabytes * 1024 * 1024)
+    thread.Start()
+    completion.Task.GetAwaiter().GetResult()
+
 /// Scans with the real time limit and checks time and memory. Memory is counted on the scanning
 /// thread, because a count for the whole process would include other tests. `scanText` is the part
 /// of a scanner that runs on that thread.

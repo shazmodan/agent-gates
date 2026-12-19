@@ -12,8 +12,10 @@ open AgentGates.ChangeGuard.Scanning
 /// Most `#if`, `#elif` and `#else` branches in a file.
 let private maxBranches = 1_000
 
-/// Most symbols that the conditions of a file test. The search for combinations can double with each.
-let private maxSymbols = 16
+/// Most symbols that the conditions of a file test. The search for combinations can double with each,
+/// also when it finds few, but then the time limit of the scan ends it. Enough for an `#elif` chain
+/// over many target frameworks.
+let private maxSymbols = 32
 
 /// Most combinations of branches, and so most parses of one file.
 let private maxCombinations = 256
@@ -66,19 +68,18 @@ type private Combination =
 
 // ---- Conditions ----
 
-/// The value of a condition when not all symbols are decided yet.
+/// The value of a condition when not all symbols are decided yet. A struct, because the search for
+/// combinations makes many millions of them.
+[<Struct>]
 type private Value =
-    | Known of bool
+    | Known of value: bool
     /// The value depends on this symbol, and maybe on others.
-    | Undecided of string
+    | Undecided of symbol: string
 
-let rec private evaluate (decided: string -> bool option) (condition: Condition) : Value =
+let rec private evaluate (decided: string -> Value) (condition: Condition) : Value =
     match condition with
     | Constant value -> Known value
-    | Symbol name ->
-        match decided name with
-        | Some value -> Known value
-        | None -> Undecided name
+    | Symbol name -> decided name
     | Not a ->
         match evaluate decided a with
         | Known value -> Known(not value)
@@ -233,7 +234,7 @@ let private combinations
 
     /// Decides one symbol at a time, and only those that the next branch depends on.
     let search (requirements: Requirement list) =
-        let isUsual name = Some(Set.contains name usual)
+        let isUsual name = Known(Set.contains name usual)
 
         let first =
             {
@@ -249,13 +250,18 @@ let private combinations
         let seen = HashSet [ key first.Taken ]
         let pending = Stack [ struct (Map.empty, requirements, []) ]
 
+        let valueIn (decided: Map<string, bool>) name =
+            match decided.TryGetValue name with
+            | true, value -> Known value
+            | _ -> Undecided name
+
         while pending.Count > 0 && found.Count <= maxCombinations do
             cancellation.ThrowIfCancellationRequested()
             let struct (decided: Map<string, bool>, requirements, taken) = pending.Pop()
 
             match requirements with
             | requirement :: rest ->
-                match evaluateAll decided.TryFind requirement with
+                match evaluateAll (valueIn decided) requirement with
                 | Known value -> pending.Push(struct (decided, rest, value :: taken))
                 | Undecided name ->
                     pending.Push(struct (Map.add name true decided, requirements, taken))

@@ -14,6 +14,26 @@ let timeLimitTests =
             testCase "is 20 seconds"
             <| fun () -> Expect.equal Scanning.parseTimeout (TimeSpan.FromSeconds 20.0) "limit"
 
+            testCase "is what both scanners use"
+            <| fun () ->
+                for (name, limited, scan) in
+                    [
+                        "C#", CSharpScan.limited, CSharpScan.scan
+                        "F#", FSharpScan.limited, FSharpScan.scan
+                    ] do
+                    Expect.equal limited.Limit Scanning.parseTimeout name
+                    // The same object, so `scan` cannot have a limit of its own.
+                    Expect.isTrue (obj.ReferenceEquals(scan, limited.Scan)) $"{name}: scan is the limited scanner"
+
+            testCase "ends a scan made with it"
+            <| fun () ->
+                let scanText _ _ (cancellation: CancellationToken) _ =
+                    cancellation.WaitHandle.WaitOne() |> ignore
+                    emptyScan
+
+                let limited = Scanning.limitedTo (TimeSpan.FromMilliseconds 100.0) scanText
+                Expect.isTrue (limited.Scan "a.cs" "").TimedOut "timed out"
+
             testCase "keeps what was reported, and asks the thread to stop"
             <| fun () ->
                 let occurrence = (CSharpScan.scan "a.cs" "class C { int M() => x!; }").Occurrences

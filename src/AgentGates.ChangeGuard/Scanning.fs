@@ -117,6 +117,9 @@ let merge (first: Occurrence list) (second: Occurrence list) : Occurrence list =
     |> List.distinctBy (fun o -> struct (o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet))
     |> List.sortBy (fun o -> o.Location.StartLine, o.Location.StartColumn)
 
+/// A scanner together with the time limit that it uses, so that a test can see the limit.
+type internal LimitedScanner = { Limit: TimeSpan; Scan: Scanner }
+
 /// Runs a function on a thread with a large stack. None when it takes longer than `limit`. .NET cannot
 /// stop a thread, so it is left behind as a background thread; the token asks it to stop, which it
 /// does as soon as it is not inside a parser.
@@ -159,4 +162,14 @@ let scanWithin (limit: TimeSpan) (work: CancellationToken -> (Occurrence list ->
 
     { result with
         Occurrences = found.Value
+    }
+
+/// A scanner that runs `scanText`, the part of a scanner for one language, within a time limit.
+let internal limitedTo
+    (limit: TimeSpan)
+    (scanText: string -> string -> CancellationToken -> (Occurrence list -> unit) -> FileScan)
+    : LimitedScanner =
+    {
+        Limit = limit
+        Scan = fun path text -> scanWithin limit (scanText path text)
     }

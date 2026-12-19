@@ -1202,6 +1202,9 @@ let internal scanText
 
     Conditional.scanAll cancellation report (Set.singleton usual) parse
 
+/// What `scan` uses.
+let internal limited = limitedTo parseTimeout scanText
+
 /// Scans an F# source text for CG001, CG002 and CG020–CG025. Text with `#if` is scanned once for every
 /// combination of branches that the compiler can see.
-let scan: Scanner = fun path text -> scanWithin parseTimeout (scanText path text)
+let scan: Scanner = limited.Scan

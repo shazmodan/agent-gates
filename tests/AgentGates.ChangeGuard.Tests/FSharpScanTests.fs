@@ -29,6 +29,10 @@ let private counts (rule: string) (cases: (string * string * int) list) =
                     Expect.equal (List.length (scanFor rule source)) expected source
         ]
 
+/// The lines where a rule finds something.
+let private linesOf (rule: string) (source: string) : int list =
+    scanFor rule source |> List.map (fun o -> o.Location.StartLine)
+
 [<Tests>]
 let countTests =
     testList
@@ -673,6 +677,79 @@ let detailTests =
                 let result = scanText source
                 Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
                 Expect.hasLength (scanFor "CG021" source) 1 "found"
+
+            testCase "text like a directive that is hidden in every combination is accepted"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            "#if A"
+                            "let x = unbox 1"
+                            "#endif"
+                            "let s = \"\"\""
+                            "#if B"
+                            "#else"
+                            "#endif"
+                            "\"\"\""
+                            "(*"
+                            "#if C"
+                            "*)"
+                            "let y = unbox 2"
+                        ]
+
+                let result = scanText source
+                Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned completely"
+                Expect.equal (linesOf "CG021" source) [ 2; 12 ] "around it"
+
+            testCase "a directive that is hidden in only some combinations is an error"
+            <| fun () ->
+                for (first, last) in [ "(*", "*)"; "let s = \"\"\"", "\"\"\"" ] do
+                    let source =
+                        lines
+                            [
+                                "#if A"
+                                first
+                                "#endif"
+                                "#if B"
+                                "let x = unbox 1"
+                                "#endif"
+                                "#if A"
+                                last
+                                "#endif"
+                                "let y = 1"
+                            ]
+
+                    let result = scanText source
+                    Expect.stringContains (Option.defaultValue "" result.Skipped) "hidden" first
+
+            testCase "a chain of 32 symbols is scanned, one more is an error"
+            <| fun () ->
+                let source count =
+                    lines
+                        [
+                            for i in 1..count do
+                                (if i = 1 then "#if" else "#elif") + $" NET{i}"
+                                $"let x{i} = unbox 1"
+
+                            "#endif"
+                        ]
+
+                Expect.isNone (scanText (source 32)).Skipped "32 symbols"
+                Expect.equal (linesOf "CG021" (source 32)) [ 2..2..64 ] "every branch"
+                Expect.isSome (scanText (source 33)).Skipped "33 symbols"
+
+            testCase "256 combinations are scanned, one more is an error"
+            <| fun () ->
+                let symbols = [ for i in 1..8 -> $"S{i}" ]
+
+                let source = lines [ for i in 1..8 -> $"#if S{i}\nlet x{i} = unbox 1\n#endif" ]
+
+                // Splits the combination with all eight symbols in two.
+                let extra = "\n#if " + String.Join(" && ", symbols) + " && T\n#endif"
+
+                Expect.isNone (scanText source).Skipped "256 combinations"
+                Expect.equal (linesOf "CG021" source) [ 2..3..23 ] "every branch"
+                Expect.isSome (scanText (source + extra)).Skipped "257 combinations"
 
             testCase "too many #if combinations are an error"
             <| fun () ->
