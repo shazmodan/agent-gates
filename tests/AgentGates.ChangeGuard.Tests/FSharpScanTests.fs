@@ -828,7 +828,17 @@ let hostileInputTests =
                     Expect.isTrue
                         (result.Skipped.IsSome || result.Invalid.IsSome || result.Occurrences.Length = 1)
                         "not silently passed"
+        ]
 
+/// On their own: next to other tests on a small machine, the measured time is that of the machine.
+[<Tests>]
+let boundedInputTests =
+    let repeat n (s: string) = String.replicate n s
+
+    testSequenced
+    <| testList
+        "F# hostile input, measured"
+        [
             for (name, source) in
                 [
                     "many conditions and a long run of underscores",

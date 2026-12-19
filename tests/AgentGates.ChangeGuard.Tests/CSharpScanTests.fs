@@ -274,7 +274,7 @@ let detailTests =
                 Expect.stringStarts (snippet "var x = first?.Result;") "first" "member"
                 Expect.stringStarts (snippet "second?.GetAwaiter().GetResult();") "second" "call chain"
 
-            oneAtATime "C#"
+            testSequenced
             <| testList
                 "hostile nesting does not crash the process"
                 [
@@ -878,7 +878,7 @@ let conditionalTests =
 /// One at a time, because the time of each is checked.
 [<Tests>]
 let hostileInputTests =
-    oneAtATime "C#"
+    testSequenced
     <| testList
         "C# hostile input"
         [
