@@ -5,8 +5,8 @@ open System.Diagnostics
 open Expecto
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
-open Microsoft.CodeAnalysis.CSharp.Syntax
 open AgentGates.ChangeGuard
+open AgentGates.ChangeGuard.Tests.Preprocessed
 
 let private scanFor (rule: string) (source: string) =
     (CSharpScan.scan "src/A.cs" source).Occurrences
@@ -306,8 +306,6 @@ let detailTests =
                 Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped "skipped reason"
         ]
 
-let private lines (parts: string list) = String.Join("\n", parts)
-
 /// Checks that a file is scanned completely, with CG010 exactly on these lines.
 let private scansLines (expected: int list) (name: string) (source: string) =
     let result = CSharpScan.scan "src/A.cs" source
@@ -315,75 +313,73 @@ let private scansLines (expected: int list) (name: string) (source: string) =
     let found = result.Occurrences |> List.filter (fun o -> o.RuleId = "CG010")
     Expect.equal (found |> List.map (fun o -> o.Location.StartLine)) expected name
 
-/// The lines with `x!` that the compiler sees with these symbols; None when it rejects the file.
-let private compiledLines (source: string) (symbols: string list) : Set<int> option =
-    let options =
-        CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
-
-    let tree = CSharpSyntaxTree.ParseText(source, options)
-
-    if
-        tree.GetDiagnostics()
-        |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error)
-    then
-        None
-    else
-        tree.GetRoot().DescendantNodes()
-        |> Seq.filter (fun n -> n.IsKind SyntaxKind.SuppressNullableWarningExpression)
-        |> Seq.map (fun n -> tree.GetLineSpan(n.Span).StartLinePosition.Line + 1)
-        |> Set.ofSeq
-        |> Some
-
-/// A random file with nested directives, and with strings and comments that may span them.
+/// A random file with nested directives, with constructs that are put together from several branches,
+/// and with strings and comments that may span directives.
 let private randomSource (random: Random) : string =
-    let pick (items: 'T list) = items[random.Next items.Length]
-
-    let rec condition depth =
-        match (if depth = 0 then 0 else random.Next 7) with
-        | 1 -> $"!{condition (depth - 1)}"
-        | 2 -> $"({condition (depth - 1)} && {condition (depth - 1)})"
-        | 3 -> $"({condition (depth - 1)} || {condition (depth - 1)})"
-        | 4 -> $"({condition (depth - 1)} == {condition (depth - 1)})"
-        | 5 -> $"({condition (depth - 1)} != {condition (depth - 1)})"
-        | _ -> pick [ "A"; "B"; "C"; "A"; "B"; "C"; "true"; "False"; "\\u0041" ]
-
-    let rec block (piece: unit -> string) depth : string list =
-        [
-            for _ in 1 .. random.Next(1, 4) do
-                if depth = 0 || random.Next 2 = 0 then
-                    piece ()
-                else
-                    "#if " + condition 2
-                    yield! block piece (depth - 1)
-
-                    if random.Next 3 = 0 then
-                        " # elif " + condition 2
-                        yield! block piece (depth - 1)
-
-                    if random.Next 2 = 0 then
-                        "#else"
-                        yield! block piece (depth - 1)
-
-                    "#endif"
-        ]
+    let source =
+        RandomSource(random, [ "&&"; "||"; "=="; "!=" ], [ "A"; "B"; "C"; "A"; "B"; "C"; "true"; "False"; "\\u0041" ])
 
     let symbolLine () =
-        pick [ "#define "; "#undef "; "//" ] + pick [ "A"; "B"; "C" ]
+        source.Pick [ "#define "; "#undef "; "//" ] + source.Pick [ "A"; "B"; "C" ]
 
-    let mutable fields = 0
+    let mutable members = 0
 
-    let field () =
-        fields <- fields + 1
+    let simple () =
+        members <- members + 1
 
-        match random.Next 24 with
+        match source.Next 60 with
         | 0 -> "/*"
         | 1 -> "*/"
-        | 2 -> $"string s{fields} = @\""
+        | 2 -> $"string s{members} = @\""
         | 3 -> "\";"
-        | 4 -> $"/**/ object f{fields} = x!; /*"
-        | _ -> $"object f{fields} = x!;"
+        | 4 -> $"/**/ object f{members} = x!; /*"
+        // Raw strings, and interpolated strings with holes that span lines.
+        | 5 -> $"string s{members} = \"\"\""
+        | 6 -> "\"\"\";"
+        | 7 -> $"string s{members} = $@\"a {{"
+        | 8 -> "y! } b\";"
+        | 9 -> $"string s{members} = $\"\"\""
+        | 10 -> "{"
+        | 11 -> "}"
+        | 12 -> $"char c{members} = '\"';"
+        | 13 -> $"char c{members} = '\\'';"
+        | 14 -> $"string s{members} = $\"{{y!.B(\"}}\")}} /*\";"
+        | _ -> $"object f{members} = x!;"
 
-    lines (block symbolLine 2 @ [ "class K {" ] @ block field 3 @ [ "}" ])
+    /// A member whose parts come from blocks of their own.
+    let split () =
+        members <- members + 1
+
+        match source.Next 4 with
+        | 0 ->
+            [ $"void M{members}() {{ try {{ }} catch {{" ]
+            @ source.Block(1, (fun () -> source.Pick [ ";"; "Log();"; "// none" ]))
+            @ source.Block(1, (fun () -> source.Pick [ ";"; "Log();" ]))
+            @ [ "} }" ]
+        | 1 ->
+            [ $"object P{members} => t" ]
+            @ source.Block(1, (fun () -> source.Pick [ ".GetAwaiter()"; ".B"; "!" ]))
+            @ source.Block(1, (fun () -> source.Pick [ ".GetResult()"; ".Result"; ".Wait()" ]))
+            @ [ ";" ]
+        | 2 ->
+            source.Block(1, (fun () -> source.Pick [ "async"; "public" ]))
+            @ source.Block(1, (fun () -> source.Pick [ "void"; "Task" ]))
+            @ [ $"N{members}() {{ }}" ]
+        | _ ->
+            [ "[SuppressMessage(" ]
+            @ source.Block(1, (fun () -> source.Pick [ "\"a\","; "\"b\"," ]))
+            @ source.Block(1, (fun () -> source.Pick [ "\"c\""; "\"d\"" ]))
+            @ [ $")] int G{members};" ]
+
+    lines (
+        source.Block(2, symbolLine)
+        @ [ "class K {" ]
+        @ source.Block(2, simple)
+        @ split ()
+        @ source.Block(1, simple)
+        @ split ()
+        @ [ "}" ]
+    )
 
 [<Tests>]
 let conditionalTests =
@@ -523,6 +519,238 @@ let conditionalTests =
                 testCase $"directives hidden for some symbols are an error: {name}"
                 <| fun () -> Expect.isSome (CSharpScan.scan "src/A.cs" (lines source)).Skipped "not silently passed"
 
+            for (name, rule, source, expected) in
+                [
+                    "a catch that is empty with only A defined",
+                    "CG014",
+                    [
+                        "class C { void M() { try { } catch {"
+                        "#if !A"
+                        "Log();"
+                        "#endif"
+                        "#if B"
+                        "Log();"
+                        "#endif"
+                        "} } }"
+                    ],
+                    1
+                    "a call from two blocks",
+                    "CG012",
+                    [
+                        "class C { object P => t"
+                        "#if A"
+                        ".B()"
+                        "#else"
+                        ".GetAwaiter()"
+                        "#endif"
+                        "#if B"
+                        ".GetResult();"
+                        "#else"
+                        ".D();"
+                        "#endif"
+                        "}"
+                    ],
+                    1
+                    "a method that is async in one block and void in another",
+                    "CG013",
+                    [
+                        "class C {"
+                        "#if A"
+                        "async"
+                        "#endif"
+                        "#if B"
+                        "Task"
+                        "#else"
+                        "void"
+                        "#endif"
+                        "M() { } }"
+                    ],
+                    1
+                    "a suppression with arguments from two blocks",
+                    "CG002",
+                    [
+                        "[SuppressMessage("
+                        "#if A"
+                        "\"a\","
+                        "#else"
+                        "\"b\","
+                        "#endif"
+                        "#if B"
+                        "\"c\""
+                        "#else"
+                        "\"d\""
+                        "#endif"
+                        ")] class C { }"
+                    ],
+                    4
+                    "with #define",
+                    "CG014",
+                    [
+                        "#if A"
+                        "#define C"
+                        "#endif"
+                        "class C { void M() { try { } catch {"
+                        "#if C"
+                        "Log();"
+                        "#endif"
+                        "#if !B"
+                        "Log();"
+                        "#endif"
+                        "} } }"
+                    ],
+                    1
+                ] do
+                testCase $"a construct from several branches is found: {name}"
+                <| fun () ->
+                    let source = lines source
+                    Expect.isNone (CSharpScan.scan "src/A.cs" source).Skipped "scanned completely"
+                    Expect.hasLength (scanFor rule source) expected source
+
+            testCase "a condition that is too large with the definitions filled in is an error"
+            <| fun () ->
+                // X stands for about 1 000 nodes, and the file tests only three symbols.
+                let source uses =
+                    lines
+                        [
+                            "#if " + String.replicate 500 "A==" + "B"
+                            "#define X"
+                            "#endif"
+                            "#if " + String.Join("||", List.replicate uses "X")
+                            "#endif"
+                            "class C { int M() => x!; }"
+                        ]
+
+                Expect.isNone (CSharpScan.scan "a.cs" (source 5)).Skipped "below the limit"
+                Expect.isSome (CSharpScan.scan "a.cs" (source 15)).Skipped "above the limit"
+
+            testCase "definitions that double the condition each time are refused without waiting"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            for i in 1..60 ->
+                                $"#if B{i % 12} != !B{i % 12}\n#define B{(i + 1) % 12}\n#endif\n#if B{(i + 1) % 12} && !A\n#endif"
+                        ]
+
+                let result = CSharpScan.scan "a.cs" source
+                Expect.isSome result.Skipped "refused"
+                Expect.isFalse result.TimedOut "by the size limit"
+
+            testCase "every combination of eight independent symbols is scanned, more are an error"
+            <| fun () ->
+                let source count =
+                    lines
+                        [
+                            for i in 1..count do
+                                yield! [ $"#if S{i}"; $"class C{i} {{ }}"; "#endif" ]
+                        ]
+
+                Expect.isNone (CSharpScan.scan "src/A.cs" (source 8)).Skipped "256 combinations"
+                Expect.isSome (CSharpScan.scan "src/A.cs" (source 9)).Skipped "512 combinations"
+
+            testCase "branches that exclude each other do not multiply"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            for _ in 1..20 do
+                                for i in 1..12 do
+                                    (if i = 1 then "#if" else "#elif") + $" NET{i}"
+                                    code
+
+                                "#endif"
+                        ]
+
+                Expect.isNone (CSharpScan.scan "src/A.cs" source).Skipped "13 combinations"
+
+            testCase "every spelling that Roslyn reads as a condition is counted before parsing"
+            <| fun () ->
+                // Roslyn recurses for each parenthesis, so a condition that is not counted can end the process.
+                let characters =
+                    [
+                        for c in '\000' .. '\uFFFF' do
+                            match Char.GetUnicodeCategory c with
+                            | Globalization.UnicodeCategory.Control
+                            | Globalization.UnicodeCategory.Format
+                            | Globalization.UnicodeCategory.SpaceSeparator
+                            | Globalization.UnicodeCategory.LineSeparator
+                            | Globalization.UnicodeCategory.ParagraphSeparator
+                            | Globalization.UnicodeCategory.ConnectorPunctuation -> string c
+                            | _ when c < '\128' -> string c
+                            | _ -> ()
+                        "\u0301"
+                        "\u0660"
+                        "\u00E9"
+                        "\\u0020"
+                        "\\u200D"
+                        "\U000E0001"
+                        "/**/"
+                    ]
+
+                let spellings (c: string) =
+                    [
+                        $"{c}#if "
+                        $"#{c}if "
+                        $"#i{c}f "
+                        $"#if{c}"
+                        $"#if A\n#{c}elif "
+                        $"#if A\n#elif{c}"
+                        $"class C {{ }}{c}#if "
+                    ]
+
+                let isCondition (trivia: SyntaxTrivia) =
+                    match trivia.GetStructure() with
+                    | :? Syntax.ConditionalDirectiveTriviaSyntax as d -> d.Condition.ToString().Contains "(A)"
+                    | _ -> false
+
+                let mutable read = 0
+
+                for spelling in characters |> List.collect spellings do
+                    let tree = CSharpSyntaxTree.ParseText(spelling + "(A)\n#endif")
+
+                    if tree.GetRoot().DescendantTrivia() |> Seq.exists isCondition then
+                        read <- read + 1
+                        let source = spelling + String.replicate 2_001 "(" + "A\n#endif"
+                        Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped $"%A{spelling}"
+
+                Expect.isGreaterThan read 100 "spellings that Roslyn accepts"
+
+            testCase "only literals are constants"
+            <| fun () ->
+                // U+017F is an 's' when case is ignored in the Unicode way; the compiler does not do that.
+                scansLines [ 2 ] "long s" (lines [ "#if fal\u017Fe && !A"; code; "#endif" ])
+
+            testCase "a condition at the limit is scanned, and one more character is refused"
+            <| fun () ->
+                let source count =
+                    "#if " + String.replicate count "!" + "A\n" + code + "\n#endif"
+
+                scansLines [ 2 ] "at the limit" (source 2_000)
+                Expect.isSome (CSharpScan.scan "src/A.cs" (source 2_001)).Skipped "beyond"
+
+            testCase "text like directives does not count as branches"
+            <| fun () ->
+                let source count =
+                    "class C { string s = @\"\n"
+                    + String.replicate count "#if A\n#else\n#endif\n"
+                    + "\"; int M() => x!; }"
+
+                Expect.isNone (CSharpScan.scan "src/A.cs" (source 10_000)).Skipped "no directives"
+                // Roslyn's stack comes first: the text does not show whether these are directives.
+                Expect.isSome (CSharpScan.scan "src/A.cs" (source 10_001)).Skipped "too many to be safe"
+
+            testCase "malformed directives are not called hidden"
+            <| fun () ->
+                for source in
+                    [
+                        "#if A\n#region\n#endif\n#endregion"
+                        "#if A\n#if B\n#else\n#else\n#endif\n#endif"
+                    ] do
+                    match (CSharpScan.scan "src/A.cs" source).Skipped with
+                    | Some reason -> Expect.stringContains reason "malformed" source
+                    // The compiler rejects these files whatever is defined.
+                    | None -> ()
+
             testCase "hidden directives are recognized after every line end and white space"
             <| fun () ->
                 for newLine in [ "\n"; "\r"; "\r\n"; "\u0085"; "\u2028"; "\u2029" ] do
@@ -584,41 +812,22 @@ let conditionalTests =
             testCase "a random file is scanned as every set of symbols compiles it, or is an error"
             <| fun () ->
                 let random = Random 1
+                let scan = CSharpScan.scan "src/A.cs"
+
+                let identify (o: Model.Occurrence) =
+                    o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet
+
                 let mutable complete = 0
-                let mutable compiled = 0
 
-                for _ in 1..1_500 do
+                for _ in 1..1_000 do
                     let source = randomSource random
-                    let result = CSharpScan.scan "src/A.cs" source
 
-                    if result.Skipped.IsNone then
+                    if (scan source).Skipped.IsNone then
                         complete <- complete + 1
-
-                        let found =
-                            result.Occurrences |> Seq.map (fun o -> o.Location.StartLine) |> Set.ofSeq
-
-                        for symbols in
-                            [
-                                []
-                                [ "A" ]
-                                [ "B" ]
-                                [ "C" ]
-                                [ "A"; "B" ]
-                                [ "A"; "C" ]
-                                [ "B"; "C" ]
-                                [ "A"; "B"; "C" ]
-                            ] do
-                            match compiledLines source symbols with
-                            | None -> ()
-                            | Some expected ->
-                                compiled <- compiled + 1
-
-                                if not (Set.isSubset expected found) then
-                                    failtest $"missed %A{Set.difference expected found} with %A{symbols} in:\n{source}"
+                        expectEveryCombination identify scan activeCSharp allSymbolSets source
 
                 // Otherwise the test would prove nothing.
                 Expect.isGreaterThan complete 300 "files scanned completely"
-                Expect.isGreaterThan compiled 1_000 "sets of symbols that compile"
         ]
 
 /// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.

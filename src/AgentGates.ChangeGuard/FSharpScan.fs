@@ -6,6 +6,7 @@ module AgentGates.ChangeGuard.FSharpScan
 open System
 open System.Collections.Generic
 open System.Text
+open System.Threading
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Syntax
 open FSharp.Compiler.SyntaxTrivia
@@ -206,7 +207,12 @@ let private nowarnCodes (directive: string) : string list =
 
 /// Walks the declarations once. The occurrences are in no particular order, and syntax that the
 /// parser puts in the tree twice is reported twice.
-let private walk (file: FileInfo) (roots: (string * Node) list) (textBetween: pos -> pos -> string) : List<Found> =
+let private walk
+    (cancellation: CancellationToken)
+    (file: FileInfo)
+    (roots: (string * Node) list)
+    (textBetween: pos -> pos -> string)
+    : List<Found> =
     let found = List<Found>()
     let pending = Stack<struct (string * Node)>()
 
@@ -863,6 +869,7 @@ let private walk (file: FileInfo) (roots: (string * Node) list) (textBetween: po
         | _ -> scope
 
     while pending.Count > 0 do
+        cancellation.ThrowIfCancellationRequested()
         let struct (scope, node) = pending.Pop()
 
         match node with
@@ -927,7 +934,12 @@ let private abbreviations (roots: (string * Node) list) : Set<string> =
     found
 
 /// Converts a syntax tree to occurrences.
-let private scanTree (path: string) (text: string) (tree: ParsedInput) : Occurrence list =
+let private scanTree
+    (cancellation: CancellationToken)
+    (path: string)
+    (text: string)
+    (tree: ParsedInput)
+    : Occurrence list =
     let starts = lineStarts text
 
     let offset (p: pos) =
@@ -1047,14 +1059,16 @@ let private scanTree (path: string) (text: string) (tree: ParsedInput) : Occurre
 
     let occurrences =
         [
-            for f in walk file roots (fun a b -> slice (offset a) (offset b)) do
+            for f in walk cancellation file roots (fun a b -> slice (offset a) (offset b)) do
+                cancellation.ThrowIfCancellationRequested()
+
                 {
                     RuleId = f.RuleId
                     Location = locate path starts (offset f.Start) (offset f.End)
                     Snippet = intern (snippet f.Parts)
                     EnclosingSymbol = f.Symbol
                     CountOnly = f.CountOnly
-                    Message = intern $"{f.Title}: {excerpt f.Parts}"
+                    Message = intern (f.Title + ": " + excerpt f.Parts)
                 }
         ]
 
@@ -1063,42 +1077,40 @@ let private scanTree (path: string) (text: string) (tree: ParsedInput) : Occurre
 /// One checker serves all scans: it holds no state that matters for parsing without a cache.
 let private checker = lazy (FSharpChecker.Create())
 
-/// How one parse of a file went.
-type private Outcome =
-    | Parsed of Occurrence list * ConditionalDirectiveTrivia list
-    | Rejected
-    | TimedOut
-
-let private scanOnce (limit: TimeSpan) (path: string) (text: string) (symbols: string list) : Outcome =
+/// Parses and scans a file once; None when it has a syntax error.
+let private scanOnce
+    (cancellation: CancellationToken)
+    (path: string)
+    (text: string)
+    (symbols: Set<string>)
+    : (Occurrence list * ConditionalDirectiveTrivia list) option =
     let options =
         { FSharpParsingOptions.Default with
             SourceFiles = [| path |]
-            ConditionalDefines = symbols
+            ConditionalDefines = Set.toList symbols
             LangVersionText = "preview"
             IsInteractive = path.EndsWith(".fsx", StringComparison.OrdinalIgnoreCase)
             // Allows a file without a module declaration.
             IsExe = true
         }
 
-    onParserThread limit (fun () ->
-        // Starts on this thread: a thread of the pool would have a small stack.
-        let parsing =
-            checker.Value.ParseFile(path, SourceText.ofString text, options, cache = false)
-            |> Async.StartImmediateAsTask
+    // Starts on this thread: a thread of the pool would have a small stack.
+    let parsing =
+        checker.Value.ParseFile(path, SourceText.ofString text, options, cache = false)
+        |> Async.StartImmediateAsTask
 
-        let result = parsing.GetAwaiter().GetResult()
+    let result = parsing.GetAwaiter().GetResult()
 
-        if result.ParseHadErrors then
-            Rejected
-        else
-            let _, trivia = contents result.ParseTree
-            Parsed(scanTree path text result.ParseTree, trivia.ConditionalDirectives))
-    |> Option.defaultValue TimedOut
+    if result.ParseHadErrors then
+        None
+    else
+        let _, trivia = contents result.ParseTree
+        Some(scanTree cancellation path text result.ParseTree, trivia.ConditionalDirectives)
 
 // ---- Conditional compilation ----
 
-/// The directives in the form that the choice of symbols works on.
-let private toDirectives (directives: ConditionalDirectiveTrivia list) : Conditional.Directive list =
+/// A directive in the form that the search for combinations works on.
+let private toSeen (directive: ConditionalDirectiveTrivia) : Conditional.Seen =
     /// `!` is handled without recursion: a condition can consist of a million of them.
     let rec convert isNegated condition =
         let result value =
@@ -1110,41 +1122,18 @@ let private toDirectives (directives: ConditionalDirectiveTrivia list) : Conditi
         | IfDirectiveExpression.Or(a, b) -> result (Conditional.Or(convert false a, convert false b))
         | IfDirectiveExpression.Ident name -> result (Conditional.Symbol name)
 
-    directives
-    |> List.map (function
-        | ConditionalDirectiveTrivia.If(condition, _) -> Conditional.If(convert false condition)
-        | ConditionalDirectiveTrivia.Elif(condition, _) -> Conditional.Elif(convert false condition)
-        | ConditionalDirectiveTrivia.Else _ -> Conditional.Else
-        | ConditionalDirectiveTrivia.EndIf _ -> Conditional.EndIf)
+    let directive, range =
+        match directive with
+        | ConditionalDirectiveTrivia.If(condition, range) -> Conditional.If(convert false condition), range
+        | ConditionalDirectiveTrivia.Elif(condition, range) -> Conditional.Elif(convert false condition), range
+        | ConditionalDirectiveTrivia.Else range -> Conditional.Else, range
+        | ConditionalDirectiveTrivia.EndIf range -> Conditional.EndIf, range
 
-/// Which symbols to define in each parse; None when that takes too much.
-let private configurations (usual: string) (directives: ConditionalDirectiveTrivia list) : Set<string> list option =
-    toDirectives directives
-    |> Conditional.branches
-    |> Option.bind (Conditional.configurations (Set.singleton usual))
-
-/// The lines of the directives the parser saw.
-let private linesOf (directives: ConditionalDirectiveTrivia list) : int list =
-    directives
-    |> List.map (function
-        | ConditionalDirectiveTrivia.If(_, range)
-        | ConditionalDirectiveTrivia.Elif(_, range)
-        | ConditionalDirectiveTrivia.Else range
-        | ConditionalDirectiveTrivia.EndIf range -> range.StartLine)
-
-/// The lines that look like directives, also inside strings and comments.
-let private directiveLines (text: string) : int list =
-    text.Split '\n'
-    |> Seq.indexed
-    |> Seq.filter (fun (_, line) ->
-        let line = line.AsSpan().TrimStart()
-
-        line.StartsWith "#if"
-        || line.StartsWith "#elif"
-        || line.StartsWith "#else"
-        || line.StartsWith "#endif")
-    |> Seq.map (fun (i, _) -> i + 1)
-    |> List.ofSeq
+    {
+        Position = range.StartLine
+        Directive = directive
+        IsTaken = None
+    }
 
 /// Symbols that FCS defines by itself, depending on the file name. `EDITING` is never defined by the
 /// compiler, and there is no way to leave it undefined.
@@ -1155,13 +1144,14 @@ let private implicitSymbols =
     )
 
 /// Renames the implicit symbols on lines that look like directives, so that only this scanner
-/// decides what is defined. Returns the suffix too. Lines keep their numbers.
+/// decides what is defined. Returns the suffix too. Lines keep their numbers. FCS only accepts a
+/// directive after '\n' and white space; after a lone '\r' or U+2028 it is a syntax error.
 let private renameImplicitSymbols (text: string) : string * string =
     // Short, because it is added to every use, and usually the same in both versions of a file. A
     // text cannot be made to contain its own hash.
     let suffix =
         seq { 0..99 }
-        |> Seq.map (fun i -> $"_cg{i}")
+        |> Seq.map (fun i -> "_cg" + string i)
         |> Seq.tryFind (fun suffix -> not (text.Contains suffix))
         |> Option.defaultWith (fun () ->
             let hash = Security.Cryptography.SHA256.HashData(Encoding.Unicode.GetBytes text)
@@ -1181,70 +1171,37 @@ let private renameImplicitSymbols (text: string) : string * string =
 
     String.Join('\n', lines), suffix
 
-/// Scans an F# source text for CG001, CG002 and CG020–CG025. Text with `#if` is scanned several
-/// times with different symbols defined, so that every branch is seen.
-let scan: Scanner =
-    fun path text ->
-        let text, suffix = renameImplicitSymbols text
+/// Scans a file on the current thread, which needs a large stack. `report` gets the occurrences.
+let internal scanText
+    (path: string)
+    (text: string)
+    (cancellation: CancellationToken)
+    (report: Occurrence list -> unit)
+    : FileScan =
+    let text, suffix = renameImplicitSymbols text
 
-        // Defined when the file is used as its extension says. A script can also be compiled in a
-        // project, and a source file can be loaded into F# Interactive.
-        let usual =
-            if path.EndsWith(".fsx", StringComparison.OrdinalIgnoreCase) then
-                "INTERACTIVE" + suffix
-            else
-                "COMPILED" + suffix
+    // Defined when the file is used as its extension says. A script can also be compiled in a
+    // project, and a source file can be loaded into F# Interactive.
+    let usual =
+        if path.EndsWith(".fsx", StringComparison.OrdinalIgnoreCase) then
+            "INTERACTIVE" + suffix
+        else
+            "COMPILED" + suffix
 
-        let watch = Diagnostics.Stopwatch.StartNew()
-
-        /// What is left of the time for this file, for all its parses together.
-        let remaining () =
-            max TimeSpan.Zero (parseTimeout - watch.Elapsed)
-
-        let skipped occurrences reason timedOut =
-            {
-                Occurrences = occurrences
-                Skipped = Some reason
-                Invalid = None
-                TimedOut = timedOut
-            }
-
-        let tooSlow = "code takes too long to parse; not scanned completely"
-
+    let parse symbols =
+        match scanOnce cancellation path text symbols with
+        | Some(occurrences, directives) -> Ok(occurrences, List.map toSeen directives)
         // Which branches the compiler sees depends on the project, so it may well accept the file.
-        let brokenBranch =
-            "code could not be parsed with every side of #if; not scanned completely"
+        | None when text.Contains "#if" ->
+            Error(skipped "code could not be parsed with every side of #if; not scanned completely")
+        | None ->
+            Error
+                { emptyScan with
+                    Invalid = Some "could not parse, skipped: syntax error"
+                }
 
-        // Such a string or comment can start in one branch and hide directives, and with them code,
-        // with some symbols only. The branches then say nothing about what has been seen.
-        let spanning = "a string or comment contains #if directives; not scanned completely"
+    Conditional.scanAll cancellation report (Set.singleton usual) parse
 
-        let written = lazy (directiveLines text)
-
-        /// Scans with the remaining configurations, given the occurrences so far.
-        let rec scanRest found configurations =
-            match configurations with
-            | [] -> { emptyScan with Occurrences = found }
-            | symbols :: rest ->
-                match scanOnce (remaining ()) path text (Set.toList symbols) with
-                | TimedOut -> skipped found tooSlow true
-                | Rejected -> skipped found brokenBranch false
-                | Parsed(_, directives) when linesOf directives <> written.Value -> skipped found spanning false
-                | Parsed(more, _) -> scanRest (merge found more) rest
-
-        match scanOnce (remaining ()) path text [ usual ] with
-        | TimedOut -> skipped [] tooSlow true
-        | Rejected when text.Contains "#if" -> skipped [] brokenBranch false
-        | Rejected ->
-            { emptyScan with
-                Invalid = Some "could not parse, skipped: syntax error"
-            }
-        // Without directives, text that looks like one is always in a string or comment.
-        | Parsed(found, []) -> { emptyScan with Occurrences = found }
-        | Parsed(found, directives) when linesOf directives <> written.Value -> skipped found spanning false
-        | Parsed(found, directives) ->
-            // On the large stack, because conditions can nest deeply.
-            match onParserThread (remaining ()) (fun () -> configurations usual directives) with
-            | None -> skipped found tooSlow true
-            | Some None -> skipped found "too many combinations of #if symbols; not scanned completely" false
-            | Some(Some configurations) -> configurations |> List.filter ((<>) (Set.singleton usual)) |> scanRest found
+/// Scans an F# source text for CG001, CG002 and CG020–CG025. Text with `#if` is scanned once for every
+/// combination of branches that the compiler can see.
+let scan: Scanner = fun path text -> scanWithin parseTimeout (scanText path text)

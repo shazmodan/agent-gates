@@ -45,7 +45,7 @@ Status: in review (branch `fix/csharp-conditional-coverage`, ADR-011)
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
 
-- C# `#if` coverage: a construct put together from several `#if` branches can be missed in C# and F#, because every branch is seen but not every combination (ADR-011).
+- `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
 
 ## Notes for the next session
 - M4: `isInTestProject` in FSharpScan.fs is a stand-in for the `testProjects` globs (ADR-010); replace it.

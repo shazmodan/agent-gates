@@ -5,6 +5,7 @@ open System.Diagnostics
 open System.Runtime.InteropServices
 open Expecto
 open AgentGates.ChangeGuard
+open AgentGates.ChangeGuard.Tests.Preprocessed
 
 let private scanText (source: string) = FSharpScan.scan "src/A.fs" source
 
@@ -12,8 +13,6 @@ let private scanText (source: string) = FSharpScan.scan "src/A.fs" source
 let private scanFor (rule: string) (source: string) =
     (scanText source).Occurrences
     |> List.filter (fun o -> o.RuleId = rule && not o.CountOnly)
-
-let private lines (text: string list) = String.Join("\n", text)
 
 /// One test per source: the number of occurrences of a rule.
 let private counts (rule: string) (cases: (string * string * int) list) =
@@ -180,6 +179,41 @@ let countTests =
                     1
                 ]
         ]
+
+/// A random file with nested directives and with constructs put together from several branches.
+let private randomSource (random: Random) : string =
+    let source =
+        RandomSource(random, [ "&&"; "||" ], [ "A"; "B"; "C"; "A"; "B"; "C"; "COMPILED"; "INTERACTIVE" ])
+
+    let mutable names = 0
+
+    let simple () =
+        names <- names + 1
+
+        source.Pick
+            [
+                $"let a{names} = unbox 1"
+                $"let mutable b{names} = 1"
+                $"let c{names} (x: obj) = 1"
+            ]
+
+    let split () =
+        names <- names + 1
+
+        match source.Next 2 with
+        | 0 ->
+            [ $"let f{names} x ="; "    match x with"; "    | 1 -> ()"; "    | _ ->" ]
+            @ source.Block(1, (fun () -> source.Pick [ "        ()"; "        log ()"; "        // none" ]))
+            @ source.Block(1, (fun () -> source.Pick [ "        log ()"; "        // none" ]))
+            @ [ "        ()" ]
+        | _ ->
+            [ $"let g{names} =" ]
+            @ source.Block(1, (fun () -> source.Pick [ "    unbox"; "    raise"; "    id" ]))
+            @ [ "        (" ]
+            @ source.Block(1, (fun () -> source.Pick [ "        exn \"a\""; "        exn \"b\"" ]))
+            @ [ "        )" ]
+
+    lines (source.Block(2, simple) @ split () @ source.Block(1, simple) @ split ())
 
 /// Every place an expression can be in: a construct there must be found.
 let private expressionPlaces =
@@ -556,6 +590,110 @@ let detailTests =
                         ]
 
                 Expect.isSome (scanText source).Skipped "not silently passed"
+
+            for (name, rule, source, expected) in
+                [
+                    "a wildcard case that is hollow with only A defined",
+                    "CG025",
+                    [
+                        "let f x ="
+                        "    match x with"
+                        "    | 1 -> ()"
+                        "    | _ ->"
+                        "#if !A"
+                        "        log ()"
+                        "#endif"
+                        "#if B"
+                        "        log ()"
+                        "#endif"
+                        "        ()"
+                    ],
+                    1
+                    "a suppression with arguments from two blocks",
+                    "CG002",
+                    [
+                        "[<SuppressMessage("
+                        "#if A"
+                        "    \"a\","
+                        "#else"
+                        "    \"b\","
+                        "#endif"
+                        "#if B"
+                        "    \"c\""
+                        "#else"
+                        "    \"d\""
+                        "#endif"
+                        "  )>]"
+                        "let x = 1"
+                    ],
+                    4
+                    "a call from two blocks",
+                    "CG023",
+                    [
+                        "let x ="
+                        "#if A"
+                        "    id"
+                        "#else"
+                        "    raise"
+                        "#endif"
+                        "#if B"
+                        "        (exn \"a\")"
+                        "#else"
+                        "        (exn \"b\")"
+                        "#endif"
+                    ],
+                    2
+                ] do
+                testCase $"a construct from several branches is found: {name}"
+                <| fun () ->
+                    let source = lines source
+                    let result = scanText source
+                    Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned completely"
+                    Expect.hasLength (scanFor rule source) expected source
+
+            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
+            <| fun () ->
+                let random = Random 1
+                // Without the snippet: in F# it is the source text, with all branches.
+                let identify (o: Model.Occurrence) =
+                    o.RuleId, o.Location.StartLine, o.Location.StartColumn
+
+                let mutable complete = 0
+
+                for _ in 1..200 do
+                    let source = randomSource random
+
+                    if (scanText source).Skipped.IsNone then
+                        complete <- complete + 1
+
+                        let symbolSets =
+                            allSymbolSets
+                            |> List.collect (fun symbols ->
+                                [
+                                    symbols
+                                    "COMPILED" :: symbols
+                                    "INTERACTIVE" :: symbols
+                                    "COMPILED" :: "INTERACTIVE" :: symbols
+                                ])
+
+                        expectEveryCombination identify scanText activeFSharp symbolSets source
+
+                Expect.isGreaterThan complete 60 "files scanned completely"
+
+            testCase "directives after other line ends than the compiler's are not silently passed"
+            <| fun () ->
+                for lineEnd in [ "\r"; "\u0085"; "\u2028"; "\u2029"; "\u000B"; "\u000C" ] do
+                    for source in
+                        [
+                            $"let a = 1\n//c{lineEnd}#if EDITING\nlet x = unbox 1\n#endif"
+                            $"let a = 1{lineEnd}#if EDITING\nlet x = unbox 1\n#endif"
+                            $"#if A\nlet a = 1{lineEnd}#endif\nlet x = unbox 1"
+                            $"#if A\nlet a = 1{lineEnd}#else\nlet x = unbox 1\n#endif"
+                            $"#if A ||{lineEnd}EDITING\nlet x = unbox 1\n#endif"
+                        ] do
+                        let result = scanText source
+
+                        Expect.isTrue (result.Skipped.IsSome || result.Occurrences.Length = 1) $"%A{source}: %A{result}"
 
             testCase "#if text inside strings and comments is ignored"
             <| fun () ->

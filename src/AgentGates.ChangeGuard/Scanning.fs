@@ -22,7 +22,7 @@ let maxExcerpt = 80
 /// take memory proportional to the depth times the file size.
 let private maxSymbol = 1000
 
-/// Longest time for parsing. Both parsers have inputs that take (nearly) forever, and
+/// Longest time for scanning a file, for all its parses together. Both parsers have inputs that take (nearly) forever, and
 /// they do not react to cancellation.
 let parseTimeout = TimeSpan.FromSeconds 20.0
 
@@ -108,20 +108,26 @@ let interner () : string -> string =
             interned[s] <- s
             s
 
-/// The occurrences of two parses of the same text, in source order and without duplicates.
+/// The occurrences of two parses of the same text, in source order and without duplicates. A
+/// construct that one parse reports and the other only counts is reported.
 let merge (first: Occurrence list) (second: Occurrence list) : Occurrence list =
-    first @ second
+    let counted, reported = List.partition (fun o -> o.CountOnly) (first @ second)
+
+    reported @ counted
     |> List.distinctBy (fun o -> struct (o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet))
     |> List.sortBy (fun o -> o.Location.StartLine, o.Location.StartColumn)
 
-/// Runs a function on a thread with a large stack. None when it takes longer than `limit`:
-/// .NET cannot stop a thread, so it is left behind as a background thread, which ends with the process.
-let onParserThread (limit: TimeSpan) (work: unit -> 'T) : 'T option =
+/// Runs a function on a thread with a large stack. None when it takes longer than `limit`. .NET cannot
+/// stop a thread, so it is left behind as a background thread; the token asks it to stop, which it
+/// does as soon as it is not inside a parser.
+let private onParserThread (limit: TimeSpan) (work: CancellationToken -> 'T) : 'T option =
     let completion = TaskCompletionSource<'T>()
+    // Not disposed, because the thread may still use it.
+    let cancellation = new CancellationTokenSource()
 
     let body () =
         try
-            completion.SetResult(work ())
+            completion.SetResult(work cancellation.Token)
         with ex ->
             completion.SetException ex
 
@@ -132,4 +138,25 @@ let onParserThread (limit: TimeSpan) (work: unit -> 'T) : 'T option =
     if thread.Join limit then
         Some(completion.Task.GetAwaiter().GetResult())
     else
+        cancellation.Cancel()
         None
+
+/// Scans a file on a thread with a large stack, and gives up after `limit`. `work` reports the
+/// occurrences of each parse, so that those found before giving up are kept; the ones in its result
+/// are ignored.
+let scanWithin (limit: TimeSpan) (work: CancellationToken -> (Occurrence list -> unit) -> FileScan) : FileScan =
+    let found = ref []
+
+    let report occurrences =
+        found.Value <- merge found.Value occurrences
+
+    let result =
+        onParserThread limit (fun cancellation -> work cancellation report)
+        |> Option.defaultValue
+            { skipped "code takes too long to parse; not scanned completely" with
+                TimedOut = true
+            }
+
+    { result with
+        Occurrences = found.Value
+    }

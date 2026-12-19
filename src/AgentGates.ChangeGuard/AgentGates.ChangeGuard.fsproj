@@ -30,6 +30,9 @@
     <PackageReference Include="MinVer" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AgentGates.ChangeGuard.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\AgentGates.Core\AgentGates.Core.fsproj" />
   </ItemGroup>
 </Project>
