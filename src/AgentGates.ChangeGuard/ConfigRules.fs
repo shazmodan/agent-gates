@@ -91,28 +91,26 @@ let private analyzerConfigs (changes: ChangeSet) : TestFinding list =
         |> List.map (fun f -> f, settingsOf f.Base.Contents, settingsOf f.Head.Contents)
         |> List.filter (fun (_, before, after) -> before.Count > 0 || after.Count > 0)
 
-    // Settings that a file no longer has, by key and value, for telling moves.
-    let lost =
-        [
-            for file, before, after in files do
-                for KeyValue(struct (section, key), e) in before do
-                    match after.TryGetValue(struct (section, key)) with
-                    | true, now when now.Value = e.Value -> ()
-                    | _ -> struct (key, e.Value), (directoryOf (oldPath file.Change), section)
-        ]
-        |> List.groupBy fst
-        |> List.map (fun (key, found) -> key, found |> List.map snd |> List.distinct)
-        |> dict
+    // Settings that a file no longer has, for telling moves: key, value, directory and section. The
+    // section is None for one that holds for every file.
+    let lost = HashSet<struct (string * string * string * string option)>()
+
+    for file, before, after in files do
+        let directory = directoryOf (oldPath file.Change)
+
+        for KeyValue(struct (section, key), e) in before do
+            match after.TryGetValue(struct (section, key)) with
+            | true, now when now.Value = e.Value -> ()
+            | _ ->
+                let section = if isWide section then None else Some section
+                lost.Add(struct (key, e.Value, directory, section)) |> ignore
 
     /// Whether the same setting applied to these files before, from here or from a directory above.
     let wasMoved path (e: ConfigEntry) =
-        match lost.TryGetValue(struct (e.Key, e.Value)) with
-        | true, from ->
-            from
-            |> List.exists (fun (directory, section) ->
-                directoryOf(path).StartsWith(directory, StringComparison.Ordinal)
-                && (section = e.Section || isWide section))
-        | _ -> false
+        Compilation.directoriesAbove path
+        |> List.exists (fun directory ->
+            lost.Contains(struct (e.Key, e.Value, directory, None))
+            || lost.Contains(struct (e.Key, e.Value, directory, Some e.Section)))
 
     [
         for file, before, after in files do

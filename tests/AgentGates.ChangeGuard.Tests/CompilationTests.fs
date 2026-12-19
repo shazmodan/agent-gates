@@ -461,6 +461,9 @@ let excludedTests =
                 let project =
                     String.Join("", Seq.init 40_000 (fun i -> $"<Compile Remove=\"N{i}.cs\" />"))
                     + String.Join("", Seq.init 5_000 (fun i -> $"<Compile Remove=\"**/*a*b*c*{i}.cs\" />"))
+                    + "<Compile Include=\"**/*.cs\" Exclude=\""
+                    + String.Join(";", Seq.init 100_000 (fun i -> $"E{i}.cs"))
+                    + "\" />"
 
                 let version: Compilation.Version =
                     {

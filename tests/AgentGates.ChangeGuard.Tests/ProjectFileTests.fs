@@ -567,6 +567,16 @@ let xmlTests =
                     evaluate [ "src/A.csproj", Some before, Some after ] |> ignore
 
                 Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 60.0) "time"
+
+            testCase "one key in very many sections takes linear time"
+            <| fun () ->
+                let config (name: string) =
+                    String.Join("", Seq.init 60_000 (fun i -> $"[{name}{i}]\ndotnet_diagnostic.C.severity = none\n"))
+
+                let watch = Diagnostics.Stopwatch.StartNew()
+                let found = evaluate [ ".editorconfig", Some(config "a"), Some(config "b") ]
+                Expect.hasLength (found |> List.filter (fun f -> f.RuleId = "CG004")) 60_000 "all are new"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 15.0) "time"
         ]
 
 [<Tests>]

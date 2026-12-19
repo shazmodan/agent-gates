@@ -353,6 +353,8 @@ type Projects(version: Version, isLenient: string -> bool) =
 
             /// What a list of paths matches, for `Exclude`.
             let matcher file (specs: string) : string -> bool =
+                let paths = HashSet<string> StringComparer.OrdinalIgnoreCase
+
                 let tests =
                     [
                         for spec in splitList specs do
@@ -370,14 +372,11 @@ type Projects(version: Version, isLenient: string -> bool) =
                                         patterns.Add(struct (-1, regex))
                                         fun (p: string) -> regex.IsMatch p
                                     | None -> hasUnknownRemove.Value <- true
-                                | Some path -> fun p -> path.Equals(p, StringComparison.OrdinalIgnoreCase)
+                                | Some path -> paths.Add path |> ignore
                                 | None -> ()
                     ]
 
-                if tests.IsEmpty then
-                    fun _ -> false
-                else
-                    fun path -> List.exists (fun test -> test path) tests
+                fun path -> paths.Contains path || List.exists (fun test -> test path) tests
 
             let add file isInclude condition excludes (specs: string) =
                 if specs <> "" then
