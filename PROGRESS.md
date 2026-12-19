@@ -1,8 +1,15 @@
 # Progress — agent-gates
 
+## BLOCKED
+What: M3 is finished on `feature/m3-fsharp-rules` but not merged.
+Why: the third and last security round (00 §5.4) ended with one blocking finding. It is fixed, but no reviewer has confirmed the fix.
+- Finding: `renameImplicitSymbols` added a suffix as long as the longest run of underscores in the file, so a 2 MB file could grow to about 10^11 characters before any time limit applied.
+- Fix: a short suffix that does not occur in the text (`_cg0` …, or a hash of the text). Two tests ran out of memory before the fix and pass after it. The other findings of rounds 1 and 2 are confirmed as resolved; the reviewer approved in round 2.
+Decision needed: allow one more security round limited to this fix (recommended; M1 was finished the same way), or merge without it.
+
 ## Current
 Milestone: plan 01 M3 — F# rules (branch feature/m3-fsharp-rules)
-Status: in review (round 3)
+Status: blocked (see above)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)

@@ -1230,15 +1230,15 @@ let private implicitSymbols =
 /// Renames the implicit symbols on lines that look like directives, so that only this scanner
 /// decides what is defined. Returns the suffix too. Lines keep their numbers.
 let private renameImplicitSymbols (text: string) : string * string =
-    // Longer than every run of underscores in the text, so that no other symbol ends in it.
-    let mutable longest = 0
-    let mutable current = 0
-
-    for c in text do
-        current <- if c = '_' then current + 1 else 0
-        longest <- max longest current
-
-    let suffix = String('_', longest + 1)
+    // Short, because it is added to every use, and usually the same in both versions of a file. A
+    // text cannot be made to contain its own hash.
+    let suffix =
+        seq { 0..99 }
+        |> Seq.map (fun i -> $"_cg{i}")
+        |> Seq.tryFind (fun suffix -> not (text.Contains suffix))
+        |> Option.defaultWith (fun () ->
+            let hash = Security.Cryptography.SHA256.HashData(Encoding.Unicode.GetBytes text)
+            "_cg" + Convert.ToHexString(hash).Substring(0, 32))
 
     let isCondition (line: string) =
         let line = line.AsSpan().TrimStart()

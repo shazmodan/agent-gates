@@ -500,7 +500,7 @@ let detailTests =
                             // The parser defines this one by itself; the compiler does not.
                             "EDITING"
                             "!EDITING"
-                            "!(EDITING)||COMPILED_ && !COMPILED"
+                            "!(EDITING)||COMPILED_cg0 && !COMPILED"
                         ] do
                         let result = FSharpScan.scan path $"#if {condition}\nlet x = unbox 1\n#endif"
                         Expect.equal (result.Skipped, result.Invalid) (None, None) condition
@@ -689,6 +689,27 @@ let expensiveTests =
                     Expect.isTrue
                         (result.Skipped.IsSome || result.Invalid.IsSome || result.Occurrences.Length = 1)
                         "not silently passed"
+
+            for (name, source) in
+                [
+                    "many conditions and a long run of underscores",
+                    "// " + repeat 1_000_000 "_" + "\n" + repeat 40_000 "#if COMPILED\n#endif\n"
+                    "many symbols and a long run of underscores",
+                    "// "
+                    + repeat 1_000_000 "_"
+                    + "\n#if COMPILED"
+                    + repeat 80_000 " || COMPILED"
+                    + "\n#endif"
+                    "many nested directives", repeat 120_000 "#if A\n" + repeat 120_000 "#endif\n"
+                    "the longest condition", "#if " + repeat 2_000_000 "!" + "A\nlet x = unbox 1\n#endif"
+                ] do
+                testCase $"#if in a hostile file takes bounded time and memory: {name}"
+                <| fun () ->
+                    let watch = Stopwatch.StartNew()
+                    let before = GC.GetTotalAllocatedBytes()
+                    scanText source |> ignore
+                    Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 30.0) "time"
+                    Expect.isLessThan (GC.GetTotalAllocatedBytes() - before) 8_000_000_000L "memory"
 
             testCase "a file that takes the parser too long is given up on"
             <| fun () ->
