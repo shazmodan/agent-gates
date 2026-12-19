@@ -209,6 +209,14 @@ let tests =
                     Git.exec repo [ "show"; "HEAD" ] |> sync |> ok "show" |> ignore
                     Git.exec repo [ "blame"; "--"; "a.txt" ] |> sync |> ok "blame" |> ignore
 
+                    for head in [ None; Some(Git.resolveCommit repo "HEAD" |> sync |> ok "HEAD") ] do
+                        Git.listFiles repo head |> sync |> ok "listFiles" |> ignore
+
+                        Git.filesContaining repo head false [ "o" ]
+                        |> sync
+                        |> ok "filesContaining"
+                        |> ignore
+
                     let fired = Directory.GetFiles markers |> Array.map Path.GetFileName
                     Expect.isEmpty fired (sprintf "no trap fired through the hardened runner, but these did: %A" fired)
 
@@ -226,4 +234,36 @@ let tests =
                             ("canary: plain git runs the trap " + name)
                 finally
                     deleteTree markers
+
+            testCase "files are listed and searched in the working tree and in a commit"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write(".gitattributes", "*.bin binary\n")
+                fx.Write("dir/å b.txt", "one -x $two\n")
+                fx.Write("c.bin", "one\000\n")
+                let sha = fx.Commit "base"
+                fx.Write("dir/å b.txt", "three\n")
+                fx.Write("untracked.txt", "one\n")
+                let repo = fx.Open()
+                let sorted what result = result |> sync |> ok what |> List.sort
+
+                for head in [ None; Some sha ] do
+                    Expect.equal
+                        (Git.listFiles repo head |> sorted "list")
+                        [ ".gitattributes"; "c.bin"; "dir/å b.txt" ]
+                        "tracked files"
+
+                let containing head texts =
+                    Git.filesContaining repo head false texts |> sorted "search"
+
+                Expect.equal (containing (Some sha) [ "one" ]) [ "c.bin"; "dir/å b.txt" ] "commit"
+                Expect.equal (containing None [ "one"; "three" ]) [ "c.bin"; "dir/å b.txt" ] "working tree"
+                Expect.equal (containing (Some sha) [ "-x $two" ]) [ "dir/å b.txt" ] "text, not an option or a regex"
+
+                for text, expected in [ "two", [ "dir/å b.txt" ]; "tw", [] ] do
+                    let found = Git.filesContaining repo (Some sha) true [ text ] |> sorted "words"
+                    Expect.equal found expected "whole words"
+
+                Expect.isEmpty (containing None [ "o.e"; "ONE" ]) "nothing found"
+                Expect.isError (Git.filesContaining repo (Some "-O") false [ "one" ] |> sync) "not a commit"
         ]

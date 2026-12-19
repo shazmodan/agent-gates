@@ -17,6 +17,8 @@
     <Compile Include="RuleMatrix.fs" />
     <Compile Include="CSharpRuleTests.fs" />
     <Compile Include="FSharpRuleTests.fs" />
+    <Compile Include="TestRuleTests.fs" />
+    <Compile Include="UnchangedTestFileTests.fs" />
     <Compile Include="CollectTests.fs" />
     <Compile Include="ReportTests.fs" />
     <Compile Include="CliTests.fs" />

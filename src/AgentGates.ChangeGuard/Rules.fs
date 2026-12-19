@@ -6,6 +6,7 @@ open System.Collections.Generic
 open AgentGates.Core
 open AgentGates.Core.Findings
 open AgentGates.ChangeGuard.Model
+open AgentGates.ChangeGuard.Settings
 
 /// The tool name in findings.
 let toolName = "change-guard"
@@ -76,6 +77,34 @@ let all: Rule list =
             Id = "CG025"
             Severity = Severity.Error
         }
+        {
+            Id = "CG030"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG031"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG032"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG033"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG034"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG035"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG036"
+            Severity = Severity.Warning
+        }
     ]
 
 let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
@@ -84,17 +113,21 @@ let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofLi
 /// leaves an empty one, but no added line.
 let private createdByDeletion = set [ "CG014" ]
 
-/// The scanner for a path, if its file type is supported.
-let scannerFor (path: string) : Scanner option =
-    let hasExtension (extension: string) =
-        path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+let private hasExtension (path: string) (extension: string) =
+    path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
-    if hasExtension ".cs" then
-        Some CSharpScan.scan
-    elif List.exists hasExtension [ ".fs"; ".fsi"; ".fsx" ] then
-        Some FSharpScan.scan
+/// The scanner for a path, if its file type is supported.
+let scannerFor (options: ScanOptions) (path: string) : Scanner option =
+    if hasExtension path ".cs" then
+        Some (CSharpScan.limitedFor options).Scan
+    elif List.exists (hasExtension path) [ ".fs"; ".fsi"; ".fsx" ] then
+        Some (FSharpScan.limitedFor options).Scan
     else
         None
+
+/// Whether a path has the extension of a source file or of a project, so that it can hold or run tests.
+let private isCode (path: string) =
+    List.exists (hasExtension path) [ ".cs"; ".fs"; ".fsi"; ".fsx"; "proj" ]
 
 /// How many items of a sorted array are at most `value`.
 let private countUpTo (value: int) (sorted: int array) =
@@ -147,6 +180,29 @@ let private toFinding (o: Occurrence) : Finding =
         Properties = Map [ "enclosingSymbol", o.EnclosingSymbol; "snippet", o.Snippet ]
     }
 
+/// `ordinal` counts the findings with the same rule, path and symbol, from 0.
+let private toTestFinding (ordinal: int) (f: TestRules.TestFinding) : Finding =
+    {
+        Tool = toolName
+        RuleId = f.RuleId
+        Severity = Option.defaultValue severities[f.RuleId] f.Severity
+        Message = f.Message
+        Location = Some f.Location
+        Fingerprint =
+            fingerprint toolName f.RuleId f.Location.Path f.Symbol (if ordinal = 0 then "" else $"#{ordinal + 1}")
+        Properties = Map [ "enclosingSymbol", f.Symbol ]
+    }
+
+/// Several tests can have the same identity. Their findings are numbered in source order, so that
+/// fingerprints differ and do not depend on line numbers.
+let private toTestFindings (findings: TestRules.TestFinding list) : Finding list =
+    findings
+    |> List.groupBy (fun f -> struct (f.RuleId, f.Location.Path, f.Symbol))
+    |> List.collect (fun (_, group) ->
+        group
+        |> List.sortBy (fun f -> f.Location.StartLine, f.Location.StartColumn, f.Message)
+        |> List.mapi toTestFinding)
+
 /// A file the tool could not check must not pass: the change could hide anything in it. It is an
 /// error even when the base version could not be scanned either. A file that is not valid source
 /// code is only a note, because it does not compile.
@@ -173,6 +229,26 @@ let private skippedFinding (file: ChangedFile) : Finding option =
             Properties = Map.empty
         })
 
+/// A note when tests are not compared because of where they are: the gate must not look at nothing
+/// without saying so.
+let private uncheckedFinding (file: ChangedFile) : Finding option =
+    if file.Base.HasUncheckedTests || file.Head.HasUncheckedTests then
+        let message =
+            "has tests, but is not in a test project: changes to its tests are not checked"
+
+        Some
+            {
+                Tool = toolName
+                RuleId = "CG000"
+                Severity = Severity.Note
+                Message = message
+                Location = Some(fileLocation file.Change.Path)
+                Fingerprint = fingerprint toolName "CG000" file.Change.Path "" message
+                Properties = Map.empty
+            }
+    else
+        None
+
 /// The new occurrences in one file. An occurrence is new when it lies on an added line and its
 /// snippet occurs more often in all changed files together than before, so moved code is not new.
 let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occurrence list =
@@ -184,16 +260,14 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
              |> Seq.map (fun o -> struct (o.RuleId, o.Location.StartLine, o.Snippet))
              |> HashSet)
 
-    let onAddedLine (o: Occurrence) =
-        seq { o.Location.StartLine .. o.Location.EndLine }
-        |> Seq.exists file.Change.AddedLines.Contains
+    let isOnAddedLine = touchesAddedLine file.Change
 
     let appearedByDeletion (o: Occurrence) =
         createdByDeletion.Contains o.RuleId
         && not (inBase.Value.Contains(struct (o.RuleId, baseLine.Value o.Location.StartLine, o.Snippet)))
 
     file.Head.Occurrences
-    |> List.filter (fun o -> not o.CountOnly && grew o && (onAddedLine o || appearedByDeletion o))
+    |> List.filter (fun o -> not o.CountOnly && grew o && (isOnAddedLine o.Location || appearedByDeletion o))
 
 /// Evaluates every rule. Findings are sorted by severity, then by path and position.
 let evaluate (changes: ChangeSet) : Finding list =
@@ -221,5 +295,7 @@ let evaluate (changes: ChangeSet) : Finding list =
     changes.Files
     |> List.collect (fun file ->
         (newOccurrences grew file |> List.map toFinding)
-        @ Option.toList (skippedFinding file))
+        @ Option.toList (skippedFinding file)
+        @ Option.toList (uncheckedFinding file))
+    |> List.append (TestRules.evaluate isCode changes |> toTestFindings)
     |> List.sortBy order

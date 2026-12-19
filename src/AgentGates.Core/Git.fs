@@ -389,3 +389,66 @@ let isTracked (repo: Repo) (path: RepoPath) : Async<Result<bool, GitError>> =
         | Error e -> return Error e
         | Ok out -> return Ok(out.Length > 0)
     }
+
+/// The paths of all files in a commit, or of all tracked files when None. They are as git reports them:
+/// check them before opening one.
+let listFiles (repo: Repo) (headSha: string option) : Async<Result<string list, GitError>> =
+    async {
+        match headArgs headSha with
+        | Error e -> return Error e
+        | Ok head ->
+            let args =
+                match head with
+                | [] -> [ "ls-files"; "-z" ]
+                | sha -> [ "ls-tree"; "-r"; "-z"; "--name-only"; "--full-tree" ] @ sha
+
+            let! listed = exec repo args
+
+            return
+                listed
+                |> Result.map (fun out -> out.Split('\000', StringSplitOptions.RemoveEmptyEntries) |> List.ofArray)
+    }
+
+/// The tracked files that contain one of the texts, or one of them as a whole word, in a commit or in the
+/// working tree when None. Reads the files without filters and textconv. The paths are as git reports them.
+let filesContaining
+    (repo: Repo)
+    (headSha: string option)
+    (wholeWords: bool)
+    (texts: string list)
+    : Async<Result<string list, GitError>> =
+    async {
+        match headArgs headSha with
+        | Error e -> return Error e
+        | Ok head ->
+            let options =
+                [
+                    "grep"
+                    "--no-color"
+                    "--no-textconv"
+                    "--no-recurse-submodules"
+                    "--files-with-matches"
+                    "--text"
+                    "--fixed-strings"
+                    "-z"
+                    if wholeWords then
+                        "--word-regexp"
+                ]
+
+            let patterns = texts |> List.collect (fun text -> [ "-e"; text ])
+
+            match! runIn repo.Root repo.HardeningArgs (options @ patterns @ head @ [ "--" ]) with
+            | Error e -> return Error e
+            // Nothing found.
+            | Ok r when r.ExitCode = 1 && r.StdErr = "" -> return Ok []
+            | Ok r when r.ExitCode <> 0 -> return Error(GitFailed("grep", r.ExitCode, r.StdErr))
+            | Ok r ->
+                // In a commit, git puts its name before each path.
+                let prefix = head |> List.map (fun sha -> sha + ":") |> String.concat ""
+
+                return
+                    r.StdOut.Split('\000', StringSplitOptions.RemoveEmptyEntries)
+                    |> Seq.map (fun path -> path.Substring prefix.Length)
+                    |> List.ofSeq
+                    |> Ok
+    }

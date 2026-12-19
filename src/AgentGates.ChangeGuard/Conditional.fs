@@ -5,6 +5,7 @@ module AgentGates.ChangeGuard.Conditional
 
 open System
 open System.Collections.Generic
+open System.Text
 open System.Threading
 open AgentGates.ChangeGuard.Model
 open AgentGates.ChangeGuard.Scanning
@@ -285,6 +286,91 @@ let private combinations
         match branches cancellation directives with
         | Some(requirements, symbols) when symbols.Count <= maxSymbols -> search requirements
         | _ -> None
+
+// ---- Conditions as text ----
+
+/// What is still to be written of a condition.
+[<Struct>]
+type private Piece =
+    | Text of text: string
+    | Part of part: Condition
+
+/// Without recursion: a condition can be as deep as the file is long.
+let private textOf (condition: Condition) : string =
+    let sb = StringBuilder()
+    let pending = Stack<Piece>([ Part condition ])
+
+    let binary a operator b =
+        for piece in [ Text ")"; Part b; Text operator; Part a; Text "(" ] do
+            pending.Push piece
+
+    while pending.Count > 0 do
+        match pending.Pop() with
+        | Text text -> sb.Append text |> ignore
+        | Part condition ->
+            match condition with
+            | Constant value -> sb.Append(if value then "true" else "false") |> ignore
+            | Symbol name -> sb.Append name |> ignore
+            | Not a ->
+                sb.Append '!' |> ignore
+                pending.Push(Part a)
+            | And(a, b) -> binary a " && " b
+            | Or(a, b) -> binary a " || " b
+            | Equal(a, b) -> binary a " == " b
+            | Every requirement ->
+                for condition, value in List.rev requirement do
+                    pending.Push(Part(if value then condition else Not condition))
+                    pending.Push(Text " ")
+
+    boundSymbol (sb.ToString())
+
+/// For a position in the file, the conditions of the branches around it, "" outside of `#if`. The same
+/// conditions give the same text, whatever else is in the file.
+let conditionAt (directives: Seen list) : int -> string =
+    let join (a: string) (b: string) =
+        if a = "" then b
+        elif b = "" then a
+        else boundSymbol (a + " && " + b)
+
+    let starts = List<int>()
+    let texts = List<string>()
+
+    /// `groups` has, for each open `#if`, the text around it, that of "no earlier branch", and that
+    /// of the current branch.
+    let next (groups: struct (string * string * string) list) (seen: Seen) =
+        let around =
+            match groups with
+            | struct (outer, _, current) :: _ -> join outer current
+            | [] -> ""
+
+        let branch condition outer earlier rest =
+            let condition = textOf condition
+            struct (outer, join earlier $"!({condition})", join earlier condition) :: rest
+
+        let groups =
+            match seen.Directive, groups with
+            | If condition, _ -> branch condition around "" groups
+            | Elif condition, struct (outer, earlier, _) :: rest -> branch condition outer earlier rest
+            | Else, struct (outer, earlier, _) :: rest -> struct (outer, earlier, earlier) :: rest
+            | EndIf, _ :: rest -> rest
+            | _ -> groups
+
+        starts.Add seen.Position
+
+        texts.Add(
+            match groups with
+            | struct (outer, _, current) :: _ -> join outer current
+            | [] -> ""
+        )
+
+        groups
+
+    directives |> List.fold next [] |> ignore
+
+    fun position ->
+        match firstIndex starts.Count (fun i -> starts[i] <= position) with
+        | 0 -> ""
+        | i -> texts[i - 1]
 
 // ---- Scanning ----
 

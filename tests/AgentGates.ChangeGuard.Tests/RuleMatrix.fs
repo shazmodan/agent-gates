@@ -10,7 +10,10 @@ open AgentGates.ChangeGuard
 open AgentGates.TestSupport.FixtureRepo
 
 let analyze (repo: FixtureRepo) (head: string option) : Finding list =
-    match Collect.run Rules.scannerFor (repo.Open()) "main" head |> Async.RunSynchronously with
+    match
+        Collect.run Settings.defaults Rules.scannerFor (repo.Open()) "main" head
+        |> Async.RunSynchronously
+    with
     | Ok changes -> Rules.evaluate changes
     | Error e -> failtestf "collect failed: %s" (Collect.describe e)
 

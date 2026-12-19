@@ -52,7 +52,7 @@ let private analyze (unicode: bool) (out: TextWriter) (err: TextWriter) (args: P
     | Result.Error e -> fail (Git.describe e)
     | Ok repo ->
         match
-            Collect.run Rules.scannerFor repo since (args.TryGetResult Head)
+            Collect.run Settings.defaults Rules.scannerFor repo since (args.TryGetResult Head)
             |> Async.RunSynchronously
         with
         | Result.Error e -> fail (Collect.describe e)

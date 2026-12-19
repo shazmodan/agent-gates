@@ -13,6 +13,8 @@ open FSharp.Compiler.SyntaxTrivia
 open FSharp.Compiler.Text
 open AgentGates.ChangeGuard.Model
 open AgentGates.ChangeGuard.Scanning
+open AgentGates.ChangeGuard.Settings
+open AgentGates.ChangeGuard.TestDiscovery
 
 /// A piece of an occurrence's snippet.
 type private Part =
@@ -86,20 +88,6 @@ let private declaredName (pattern: SynPat) : string =
 let private nested (scope: string) (name: string) =
     if name = "" then scope else nestedSymbol scope name
 
-/// Whether a file belongs to a test project, where throwing exceptions is fine.
-let private isInTestProject (path: string) =
-    let is (a: string) b =
-        a.Equals(b, StringComparison.OrdinalIgnoreCase)
-
-    let endsWith (suffix: string) (a: string) =
-        a.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
-
-    let segments = path.Split '/'
-    let directories = Array.take (segments.Length - 1) segments
-
-    (directories.Length > 0 && is directories[0] "tests")
-    || directories |> Array.exists (fun d -> endsWith ".Tests" d || endsWith ".Test" d)
-
 // ---- Rules ----
 
 let private throwing =
@@ -109,8 +97,12 @@ let private throwing =
 type private FileInfo =
     {
         InTests: bool
-        /// Names declared with `module O = …`, which may stand for a module of FSharp.Core.
-        Abbreviations: Set<string>
+        IsAssertion: string -> bool
+        /// Names declared with `module O = …`, which may stand for a module of FSharp.Core, with the
+        /// name that each stands for.
+        Abbreviations: Map<string, string>
+        /// Names declared with `type F = Xunit.FactAttribute`, likewise.
+        TypeAbbreviations: Map<string, string>
     }
 
 /// The rule and message title for using a function of FSharp.Core.
@@ -118,7 +110,7 @@ let private functionRule (file: FileInfo) (qualifier: string, name: string) : (s
     let isIn coreModule =
         qualifier = ""
         || qualifier = coreModule
-        || file.Abbreviations.Contains qualifier
+        || file.Abbreviations.ContainsKey qualifier
 
     match name with
     | "defaultof" when isIn "Unchecked" -> Some("CG020", "unchecked default value")
@@ -203,6 +195,455 @@ let private nowarnCodes (directive: string) : string list =
         | [] -> [ "(no code)" ]
         | codes -> codes
 
+// ---- Tests ----
+
+/// Something that skips or focuses tests.
+type private Mark =
+    {
+        Span: range
+        /// The name of the test, list, function or type it is attached to.
+        Owner: string
+        Symbol: string
+        IsFocus: bool
+    }
+
+/// What is around a node.
+type private Context =
+    {
+        Scope: string
+        /// The modules around the node, without types, functions and values.
+        Module: string
+        /// The test, function or type around the node.
+        Owner: string
+        /// The test around the node, when the file is a test file.
+        Test: TestBuilder<range, Mark> option
+        /// What skips, or focuses, all tests around the node.
+        Skip: Mark option
+        Focus: Mark option
+        /// The list of names and functions in a call of `testFixture` around the node.
+        Fixture: range option
+        /// Quoted code does not run.
+        IsQuoted: bool
+    }
+
+/// Expecto's functions that make one test.
+let private testFunctions =
+    set
+        [
+            "testCase"
+            "testCaseAsync"
+            "testCaseTask"
+            "testCaseWithCancel"
+            "testProperty"
+            "testPropertyWithConfig"
+            "testPropertyWithConfigs"
+            "testPropertyWithConfigStdGen"
+            "testPropertyWithConfigsStdGen"
+            "testTheory"
+            "testTheoryAsync"
+            "testTheoryTask"
+        ]
+
+/// Expecto's computation expressions that make one test. `test` is also a function of Unquote.
+let private testBuilders = set [ "test"; "testAsync"; "testTask" ]
+
+/// Expecto's functions that make a test of every pair of a name and a function in a list. They have no
+/// pending or focused forms.
+let private fixtureFunctions =
+    set [ "testFixture"; "testFixtureAsync"; "testFixtureTask"; "testParam" ]
+
+/// What an Expecto function makes.
+type private ExpectoForm =
+    | SingleTest
+    | TestList
+
+/// How the tests of an Expecto function run.
+type private Running =
+    | Normally
+    | Pending
+    | FocusedOnly
+
+/// The kind of an Expecto function, from its name: `ptestCase` is a pending `testCase`.
+let private expectoForm (name: string) : (ExpectoForm * Running) option =
+    let plain (name: string) =
+        if testFunctions.Contains name || testBuilders.Contains name then
+            Some SingleTest
+        elif name = "testList" then
+            Some TestList
+        else
+            None
+
+    match plain name with
+    | Some form -> Some(form, Normally)
+    | None when name.Length > 1 ->
+        let rest = name.Substring 1
+
+        match name[0], plain rest with
+        | 'p', Some form -> Some(form, Pending)
+        | 'f', Some form -> Some(form, FocusedOnly)
+        // Focused, with a fixed seed.
+        | 'e', Some form when rest.StartsWith("testProperty", StringComparison.Ordinal) -> Some(form, FocusedOnly)
+        | _ -> None
+    | None -> None
+
+/// The last name that a name stands for.
+let private resolveLast (abbreviations: Map<string, string>) (name: string) =
+    match abbreviations.TryFind name with
+    | Some target -> target.Substring(target.LastIndexOf '.' + 1)
+    | None -> name
+
+/// Whether a qualifier can be Expecto's, or there is none.
+let private isExpecto (file: FileInfo) (qualifier: string) =
+    match resolveLast file.Abbreviations qualifier with
+    | ""
+    | "Expecto"
+    | "Tests"
+    | "ExpectoFsCheck" -> true
+    | _ -> false
+
+/// The function and all arguments of a call, also when some come through `<|` or `|>`.
+let private application (expr: SynExpr) : SynExpr * SynExpr list =
+    let rec unwind expr arguments steps =
+        match expr with
+        | _ when steps = 0 -> expr, arguments
+        | SynExpr.App(funcExpr = SynExpr.App(isInfix = true; funcExpr = operator; argExpr = left); argExpr = right) ->
+            match nameOf operator with
+            | Some(_, "op_PipeLeft") -> unwind left (right :: arguments) (steps - 1)
+            | Some(_, "op_PipeRight") -> unwind right (left :: arguments) (steps - 1)
+            | _ -> expr, arguments
+        | SynExpr.App(isInfix = false; funcExpr = f; argExpr = argument) -> unwind f (argument :: arguments) (steps - 1)
+        | SynExpr.Paren(expr = inner) -> unwind inner arguments (steps - 1)
+        | _ -> expr, arguments
+
+    unwind expr [] maxSteps
+
+/// `%d`, `%-5.2f` and so on, and `%%`.
+let private formatSpecifier =
+    RegularExpressions.Regex(
+        @"%(?:%|[-+0 #]*[0-9*]*(?:\.[0-9*]+)?[A-Za-z])",
+        RegularExpressions.RegexOptions.NonBacktracking
+        ||| RegularExpressions.RegexOptions.CultureInvariant
+    )
+
+/// The text of a test's name, with `*` for each part that is computed. None when it is all computed.
+let private literalName (expr: SynExpr) : string option =
+    let format (text: string) =
+        formatSpecifier.Replace(text, (fun (m: RegularExpressions.Match) -> if m.Value = "%%" then "%" else "*"))
+
+    let rec name expr steps : string =
+        match expr with
+        | _ when steps = 0 -> "*"
+        | SynExpr.Const(constant = SynConst.String(text = text)) -> text
+        | SynExpr.InterpolatedString(contents = parts) ->
+            parts
+            |> List.map (fun part ->
+                match part with
+                | SynInterpolatedStringPart.String(value = text) -> format text
+                | SynInterpolatedStringPart.FillExpr _ -> "*")
+            |> String.concat ""
+        | SynExpr.Paren(expr = inner)
+        | SynExpr.Typed(expr = inner) -> name inner (steps - 1)
+        | SynExpr.App(funcExpr = SynExpr.App(isInfix = true; funcExpr = operator; argExpr = left); argExpr = right) when
+            nameOf operator = Some("", "op_Addition")
+            ->
+            name left (steps - 1) + name right (steps - 1)
+        | SynExpr.App _ ->
+            match application expr with
+            | f, SynExpr.Const(constant = SynConst.String(text = text)) :: _ when
+                nameOf f |> Option.exists (fun (_, name) -> name = "sprintf")
+                ->
+                format text
+            | _ -> "*"
+        | _ -> "*"
+
+    // `%d{x}` gives two in a row.
+    let sb = StringBuilder()
+
+    for c in name expr maxSteps do
+        if c <> '*' || sb.Length = 0 || sb[sb.Length - 1] <> '*' then
+            sb.Append c |> ignore
+
+    match sb.ToString() with
+    | "*" -> None
+    | text -> Some(truncate maxSnippet text)
+
+/// The names in front of and in a call, without arguments, such as `x`, `Should()`, `Be`. Anything
+/// else that a member is called on is `_`.
+let private calleeOf (file: FileInfo) (expr: SynExpr) : string list =
+    let rec collect expr suffix names steps =
+        let withNames (idents: Ident list) =
+            let last = idents.Length - 1
+
+            (idents
+             |> List.mapi (fun i ident -> prefix maxExcerpt ident.idText + (if i = last then suffix else "")))
+            @ names
+
+        match expr with
+        | _ when steps = 0 -> "_" :: names
+        | SynExpr.Ident ident -> withNames [ ident ]
+        | SynExpr.LongIdent(longDotId = SynLongIdent(id = idents)) ->
+            match List.truncate maxSteps idents with
+            | first :: (_ :: _ as rest) when file.Abbreviations.ContainsKey first.idText ->
+                file.Abbreviations[first.idText] :: withNames rest
+            | idents -> withNames idents
+        | SynExpr.DotGet(expr = inner; longDotId = SynLongIdent(id = idents)) ->
+            collect inner "" (withNames (List.truncate maxSteps idents)) (steps - 1)
+        | SynExpr.App(isInfix = false; funcExpr = f) -> collect f "()" names (steps - 1)
+        | SynExpr.TypeApp(expr = inner)
+        | SynExpr.Paren(expr = inner) -> collect inner suffix names (steps - 1)
+        | _ -> "_" :: names
+
+    collect expr "" [] maxSteps
+
+/// Whether the argument of a test's attribute skips the test: `Skip = "reason"`, but not `Skip = null`.
+let private skips (argument: SynExpr) =
+    match argument with
+    | SynExpr.App(funcExpr = SynExpr.App(isInfix = true; argExpr = SynExpr.Ident name); argExpr = value) ->
+        isSkipArgument name.idText
+        && (match value with
+            | SynExpr.Null _
+            | SynExpr.Const(constant = SynConst.Bool false) -> false
+            | _ -> true)
+    | _ -> false
+
+let private argumentsOf (attribute: SynAttribute) : SynExpr list =
+    match attribute.ArgExpr with
+    | SynExpr.Paren(expr = SynExpr.Tuple(exprs = arguments)) -> arguments
+    | SynExpr.Paren(expr = argument)
+    | argument -> [ argument ]
+
+/// What one walk over the tree finds.
+type private Contents =
+    {
+        Found: List<Found>
+        Tests: List<TestBuilder<range, Mark>>
+        Marks: List<Mark>
+    }
+
+/// Finds the tests of a file, and what is inside each, while the tree is walked.
+type private TestFinder(file: FileInfo) =
+    let tests = List<TestBuilder<range, Mark>>()
+    let marks = List<Mark>()
+
+    let mark (symbol: string) (span: range) (owner: string) isFocus =
+        let mark =
+            {
+                Span = span
+                Owner = owner
+                Symbol = symbol
+                IsFocus = isFocus
+            }
+
+        marks.Add mark
+        mark
+
+    let isQuotation argument =
+        match argument with
+        | SynExpr.Quote _
+        | SynExpr.Paren(expr = SynExpr.Quote _) -> true
+        | _ -> false
+
+    let addTest (context: Context) identity (anchor: range) (body: range) : Context =
+        let test =
+            {
+                Identity = identity
+                Name = context.Owner
+                Anchor = anchor
+                Body = body
+                Assertions = HashSet()
+                Skip = context.Skip
+                Focus = context.Focus
+            }
+
+        tests.Add test
+        { context with Test = Some test }
+
+    /// The context inside an Expecto function.
+    let enterExpecto (context: Context) (expr: SynExpr) : Context =
+        let f, arguments = application expr
+
+        match nameOf f with
+        | Some(qualifier, name) when isExpecto file qualifier ->
+            match expectoForm name, arguments with
+            | None, [ _; list ] when fixtureFunctions.Contains name ->
+                { context with
+                    Fixture = Some list.Range
+                }
+            | None, _
+            | _, [] -> context
+            // Unquote's `test <@ … @>`, or something else that is called `test`.
+            | Some(SingleTest, _), first :: rest when
+                testBuilders.Contains(name.TrimStart('p', 'f'))
+                && (rest.IsEmpty || isQuotation first)
+                ->
+                context
+            | Some(form, running), _ ->
+                // The name is the first argument, but for properties with a configuration.
+                let title =
+                    arguments
+                    |> List.truncate 4
+                    |> List.tryPick literalName
+                    |> Option.defaultValue "*"
+
+                let symbol = nestedSymbol context.Module ("\"" + title + "\"")
+
+                let mark () =
+                    Some(mark symbol f.Range title (running = FocusedOnly))
+
+                let inside =
+                    match running with
+                    | Normally -> { context with Owner = title }
+                    | Pending ->
+                        { context with
+                            Owner = title
+                            Skip = mark ()
+                        }
+                    | FocusedOnly ->
+                        { context with
+                            Owner = title
+                            Focus = mark ()
+                        }
+
+                match form with
+                | TestList -> inside
+                | SingleTest -> addTest inside symbol f.Range expr.Range
+        | _ -> context
+
+    /// The context inside a declaration with attributes. `anchor` is its name when it can be a test.
+    let enterDeclaration (context: Context) owner (anchor: range option) (body: range) (lists: SynAttributeList list) =
+        let items =
+            [
+                for list in lists do
+                    for a in list.Attributes do
+                        a, resolveLast file.TypeAbbreviations (snd (lastNames a.TypeName))
+            ]
+
+        let hasPositional a =
+            argumentsOf a
+            |> List.exists (fun argument ->
+                match argument with
+                | SynExpr.Const(constant = SynConst.Unit)
+                | SynExpr.App(funcExpr = SynExpr.App(isInfix = true; argExpr = SynExpr.Ident _)) -> false
+                | _ -> true)
+
+        let isTest =
+            anchor.IsSome
+            && items |> List.exists (fun (a, name) -> isTestAttribute name (hasPositional a))
+
+        let marked isFocus choose =
+            items
+            |> List.filter choose
+            |> List.map (fun (a, _) -> mark context.Scope a.Range owner isFocus)
+            |> List.tryHead
+
+        let skip =
+            marked false (fun (a, name) ->
+                isSkipAttribute name
+                || name = "PTests"
+                || name = "PTestsAttribute"
+                || (isTest && argumentsOf a |> List.exists skips))
+
+        let focus =
+            marked true (fun (_, name) -> name = "FTests" || name = "FTestsAttribute")
+
+        let inside =
+            { context with
+                Owner = owner
+                Skip = Option.orElse context.Skip skip
+                Focus = Option.orElse context.Focus focus
+            }
+
+        match anchor with
+        | Some anchor when isTest -> addTest inside context.Scope anchor body
+        | _ -> inside
+
+    /// The context inside a node of a test file. `context` has its new scope already.
+    member _.Enter(context: Context, node: Node) : Context =
+        let binding (SynBinding(attributes = a; headPat = head; range = range)) =
+            enterDeclaration context (declaredName head) (Some head.Range) range a
+
+        let typeLike (SynComponentInfo(attributes = a; longId = name)) range =
+            enterDeclaration context (dotted name) None range a
+
+        match node with
+        | Expr(SynExpr.Quote _) -> { context with IsQuoted = true }
+        // A test inside a test does not run.
+        | Expr(SynExpr.App _ as e) when context.Test.IsNone && not context.IsQuoted -> enterExpecto context e
+        // `"name", fun … -> …` in the list of a fixture.
+        | Expr(SynExpr.Tuple(exprs = [ name; _ ]; range = range)) when
+            context.Test.IsNone
+            && not context.IsQuoted
+            && context.Fixture
+               |> Option.exists (fun list -> Range.rangeContainsRange list range)
+            ->
+            match literalName name with
+            | Some title ->
+                let inside = { context with Owner = title }
+                addTest inside (nestedSymbol context.Module ("\"" + title + "\"")) name.Range range
+            | None -> context
+        | Decl(SynModuleDecl.Let(bindings = [ b ]))
+        | Member(SynMemberDefn.Member(memberDefn = b)) -> binding b
+        | Decl(SynModuleDecl.NestedModule(moduleInfo = info; range = range)) ->
+            { typeLike info range with
+                Module = context.Scope
+            }
+        | TypeDefn(SynTypeDefn(typeInfo = info; range = range)) -> typeLike info range
+        | Decl(SynModuleDecl.NamespaceFragment(SynModuleOrNamespace(attribs = a; range = range))) ->
+            enterDeclaration context "" None range a
+        // [<assembly: Ignore>]
+        | Decl(SynModuleDecl.Attributes(attributes = a; range = range)) ->
+            enterDeclaration context "assembly" None range a
+        | _ -> context
+
+    /// A function or member that is used: an assertion inside a test, or a skip, also in other functions,
+    /// which a test may call.
+    member _.Use(context: Context, callee: SynExpr) : unit =
+        let skip () =
+            let mark = mark context.Scope callee.Range context.Owner false
+
+            context.Test
+            |> Option.iter (fun test -> test.Skip <- Option.orElse (Some mark) test.Skip)
+
+        let qualifier, name =
+            match callee with
+            | SynExpr.DotGet(longDotId = name) -> lastNames name
+            | _ -> nameOf callee |> Option.defaultValue ("", "")
+
+        match name with
+        | _ when context.IsQuoted -> ()
+        | ""
+        // `x.Should()` only starts an assertion.
+        | "Should" -> ()
+        | "skiptest"
+        | "skiptestf" when isExpecto file qualifier -> skip ()
+        | _ when isSkipCall (resolveLast file.Abbreviations qualifier) name -> skip ()
+        | _ ->
+            match context.Test with
+            | Some test when file.IsAssertion(String.Join('.', calleeOf file callee)) ->
+                // Where the last name ends: `x.Should().Be` starts where `x.Should` does.
+                let position =
+                    match callee with
+                    | SynExpr.TypeApp(expr = inner) -> inner.Range.End
+                    | _ -> callee.Range.End
+
+                test.Assertions.Add(struct (position.Line, position.Column)) |> ignore
+            | _ -> ()
+
+    /// `test <@ … @>`: the quotation is an argument, whichever way it is given.
+    member _.Call(context: Context, expr: SynExpr) : unit =
+        match context.Test with
+        | Some test when not context.IsQuoted ->
+            let f, arguments = application expr
+
+            match nameOf f with
+            | Some(_, name) when List.exists isQuotation arguments && file.IsAssertion(name + " <@ @>") ->
+                test.Assertions.Add(struct (f.Range.End.Line, f.Range.End.Column)) |> ignore
+            | _ -> ()
+        | _ -> ()
+
+    member _.Tests = tests
+    member _.Marks = marks
+
 // ---- Walking ----
 
 /// Walks the declarations once. The occurrences are in no particular order, and syntax that the
@@ -212,16 +653,30 @@ let private walk
     (file: FileInfo)
     (roots: (string * Node) list)
     (textBetween: pos -> pos -> string)
-    : List<Found> =
+    : Contents =
     let found = List<Found>()
-    let pending = Stack<struct (string * Node)>()
+    let finder = TestFinder file
+    let pending = Stack<struct (Context * Node)>()
 
     for scope, node in roots do
-        pending.Push(struct (scope, node))
+        let context =
+            {
+                Scope = scope
+                Module = scope
+                Owner = ""
+                Test = None
+                Skip = None
+                Focus = None
+                Fixture = None
+                IsQuoted = false
+            }
+
+        pending.Push(struct (context, node))
 
     /// Handles one node: reports what it is and pushes what it contains.
-    let visit (scope: string) (node: Node) =
-        let push node = pending.Push(struct (scope, node))
+    let visit (context: Context) (node: Node) =
+        let scope = context.Scope
+        let push node = pending.Push(struct (context, node))
         let expr e = push (Expr e)
         let pat p = push (Pat p)
         let typ t = push (Type(t, None))
@@ -473,6 +928,9 @@ let private walk
 
         /// Uses of a value or function, with the snippet for it.
         let functionUse (name: SynExpr) (whole: range) =
+            if file.InTests then
+                finder.Use(context, name)
+
             match nameOf name |> Option.bind (functionRule file) with
             | Some(ruleId, title) -> report ruleId name.Range.Start name.Range.End [ Source whole ] title
             | None -> ()
@@ -482,6 +940,9 @@ let private walk
             match e with
             | SynExpr.App(funcExpr = f; argExpr = argument; range = range) ->
                 expr argument
+
+                if file.InTests then
+                    finder.Call(context, e)
 
                 match nameOf f, f with
                 | Some(_, "defaultof"), _
@@ -500,6 +961,11 @@ let private walk
                 | None -> expr f
             | SynExpr.Ident _
             | SynExpr.LongIdent _ -> functionUse e e.Range
+            | SynExpr.DotGet(expr = inner) ->
+                expr inner
+
+                if file.InTests then
+                    finder.Use(context, e)
             | SynExpr.Downcast(expr = inner; targetType = t; range = range) ->
                 expr inner
                 typ t
@@ -641,7 +1107,6 @@ let private walk
             | SynExpr.Assert(expr = a)
             | SynExpr.Lazy(expr = a)
             | SynExpr.LongIdentSet(expr = a)
-            | SynExpr.DotGet(expr = a)
             | SynExpr.DotLambda(expr = a)
             | SynExpr.InferredUpcast(expr = a)
             | SynExpr.AddressOf(expr = a)
@@ -870,21 +1335,31 @@ let private walk
 
     while pending.Count > 0 do
         cancellation.ThrowIfCancellationRequested()
-        let struct (scope, node) = pending.Pop()
+        let struct (context, node) = pending.Pop()
 
         match node with
         // Each binding of `let rec … and …` has its own name.
         | Decl(SynModuleDecl.Let(isRecursive = r; bindings = (_ :: _ :: _ as items); range = range; trivia = trivia)) ->
             for b in items do
-                pending.Push(struct (scope, Decl(SynModuleDecl.Let(r, [ b ], range, trivia))))
+                pending.Push(struct (context, Decl(SynModuleDecl.Let(r, [ b ], range, trivia))))
         | Member(SynMemberDefn.LetBindings((_ :: _ :: _ as items), isStatic, isRecursive, range, trivia)) ->
             for b in items do
                 pending.Push(
-                    struct (scope, Member(SynMemberDefn.LetBindings([ b ], isStatic, isRecursive, range, trivia)))
+                    struct (context, Member(SynMemberDefn.LetBindings([ b ], isStatic, isRecursive, range, trivia)))
                 )
-        | _ -> visit (symbolOf scope node) node
+        | _ ->
+            let context =
+                { context with
+                    Scope = symbolOf context.Scope node
+                }
 
-    found
+            visit (finder.Enter(context, node)) node
+
+    {
+        Found = found
+        Tests = finder.Tests
+        Marks = finder.Marks
+    }
 
 // ---- Parsing ----
 
@@ -914,9 +1389,10 @@ let private contents (tree: ParsedInput) : (string * Node) list * ParsedInputTri
         ],
         trivia
 
-/// Every module abbreviation in the file, wherever it is in scope.
-let private abbreviations (roots: (string * Node) list) : Set<string> =
-    let mutable found = Set.empty
+/// Every module and type abbreviation in the file, wherever it is in scope, with what it stands for.
+let private abbreviations (roots: (string * Node) list) : Map<string, string> * Map<string, string> =
+    let mutable modules = Map.empty
+    let mutable types = Map.empty
     let pending = Stack<SynModuleDecl>()
 
     for _, node in roots do
@@ -924,18 +1400,32 @@ let private abbreviations (roots: (string * Node) list) : Set<string> =
         | Decl d -> pending.Push d
         | _ -> ()
 
+    /// The end of a long name is what counts.
+    let target (idents: Ident list) =
+        idents |> List.skip (max 0 (idents.Length - 4)) |> dotted |> prefix maxSnippet
+
     while pending.Count > 0 do
         match pending.Pop() with
-        | SynModuleDecl.ModuleAbbrev(ident = ident) -> found <- Set.add ident.idText found
+        | SynModuleDecl.ModuleAbbrev(ident = ident; longId = idents) ->
+            modules <- Map.add ident.idText (target idents) modules
+        | SynModuleDecl.Types(typeDefns = definitions) ->
+            for SynTypeDefn(typeInfo = SynComponentInfo(longId = name); typeRepr = repr) in definitions do
+                match repr with
+                | SynTypeDefnRepr.Simple(
+                    simpleRepr = SynTypeDefnSimpleRepr.TypeAbbrev(rhsType = SynType.LongIdent(SynLongIdent(id = idents)))) ->
+                    types <- Map.add (dotted name) (target idents) types
+                | _ -> ()
         | SynModuleDecl.NestedModule(decls = decls)
         | SynModuleDecl.NamespaceFragment(SynModuleOrNamespace(decls = decls)) -> List.iter pending.Push decls
         | _ -> ()
 
-    found
+    modules, types
 
 /// Converts a syntax tree to occurrences.
 let private scanTree
     (cancellation: CancellationToken)
+    (options: ScanOptions)
+    (collector: TestCollector)
     (path: string)
     (text: string)
     (tree: ParsedInput)
@@ -952,10 +1442,14 @@ let private scanTree
 
     let roots, trivia = contents tree
 
+    let modules, types = abbreviations roots
+
     let file =
         {
-            InTests = isInTestProject path
-            Abbreviations = abbreviations roots
+            InTests = options.IsTestFile
+            IsAssertion = options.IsAssertion
+            Abbreviations = modules
+            TypeAbbreviations = types
         }
 
     let comments =
@@ -1017,6 +1511,39 @@ let private scanTree
 
         truncate maxSnippet (sb.ToString())
 
+    /// A hash of source text without comments and white space.
+    let body (range: range) =
+        let hash = BodyHash()
+        let last = offset range.End
+        let mutable i = offset range.Start
+
+        let mutable next =
+            firstIndex comments.Length (fun k -> let struct (_, e) = comments[k] in e <= i)
+
+        while i < last do
+            let commentStart =
+                if next < comments.Length then
+                    let struct (s, _) = comments[next] in s
+                else
+                    last
+
+            if commentStart <= i then
+                let struct (_, commentEnd) = comments[next]
+                i <- max i commentEnd
+                next <- next + 1
+            elif Char.IsWhiteSpace text[i] then
+                i <- i + 1
+            else
+                let start = i
+
+                while i < min last commentStart && not (Char.IsWhiteSpace text[i]) do
+                    i <- i + 1
+
+                hash.Add(text.AsSpan(start, i - start))
+                hash.Add(" ".AsSpan())
+
+        hash.Finish()
+
     /// The source text of the parts as written, shortened.
     let excerpt (parts: Part list) =
         parts
@@ -1057,9 +1584,45 @@ let private scanTree
                         }
         ]
 
+    let contents = walk cancellation file roots (fun a b -> slice (offset a) (offset b))
+
+    // One for each mark, however many tests it is on.
+    let markers = Dictionary<Mark, Occurrence>(HashIdentity.Reference)
+
+    for mark in contents.Marks do
+        let location = locate path starts (offset mark.Span.Start) (offset mark.Span.End)
+        let marker = if mark.IsFocus then focusMarker else skipMarker
+        markers[mark] <- marker location mark.Owner mark.Symbol (excerpt [ Source mark.Span ])
+
+    // A computed name alone is too little to take a call for a test of Expecto.
+    if not options.IsTestFile && contents.Tests.Exists(fun t -> t.Name <> "*") then
+        collector.AddUnchecked()
+
+    let tests: TestInfo list =
+        [
+            for t in (if options.IsTestFile then contents.Tests else List()) do
+                cancellation.ThrowIfCancellationRequested()
+
+                {
+                    Identity = t.Identity
+                    Name = t.Name
+                    Location = locate path starts (offset t.Anchor.Start) (offset t.Anchor.End)
+                    AssertionCount = t.Assertions.Count
+                    MaxAssertionCount = t.Assertions.Count
+                    Skipped = t.Skip |> Option.map (fun mark -> markers[mark])
+                    IsAlwaysSkipped = t.Skip.IsSome
+                    Focused = t.Focus |> Option.map (fun mark -> markers[mark])
+                    Condition = ""
+                    Body = body t.Body
+                    IsInProject = options.IsInProject
+                }
+        ]
+
+    collector.Add(tests, (if options.IsTestFile then List.ofSeq markers.Values else []))
+
     let occurrences =
         [
-            for f in walk cancellation file roots (fun a b -> slice (offset a) (offset b)) do
+            for f in contents.Found do
                 cancellation.ThrowIfCancellationRequested()
 
                 {
@@ -1080,6 +1643,8 @@ let private checker = lazy (FSharpChecker.Create())
 /// Parses and scans a file once; None when it has a syntax error.
 let private scanOnce
     (cancellation: CancellationToken)
+    (scanOptions: ScanOptions)
+    (collector: TestCollector)
     (path: string)
     (text: string)
     (symbols: Set<string>)
@@ -1105,7 +1670,7 @@ let private scanOnce
         None
     else
         let _, trivia = contents result.ParseTree
-        Some(scanTree cancellation path text result.ParseTree, trivia.ConditionalDirectives)
+        Some(scanTree cancellation scanOptions collector path text result.ParseTree, trivia.ConditionalDirectives)
 
 // ---- Conditional compilation ----
 
@@ -1172,7 +1737,8 @@ let private renameImplicitSymbols (text: string) : string * string =
     String.Join('\n', lines), suffix
 
 /// Scans a file on the current thread, which needs a large stack. `report` gets the occurrences.
-let internal scanText
+let internal scanTextWith
+    (scanOptions: ScanOptions)
     (path: string)
     (text: string)
     (cancellation: CancellationToken)
@@ -1188,9 +1754,18 @@ let internal scanText
         else
             "COMPILED" + suffix
 
+    let collector = TestCollector()
+    let directives = ref []
+
     let parse symbols =
-        match scanOnce cancellation path text symbols with
-        | Some(occurrences, directives) -> Ok(occurrences, List.map toSeen directives)
+        match scanOnce cancellation scanOptions collector path text symbols with
+        | Some(occurrences, found) ->
+            let seen = List.map toSeen found
+
+            if directives.Value.IsEmpty then
+                directives.Value <- seen
+
+            Ok(occurrences, seen)
         // Which branches the compiler sees depends on the project, so it may well accept the file.
         | None when text.Contains "#if" ->
             Error(skipped "code could not be parsed with every side of #if; not scanned completely")
@@ -1200,11 +1775,27 @@ let internal scanText
                     Invalid = Some "could not parse, skipped: syntax error"
                 }
 
-    Conditional.scanAll cancellation report (Set.singleton usual) parse
+    let scan = Conditional.scanAll cancellation report (Set.singleton usual) parse
+
+    // Only needed when a test is behind `#if`.
+    let conditionAt = lazy (Conditional.conditionAt directives.Value)
+
+    { scan with
+        Tests = collector.Tests(fun l -> (conditionAt.Value l.StartLine).Replace(suffix, ""))
+        Markers = collector.Markers
+        HasUncheckedTests = collector.HasUnchecked
+    }
+
+/// `scanTextWith` the default settings.
+let internal scanText (path: string) = scanTextWith (defaultOptions path) path
+
+/// The scanner for a file with these options.
+let internal limitedFor (options: ScanOptions) : LimitedScanner =
+    limitedTo parseTimeout (scanTextWith options)
 
 /// What `scan` uses.
 let internal limited = limitedTo parseTimeout scanText
 
-/// Scans an F# source text for CG001, CG002 and CG020–CG025. Text with `#if` is scanned once for every
-/// combination of branches that the compiler can see.
+/// Scans an F# source text for CG001, CG002, CG020–CG025 and tests, with the default settings. Text with
+/// `#if` is scanned once for every combination of branches that the compiler can see.
 let scan: Scanner = limited.Scan

@@ -163,7 +163,7 @@ let tests =
                             }
 
                     let result =
-                        Collect.run (fun _ -> Some slowScanner) (repo.Open()) "main" None
+                        Collect.run Settings.defaults (fun _ _ -> Some slowScanner) (repo.Open()) "main" None
                         |> Async.RunSynchronously
 
                     match result with
@@ -227,7 +227,7 @@ let tests =
             <| fun () ->
                 withRepo (fun repo ->
                     let result =
-                        Collect.run Rules.scannerFor (repo.Open()) "no-such-ref" None
+                        Collect.run Settings.defaults Rules.scannerFor (repo.Open()) "no-such-ref" None
                         |> Async.RunSynchronously
 
                     Expect.isError result "error")
