@@ -3,16 +3,9 @@
 module AgentGates.ChangeGuard.Tests.CSharpRuleTests
 
 open System
-open System.IO
 open Expecto
 open AgentGates.Core.Findings
-open AgentGates.ChangeGuard
-open AgentGates.TestSupport.FixtureRepo
-
-let analyze (repo: FixtureRepo) (head: string option) : Finding list =
-    match Collect.run Rules.scannerFor (repo.Open()) "main" head |> Async.RunSynchronously with
-    | Ok changes -> Rules.evaluate changes
-    | Error e -> failtestf "collect failed: %s" (Collect.describe e)
+open AgentGates.ChangeGuard.Tests.RuleMatrix
 
 /// Rule, default severity, the line with the construct, and the text the finding points at.
 let private cases =
@@ -38,96 +31,19 @@ let private file (body: string list) =
 /// Line of the first body line in `file`.
 let private bodyLine = 5
 
-/// The bodies of A.cs and B.cs; None when the file does not exist.
-type private Version = string list option * string list option
-
-/// A scenario for all rules at once: each rule has its own directory, and every rule's findings
-/// are checked separately. `build` returns the base and head versions for a construct.
-let private scenario (build: string -> Version * Version) =
-    lazy
-        (use repo = FixtureRepo.Create()
-
-         let write (pick: Version * Version -> Version) =
-             for (rule, _, line, _) in cases do
-                 let a, b = pick (build line)
-
-                 for (name, content) in [ "A.cs", a; "B.cs", b ] do
-                     let path = $"src/{rule}/{name}"
-
-                     match content with
-                     | Some body -> repo.Write(path, file body)
-                     | None when File.Exists(repo.FullPath path) -> repo.Delete path
-                     | None -> ()
-
-         write fst
-         repo.Commit "base" |> ignore
-         write snd
-         analyze repo None)
-
-let private unrelated = "    int Unrelated() => 1;"
-
-let private added = scenario (fun l -> (Some [], None), (Some [ l ], None))
-
-let private untouched =
-    scenario (fun l -> (Some [ l ], None), (Some [ unrelated; l; unrelated ], None))
-
-let private moved = scenario (fun l -> (Some [ l ], Some []), (Some [], Some [ l ]))
-
-let private duplicated =
-    scenario (fun l -> (Some [ l ], None), (Some [ l ], Some [ unrelated; l ]))
-
-let private removed = scenario (fun l -> (Some [ l ], None), (Some [], None))
-
-let private findingsOf rule (result: Lazy<Finding list>) =
-    result.Value |> List.filter (fun f -> f.RuleId = rule)
-
 [<Tests>]
 let scenarioTests =
-    testList
-        "C# rules"
-        [
-            for (rule, severity, line, anchor) in cases do
-                testList
-                    rule
-                    [
-                        testCase "added: one finding at the construct"
-                        <| fun () ->
-                            let f = findingsOf rule added |> List.exactlyOne
-                            let l = Option.get f.Location
-                            Expect.equal f.Severity severity "severity"
-                            Expect.equal l.Path $"src/{rule}/A.cs" "path"
+    matrix
+        {
+            Name = "C# rules"
+            Extension = ".cs"
+            File = file
+            BodyLine = bodyLine
+            Unrelated = "    int Unrelated() => 1;"
+        }
+        cases
 
-                            Expect.equal
-                                (l.StartLine, l.StartColumn)
-                                (bodyLine, line.IndexOf(anchor, StringComparison.Ordinal) + 1)
-                                "position"
-
-                        testCase "pre-existing and untouched: nothing"
-                        <| fun () -> Expect.isEmpty (findingsOf rule untouched) "no findings"
-
-                        testCase "moved to another file: nothing"
-                        <| fun () -> Expect.isEmpty (findingsOf rule moved) "no findings"
-
-                        testCase "duplicated: one finding at the copy"
-                        <| fun () ->
-                            let f = findingsOf rule duplicated |> List.exactlyOne
-                            let l = Option.get f.Location
-                            Expect.equal (l.Path, l.StartLine) ($"src/{rule}/B.cs", bodyLine + 1) "the copy"
-
-                        testCase "removed: nothing"
-                        <| fun () -> Expect.isEmpty (findingsOf rule removed) "no findings"
-                    ]
-        ]
-
-/// Findings for one file with the given base and head content.
-let private change (baseText: string) (headText: string) =
-    use repo = FixtureRepo.Create()
-    repo.Write("src/A.cs", baseText)
-    repo.Commit "base" |> ignore
-    repo.Write("src/A.cs", headText)
-    analyze repo None
-
-let private startLine (f: Finding) = (Option.get f.Location).StartLine
+let private change = RuleMatrix.change "src/A.cs"
 
 [<Tests>]
 let detailTests =

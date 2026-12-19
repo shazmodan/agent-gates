@@ -6,7 +6,7 @@ open System.Text
 open Expecto
 open AgentGates.Core.Findings
 open AgentGates.ChangeGuard
-open AgentGates.ChangeGuard.Tests.CSharpRuleTests
+open AgentGates.ChangeGuard.Tests.RuleMatrix
 open AgentGates.TestSupport.FixtureRepo
 
 let private pragma = "#pragma warning disable CS8602\n"

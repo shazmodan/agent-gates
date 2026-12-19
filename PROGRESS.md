@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M3 — F# rules (next)
-Status: not started
+Milestone: plan 01 M3 — F# rules (branch feature/m3-fsharp-rules)
+Status: in review (round 1)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -23,6 +23,9 @@ Status: not started
   - [x] T2.3 Text renderer, `--format json`
   - [x] T2.4 docs/rules (plus CG000, ADR-008)
 - [ ] M3 — F# rules
+  - [x] T3.1 Spike: FCS parsing without a project (ADR-010)
+  - [x] T3.2 FSharpScan for CG001, CG002, CG020–CG025
+  - [x] T3.3 Enclosing symbols for F#
 - [ ] M4 — Test integrity
 - [ ] M5 — MSBuild, editorconfig, dependencies, change shape
 - [ ] M6 — Config, SARIF, polish, release prep
@@ -43,8 +46,8 @@ Status: not started
 - M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
 
 ## Notes for the next session
-- M3 says F# parse errors give a `Note`; since M2 an unscanned head file is a CG000 error (ADR-008). Decide in M3 how the two fit together (a file that does not parse does not compile either).
-- M3: check FCS for the same problems as Roslyn (ADR-009): stack overflow on deep nesting, exponential time. `onParserThread` in CSharpScan.fs can be shared.
+- M4: `isInTestProject` in FSharpScan.fs is a stand-in for the `testProjects` globs (ADR-010); replace it.
+- FCS must be called with `Async.StartImmediateAsTask` from `onParserThread`, or it parses on a small stack (ADR-010).
 - Run the hostile-input tests with `DOTNET_GCHeapHardLimit=0x100000000` when changing the limits, so that a mistake cannot exhaust the machine's memory.
 - `Globs.fs` and `Config.fs` from plan 01 §7 are not in M1's tasks; add them in M2/M6 when first needed.
 - The Core test suite takes about 2 minutes on Windows (the 200-case diff property test commits per case).

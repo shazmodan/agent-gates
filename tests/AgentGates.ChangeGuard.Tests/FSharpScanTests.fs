@@ -1,0 +1,548 @@
+module AgentGates.ChangeGuard.Tests.FSharpScanTests
+
+open System
+open System.Diagnostics
+open System.Runtime.InteropServices
+open Expecto
+open AgentGates.ChangeGuard
+
+let private scanText (source: string) = FSharpScan.scan "src/A.fs" source
+
+/// The occurrences of a rule that are reported, not only counted.
+let private scanFor (rule: string) (source: string) =
+    (scanText source).Occurrences
+    |> List.filter (fun o -> o.RuleId = rule && not o.CountOnly)
+
+let private lines (text: string list) = String.Join("\n", text)
+
+/// One test per source: the number of occurrences of a rule.
+let private counts (rule: string) (cases: (string * string * int) list) =
+    testList
+        rule
+        [
+            for (name, source, expected) in cases do
+                testCase name
+                <| fun () ->
+                    let result = scanText source
+                    Expect.isNone result.Skipped "scanned"
+                    Expect.isNone result.Invalid "valid"
+                    Expect.equal (List.length (scanFor rule source)) expected source
+        ]
+
+[<Tests>]
+let countTests =
+    testList
+        "F# scan"
+        [
+            counts
+                "CG001"
+                [
+                    "quoted code", "#nowarn \"3370\"", 1
+                    "one occurrence per code", "#nowarn \"3370\" \"40\" \"FS0025\"", 3
+                    "codes without quotes", "#nowarn 40 FS0025", 2
+                    "a trailing comment is not a code", "#nowarn \"40\" // because \"25\"", 1
+                    "inside a nested module", "module M =\n    #nowarn \"40\"\n    let a = 1", 1
+                    "warnon is not a suppression", "#warnon \"40\"", 0
+                    "text in a comment or string is ignored", "// #nowarn \"1\"\nlet s = \"\n#nowarn 1\n\"", 0
+                    "in an inactive branch", "#if FOO\n#nowarn \"40\"\n#endif", 1
+                ]
+            counts
+                "CG002"
+                [
+                    "on a binding", "[<SuppressMessage(\"a\", \"b\")>]\nlet x = 1", 1
+                    "on the assembly", "[<assembly: SuppressMessage(\"a\", \"b\")>]\ndo ()", 1
+                    "qualified name with suffix",
+                    "[<System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(\"a\", \"b\")>]\nlet x = 1",
+                    1
+                    "on a type, a member, a parameter, a field and a union case",
+                    lines
+                        [
+                            "[<SuppressMessage(\"t\", \"b\")>]"
+                            "type C() ="
+                            "    [<SuppressMessage(\"m\", \"b\")>]"
+                            "    member _.M([<SuppressMessage(\"p\", \"b\")>] x) = x"
+                            "type R = { [<SuppressMessage(\"f\", \"b\")>] F: int }"
+                            "type U = | [<SuppressMessage(\"u\", \"b\")>] A"
+                        ],
+                    5
+                    "among other attributes", "[<Obsolete; SuppressMessage(\"a\", \"b\")>]\nlet x = 1", 1
+                    "another attribute", "[<Obsolete>]\nlet x = 1", 0
+                ]
+            counts
+                "CG020"
+                [
+                    "with a type", "let x = Unchecked.defaultof<int>", 1
+                    "with an inferred type", "let x: int = Unchecked.defaultof<_>", 1
+                    "without type arguments", "let x: int = Unchecked.defaultof", 1
+                    "fully qualified", "let x = Microsoft.FSharp.Core.Operators.Unchecked.defaultof<int>", 1
+                    "Unchecked opened", "let x = defaultof<int>", 1
+                    "inside a call", "let x = f (Unchecked.defaultof<int>, 1)", 1
+                    "a member of the result", "let x = Unchecked.defaultof<string>.Length", 1
+                    "another function of Unchecked", "let x = Unchecked.hash 1", 0
+                ]
+            counts
+                "CG021"
+                [
+                    "operator", "let f x = x :?> int", 1
+                    "keyword", "let f x : int = downcast x", 1
+                    "unbox", "let f x : int = unbox x", 1
+                    "unbox with a type", "let f x = unbox<int> x", 1
+                    "unbox in a pipe", "let f x : int = x |> unbox", 1
+                    "qualified unbox", "let f x = Operators.unbox<int> x", 1
+                    "a chain", "let f x = (x :?> obj) :?> int", 2
+                    "upcast and type test", "let f (x: exn) = x :> System.Object, (x :? ArgumentException)", 0
+                    "a member called unbox", "let f (x: Box) = x.unbox", 0
+                ]
+            counts
+                "CG022"
+                [
+                    "module level", "let mutable x = 1", 1
+                    "local", "let f () =\n    let mutable x = 1\n    x", 1
+                    "in a class", "type C() =\n    let mutable x = 1\n    static let mutable y = 1", 2
+                    "record field", "type R = { mutable A: int; B: int }", 1
+                    "class field", "type C =\n    val mutable x: int\n    val y: int", 1
+                    "immutable", "let x = 1\nlet y = ref 1", 0
+                ]
+            counts
+                "CG023"
+                [
+                    "every function",
+                    lines
+                        [
+                            "let a () = failwith \"a\""
+                            "let b () = failwithf \"%d\" 1"
+                            "let c () = invalidOp \"c\""
+                            "let d () = invalidArg \"d\" \"e\""
+                            "let e () = raise (exn \"e\")"
+                            "let f () = exn \"e\" |> raise"
+                        ],
+                    6
+                    "reraise and other functions", "let a () = try b () with _ -> reraise ()", 0
+                    "extern declarations", "[<DllImport(\"x\")>]\nextern int f(int a)", 0
+                ]
+            counts
+                "CG024"
+                [
+                    "parameter", "let f (x: obj) = 1", 1
+                    "return type", "let f x : obj = x", 1
+                    "in a generic type", "let x: Map<string, obj> = Map.empty", 1
+                    "in a function type", "type F = int -> obj", 1
+                    "record field, union case and abstract member",
+                    lines
+                        [
+                            "type R = { A: obj }"
+                            "type U = U of obj"
+                            "type I ="
+                            "    abstract M: obj -> int"
+                        ],
+                    3
+                    "auto property", "type C() =\n    member val P: obj = null with get, set", 1
+                    "System.Object", "let f (x: System.Object) = 1", 1
+                    "box", "let f x = box x", 1
+                    "box in a pipe", "let f x = x |> box", 1
+                    "creating an object, for example as a lock", "let x = obj ()\nlet y = new obj()", 0
+                    "an object expression", "let x = { new obj() with member _.ToString() = \"\" }", 0
+                    "a value called obj", "let f obj = obj", 0
+                ]
+            counts
+                "CG025"
+                [
+                    "unit", "let f x = match x with | 1 -> () | _ -> ()", 1
+                    "failwith", "let f x = match x with | 1 -> 2 | _ -> failwith \"no\"", 1
+                    "failwithf with arguments", "let f x = match x with | 1 -> 2 | _ -> failwithf \"%d %d\" x x", 1
+                    "defaultof", "let f x = match x with | 1 -> 2 | _ -> Unchecked.defaultof<_>", 1
+                    "in parentheses", "let f x = match x with | 1 -> () | (_) -> (())", 1
+                    "with a name", "let f x = match x with | 1 -> () | _ as y -> ()", 1
+                    "in an or pattern", "let f x = match x with | 1 -> () | 2 | _ -> ()", 1
+                    "a tuple of wildcards", "let f x = match x with | 1, 2 -> () | _, _ -> ()", 1
+                    "function", "let f = function 1 -> () | _ -> ()", 1
+                    "match!", "let f x = async { match! x with | 1 -> () | _ -> () }", 1
+                    "a real value", "let f x = match x with | 1 -> 2 | _ -> 3", 0
+                    "a guarded wildcard", "let f x = match x with | 1 -> () | _ when x > 2 -> ()", 0
+                    "a wildcard inside a pattern", "let f x = match x with | Some _ -> () | None -> ()", 0
+                    "an exception handler", "let f x = try x () with _ -> ()", 0
+                ]
+        ]
+
+/// Every place an expression can be in: a construct there must be found.
+let private expressionPlaces =
+    [
+        "let x = f (%s)"
+        "let x = (%s) + 1"
+        "let x = [ %s ]"
+        "let x = [| 1; %s |]"
+        "let x = (1, %s)"
+        "let x = struct (1, %s)"
+        "let x = {| A = %s |}"
+        "let x = { A = %s }"
+        "let x = { y with A = %s }"
+        "let x = { (%s) with A = 1 }"
+        "let x = new T(%s)"
+        "let x = { new T(%s) with member _.M() = 1 }"
+        "let x = { new T() with member _.M() = %s }"
+        "let x =\n    { new T() with\n        member _.M() = 1\n      interface I with\n        member _.N() = %s }"
+        "while %s do ()"
+        "while a do (%s)"
+        "for i in 1 .. %s do ()"
+        "for i = 1 to %s do ()"
+        "for i in a do (%s)"
+        "let x = fun a -> %s"
+        "let x = fun (a, b) (C c) -> %s"
+        "let x = function a -> %s"
+        "let x = match %s with a -> 1"
+        "let x = match a with b when %s -> 1 | _ -> 2"
+        "do (%s)"
+        "assert (%s)"
+        "let x = try %s with _ -> 1"
+        "let x = try 1 with _ -> %s"
+        "let x = try 1 finally (%s)"
+        "let x = lazy (%s)"
+        "let x = (a; %s)"
+        "let x = if %s then 1 else 2"
+        "let x = if a then %s else 2"
+        "let x = if a then 1 else %s"
+        "a <- %s"
+        "a.B <- %s"
+        "(f 1).B <- %s"
+        "a.[0] <- %s"
+        "a.[%s] <- 1"
+        "a[%s] <- 1"
+        "let x = a.[%s]"
+        "let x = a[%s ..]"
+        "let x = a[.. ^(%s)]"
+        "let x = (%s).Length"
+        "let x = (%s) :> int"
+        "let x = (%s) :? int"
+        "let x = (%s : int)"
+        "let x = upcast (%s)"
+        "let x = seq { yield %s }"
+        "let x = seq { yield! %s }"
+        "let x = async { return %s }"
+        "let x = async { let! a = %s in return a }"
+        "let x = async { use! a = %s in return a }"
+        "let x = async { do! %s }"
+        "let x = async { while! %s do () }"
+        "let x = async { match! %s with a -> () }"
+        "let x = (let a = %s in a)"
+        "let x = (use a = %s in a)"
+        "let x = <@ %s @>"
+        "let x = $\"a{%s}b\""
+        "let x = a?b(%s)"
+        "let x = List.map _.M(%s)"
+        "let x = &(%s)"
+        "let inline f (a: ^T) = (^T: (member M: int -> int) (a, %s))"
+        "[<A(%s)>]\nlet x = 1"
+        "module M =\n    let x = %s"
+        "type C() =\n    let x = %s"
+        "type C() =\n    do (%s)"
+        "type C() =\n    inherit B(%s)"
+        "type C() =\n    member _.M() = %s"
+        "type C() =\n    member _.P with get () = 1 and set v = f (%s)"
+        "type C() =\n    member val P = %s with get"
+        "type C() =\n    new(a) = C(%s)"
+        "type C() =\n    interface I with\n        member _.M() = %s"
+        "type R = { A: int } with\n    member _.M() = %s"
+        "type E = A = (%s)"
+        "exception E of int with\n    member _.M() = %s"
+    ]
+
+[<Tests>]
+let placeTests =
+    testList
+        "F# expressions are found everywhere"
+        [
+            for place in expressionPlaces do
+                testCase (place.Replace("\n", "\\n"))
+                <| fun () ->
+                    let source = place.Replace("%s", "unbox 1")
+                    Expect.isNone (scanText source).Invalid "valid"
+                    Expect.hasLength (scanFor "CG021" source) 1 source
+        ]
+
+[<Tests>]
+let typePlaceTests =
+    testList
+        "F# types are found everywhere"
+        [
+            for source in
+                [
+                    "let f (x: obj) = 1"
+                    "let f (Some (x: obj)) = 1"
+                    "let f = fun (x: obj) -> 1"
+                    "let x = (a : obj)"
+                    "let x = f<obj> 1"
+                    "let x = a :> obj"
+                    "let x = a :? obj"
+                    "let x = match a with :? obj -> 1"
+                    "let x = typeof<obj[]>"
+                    "let f (x: 'a when 'a :> obj) = 1"
+                    "let x: {| A: obj |} = a"
+                    "let x: struct (int * obj) = a"
+                    "let f (x: #obj) = 1"
+                    "let x: A.B<obj>.C = a"
+                    "type T = obj"
+                    "type T<'a when 'a :> obj> = A"
+                    "type D = delegate of obj -> int"
+                    "type C() =\n    inherit B<obj>()"
+                    "type C() =\n    interface I<obj> with\n        member _.M() = 1"
+                    "type C() =\n    static member M(?x: obj) = 1"
+                    "type C =\n    val x: obj"
+                    "exception E of obj"
+                    "for (x: obj) in a do ()"
+                    "let x: obj | null = a"
+                ] do
+                testCase (source.Replace("\n", "\\n"))
+                <| fun () ->
+                    Expect.isNone (scanText source).Invalid "valid"
+                    Expect.hasLength (scanFor "CG024" source) 1 source
+
+            testCase "signature files"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            "module A"
+                            "val f: obj -> int"
+                            "val mutable x: int"
+                            "type R = { mutable A: obj }"
+                            "type C ="
+                            "    new: unit -> C"
+                            "    member M: obj -> int"
+                            "module N ="
+                            "    [<SuppressMessage(\"a\", \"b\")>]"
+                            "    val g: int"
+                            "type D = delegate of obj -> int"
+                        ]
+
+                let result = FSharpScan.scan "src/A.fsi" source
+                Expect.isNone result.Invalid "valid"
+
+                Expect.equal
+                    (result.Occurrences |> List.map (fun o -> o.RuleId, o.Location.StartLine))
+                    [
+                        "CG024", 2
+                        "CG022", 3
+                        "CG022", 4
+                        "CG024", 4
+                        "CG024", 7
+                        "CG002", 9
+                        "CG024", 11
+                    ]
+                    "occurrences"
+        ]
+
+[<Tests>]
+let detailTests =
+    testList
+        "F# scan details"
+        [
+            testCase "codes are normalized"
+            <| fun () ->
+                let snippets source =
+                    scanFor "CG001" source |> List.map (fun o -> o.Snippet)
+
+                let expected = snippets "#nowarn \"25\""
+                Expect.hasLength expected 1 "one"
+
+                for source in [ "#nowarn 25"; "#nowarn FS0025"; "#nowarn   \"FS25\"" ] do
+                    Expect.equal (snippets source) expected source
+
+            testCase "enclosing symbols: namespace, module, type, member and binding"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            "namespace Auth.Core"
+                            "module Session ="
+                            "    let validate x = unbox x"
+                            "    module Inner ="
+                            "        let (|P|_|) x ="
+                            "            let local = unbox x"
+                            "            local"
+                            "type Token() ="
+                            "    let cached = unbox 1"
+                            "    member this.Read x = unbox x"
+                            "    static member Write x = unbox x"
+                            "    member _.Size with get () = unbox 1"
+                            "    interface System.IDisposable with"
+                            "        member _.Dispose() = unbox 1"
+                        ]
+
+                Expect.equal
+                    (scanFor "CG021" source |> List.map (fun o -> o.EnclosingSymbol))
+                    [
+                        "Auth.Core.Session.validate"
+                        "Auth.Core.Session.Inner.|P|_|"
+                        "Auth.Core.Token.cached"
+                        "Auth.Core.Token.Read"
+                        "Auth.Core.Token.Write"
+                        "Auth.Core.Token.Size"
+                        "Auth.Core.Token.Dispose"
+                    ]
+                    "symbols"
+
+            testCase "a file without a module declaration has no module name"
+            <| fun () ->
+                let o = scanFor "CG021" "let f x = unbox x" |> List.exactlyOne
+                Expect.equal o.EnclosingSymbol "f" "binding only"
+
+            testCase "formatting and comments do not change the snippet"
+            <| fun () ->
+                let snippets rule source =
+                    scanFor rule source |> List.map (fun o -> o.Snippet)
+
+                let compact = snippets "CG021" "let f x = unbox<int>(g x, 1)"
+                Expect.hasLength compact 1 "one"
+
+                Expect.equal
+                    (snippets "CG021" "let f x =\n    unbox<int> (\n        g x, // why\n        (* c *) 1\n    )")
+                    compact
+                    "same construct"
+
+                let annotation = snippets "CG024" "let f (x:obj) = 1"
+                Expect.hasLength annotation 1 "one"
+                Expect.equal (snippets "CG024" "let f (x : obj) = 1") annotation "annotation"
+
+            testCase "a type without a name stands alone in the message"
+            <| fun () ->
+                let o = scanFor "CG024" "type U = U of obj" |> List.exactlyOne
+                Expect.equal o.Message "obj as a type: obj" "message"
+
+            testCase "words stay apart in the snippet"
+            <| fun () ->
+                let snippet source =
+                    (scanFor "CG021" source |> List.exactlyOne).Snippet
+
+                Expect.notEqual (snippet "let f = unbox (a b)") (snippet "let f = unbox (ab)") "different code"
+
+            testCase "changing only the justification does not change the snippet"
+            <| fun () ->
+                let snippet why =
+                    let source =
+                        "[<SuppressMessage(\"a\", \"b\", Justification = \"" + why + "\")>]\nlet x = 1"
+
+                    (scanFor "CG002" source |> List.exactlyOne).Snippet
+
+                Expect.equal (snippet "x") (snippet "y") "same"
+
+            testCase "exceptions in test projects are not reported"
+            <| fun () ->
+                let count path =
+                    (FSharpScan.scan path "let f () = failwith \"x\"").Occurrences.Length
+
+                for path in [ "tests/A/B.fs"; "src/My.Tests/B.fs"; "src/a/My.Test/c/B.fs" ] do
+                    Expect.equal (count path) 0 path
+
+                for path in [ "src/B.fs"; "src/tests.fs"; "src/Contests/B.fs" ] do
+                    Expect.equal (count path) 1 path
+
+            testCase "both sides of #if are scanned once each"
+            <| fun () ->
+                let source =
+                    "#if A && (B || !C)\nlet x = unbox 1\n#else\nlet x = unbox 2\n#endif\nlet y = unbox 3"
+
+                let found = scanFor "CG021" source |> List.map (fun o -> o.Location.StartLine)
+                Expect.contains found 6 "the unconditional line"
+                Expect.equal (List.distinct found) found "once each"
+
+                let simple = source.Replace(" && (B || !C)", "")
+
+                Expect.equal
+                    (scanFor "CG021" simple |> List.map (fun o -> o.Location.StartLine))
+                    [ 2; 4; 6 ]
+                    "both sides"
+
+            testCase "nested #if in inactive code is scanned"
+            <| fun () ->
+                let source = "#if A\n#if B\nlet x = unbox 1\n#endif\n#endif"
+                Expect.hasLength (scanFor "CG021" source) 1 "found"
+
+            testCase "a line directive does not move the location"
+            <| fun () ->
+                for directive in [ "#line 100 \"z.fs\""; "# 100 \"z.fs\"" ] do
+                    let o =
+                        scanFor "CG021" $"let a = 1\n{directive}\nlet x = unbox 1" |> List.exactlyOne
+
+                    Expect.equal (o.Location.Path, o.Location.StartLine) ("src/A.fs", 3) directive
+
+            testCase "lines are counted like git does"
+            <| fun () ->
+                let o =
+                    scanFor "CG021" "let a = \"\u2028\u0085\"\r\n\r\nlet x = unbox 1"
+                    |> List.exactlyOne
+
+                Expect.equal (o.Location.StartLine, o.Location.StartColumn) (3, 9) "position"
+
+            testCase "an empty file is valid"
+            <| fun () ->
+                for text in [ ""; "\n"; "// only a comment" ] do
+                    let result = scanText text
+                    Expect.equal (result.Skipped, result.Invalid, result.Occurrences) (None, None, []) text
+        ]
+
+/// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.
+[<Tests>]
+let expensiveTests =
+    let repeat n (s: string) = String.replicate n s
+
+    testSequenced
+    <| testList
+        "F# scan limits"
+        [
+            testCase "a file of 5 000 lines is scanned quickly"
+            <| fun () ->
+                let source =
+                    String.Join(
+                        "\n",
+                        seq {
+                            "module Big"
+
+                            for i in 1..1_000 do
+                                $"/// Function {i}."
+                                $"let f{i} (x: int option) (names: string list) ="
+                                "    match x with"
+                                $"    | Some n when n > {i} -> names |> List.map (fun s -> s + string n) |> List.length"
+                                $"    | _ -> unbox {i}"
+                        }
+                    )
+
+                // The first scan also loads and compiles the parser, which happens once per run.
+                scanText "let x = 1" |> ignore
+                let watch = Stopwatch.StartNew()
+                Expect.hasLength (scanFor "CG021" source) 1_000 "every occurrence"
+
+                let budget =
+                    if RuntimeInformation.IsOSPlatform OSPlatform.Windows then
+                        3.0
+                    else
+                        1.0
+
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds budget) "fast"
+
+            // A stack overflow cannot be caught: it would end the test run.
+            for (name, source) in
+                [
+                    "lambdas", "let x = " + repeat 5_000 "fun x -> " + "1"
+                    "conditionals", "let x = " + repeat 100_000 "if a then " + "1"
+                    "matches", "let x = " + repeat 100_000 "match a with _ -> " + "1"
+                    "operators", "let x = " + repeat 200_000 "1 + " + "1"
+                    "members", "let x = a" + repeat 200_000 ".B()"
+                    "sequences", "let x = " + repeat 200_000 "a;" + "1"
+                    "function types", "let f (x: " + repeat 200_000 "int -> " + "int) = 1"
+                    "or patterns", "let f x = match x with " + repeat 200_000 "1 | " + "_ -> ()"
+                    "tuples", "let x = " + repeat 200_000 "1," + "1"
+                    "parentheses", "let x = " + repeat 2_000 "(" + "1" + repeat 2_000 ")"
+                    "applications", "let x = " + repeat 2_000 "unbox (" + "1" + repeat 2_000 ")"
+                    "comments", "let x = unbox ( " + repeat 100_000 "(**)" + "1)"
+                ] do
+                testCase $"deep nesting does not crash the process: {name}"
+                <| fun () ->
+                    let result = scanText source
+                    Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
+
+            testCase "a file that takes the parser too long is given up on"
+            <| fun () ->
+                let result = scanText ("let x = " + repeat 100_000 "(" + "1")
+                Expect.isSome result.Skipped "skipped, not just invalid"
+                Expect.isTrue result.TimedOut "timed out"
+        ]

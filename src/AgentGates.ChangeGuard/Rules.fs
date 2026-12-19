@@ -52,6 +52,30 @@ let all: Rule list =
             Id = "CG015"
             Severity = Severity.Warning
         }
+        {
+            Id = "CG020"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG021"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG022"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG023"
+            Severity = Severity.Note
+        }
+        {
+            Id = "CG024"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG025"
+            Severity = Severity.Error
+        }
     ]
 
 let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
@@ -62,8 +86,13 @@ let private createdByDeletion = set [ "CG014" ]
 
 /// The scanner for a path, if its file type is supported.
 let scannerFor (path: string) : Scanner option =
-    if path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) then
+    let hasExtension (extension: string) =
+        path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+
+    if hasExtension ".cs" then
         Some CSharpScan.scan
+    elif List.exists hasExtension [ ".fs"; ".fsi"; ".fsx" ] then
+        Some FSharpScan.scan
     else
         None
 
@@ -119,13 +148,18 @@ let private toFinding (o: Occurrence) : Finding =
     }
 
 /// A file the tool could not check must not pass: the change could hide anything in it. It is an
-/// error even when the base version could not be scanned either.
+/// error even when the base version could not be scanned either. A file that is not valid source
+/// code is only a note, because it does not compile.
 let private skippedFinding (file: ChangedFile) : Finding option =
     let skipped =
         match file.Head.Skipped, file.Base.Skipped with
         | Some reason, _ -> Some(Severity.Error, reason)
         | None, Some reason -> Some(Severity.Note, $"base version: {reason}")
-        | None, None -> None
+        | None, None ->
+            match file.Head.Invalid, file.Base.Invalid with
+            | Some reason, _ -> Some(Severity.Note, reason)
+            | None, Some reason -> Some(Severity.Note, $"base version: {reason}")
+            | None, None -> None
 
     skipped
     |> Option.map (fun (severity, reason) ->
@@ -159,7 +193,7 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
         && not (inBase.Value.Contains(struct (o.RuleId, baseLine.Value o.Location.StartLine, o.Snippet)))
 
     file.Head.Occurrences
-    |> List.filter (fun o -> grew o && (onAddedLine o || appearedByDeletion o))
+    |> List.filter (fun o -> not o.CountOnly && grew o && (onAddedLine o || appearedByDeletion o))
 
 /// Evaluates every rule. Findings are sorted by severity, then by path and position.
 let evaluate (changes: ChangeSet) : Finding list =
