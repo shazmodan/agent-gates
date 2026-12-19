@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01, C# `#if` coverage (follow-up from the M3 security review), then M4 — Test integrity
-Status: in review (branch `fix/csharp-conditional-coverage`, ADR-011)
+Milestone: plan 01 M4 — Test integrity
+Status: not started (the C# `#if` follow-up from M3 was merged 2026-12-19, ADR-011)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -31,6 +31,7 @@ Status: in review (branch `fix/csharp-conditional-coverage`, ADR-011)
 - [ ] M6 — Config, SARIF, polish, release prep
 
 ## Follow-ups (non-blocking review findings, ideas)
+- C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
