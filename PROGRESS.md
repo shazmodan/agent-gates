@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01, C# `#if` coverage (follow-up from the M3 security review), then M4 — Test integrity
-Status: not started
+Milestone: plan 01 M4 — Test integrity
+Status: not started (the C# `#if` follow-up from M3 was merged 2026-12-19, ADR-011)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -31,6 +31,7 @@ Status: not started
 - [ ] M6 — Config, SARIF, polish, release prep
 
 ## Follow-ups (non-blocking review findings, ideas)
+- C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
@@ -45,7 +46,7 @@ Status: not started
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
 
-- M3 security: C# `#if` branches that need a mix of symbols (`A && !B`) are not scanned and not reported (ADR-009). F# now covers every branch (ADR-010); do the same for C# before the first release.
+- `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
 
 ## Notes for the next session
 - M4: `isInTestProject` in FSharpScan.fs is a stand-in for the `testProjects` globs (ADR-010); replace it.

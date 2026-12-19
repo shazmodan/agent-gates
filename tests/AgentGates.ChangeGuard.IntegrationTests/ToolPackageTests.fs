@@ -41,6 +41,12 @@ let private run (workDir: string) (env: (string * string) list) (fileName: strin
         p.Kill true
         failwithf "%s %A timed out" fileName args
 
+    // Something the process started (such as a build node) can outlive it and keep the pipes open.
+    let output = Threading.Tasks.Task.WhenAll(stdout, stderr)
+
+    if not (output.Wait(TimeSpan.FromMinutes 1.0)) then
+        failwithf "%s %A exited with %d, but its output stayed open" fileName args p.ExitCode
+
     p.ExitCode, stdout.Result, stderr.Result
 
 [<Tests>]
@@ -65,6 +71,12 @@ let tests =
                         "NUGET_PACKAGES", Path.Combine(temp, "packages")
                         "DOTNET_CLI_HOME", Path.Combine(temp, "home")
                         "DOTNET_CLI_TELEMETRY_OPTOUT", "1"
+                        // No build processes that stay behind and keep the output pipes open.
+                        "MSBUILDDISABLENODEREUSE", "1"
+                        "DOTNET_CLI_USE_MSBUILD_SERVER", "0"
+                        // On Windows the first command in a new CLI home adds that home's tools folder
+                        // to the PATH of the user's account, where it would stay after this test.
+                        "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false"
                     ]
 
                 try
@@ -111,6 +123,14 @@ let tests =
                     // The file-name version equals the informational version because source revision
                     // metadata is disabled (IncludeSourceRevisionInInformationalVersion=false).
                     Expect.equal (out.Trim()) version "--version prints the package version"
+
+                    if OperatingSystem.IsWindows() then
+                        let userPath =
+                            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)
+                            |> Option.ofObj
+                            |> Option.defaultValue ""
+
+                        Expect.isFalse (userPath.Contains(Path.GetFileName temp)) "the user's PATH is left alone"
                 finally
                     try
                         Directory.Delete(temp, true)

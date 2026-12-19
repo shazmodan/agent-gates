@@ -42,6 +42,10 @@ let emptyScan: FileScan =
         TimedOut = false
     }
 
+/// The scan of a file that could not be scanned completely.
+let skipped (reason: string) : FileScan =
+    { emptyScan with Skipped = Some reason }
+
 /// Scans the text of the file at a repository-relative path.
 type Scanner = string -> string -> FileScan
 

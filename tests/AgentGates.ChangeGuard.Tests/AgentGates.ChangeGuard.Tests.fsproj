@@ -3,9 +3,15 @@
     <OutputType>Exe</OutputType>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <GenerateProgramFile>false</GenerateProgramFile>
+    <!-- Collecting garbage on one thread makes the hostile input tests wait for each other. The threads
+         are not tied to a core (runtimeconfig.template.json): a busy core would stop them all. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="SmokeTests.fs" />
+    <Compile Include="Preprocessed.fs" />
+    <Compile Include="HostileInput.fs" />
+    <Compile Include="ScanningTests.fs" />
     <Compile Include="CSharpScanTests.fs" />
     <Compile Include="FSharpScanTests.fs" />
     <Compile Include="RuleMatrix.fs" />

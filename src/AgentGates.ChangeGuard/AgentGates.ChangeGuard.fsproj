@@ -16,6 +16,7 @@
     <Compile Include="Model.fs" />
     <Compile Include="Collect.fs" />
     <Compile Include="Scanning.fs" />
+    <Compile Include="Conditional.fs" />
     <Compile Include="CSharpScan.fs" />
     <Compile Include="FSharpScan.fs" />
     <Compile Include="Rules.fs" />
@@ -27,6 +28,9 @@
     <PackageReference Include="FSharp.Compiler.Service" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="MinVer" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentGates.ChangeGuard.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\AgentGates.Core\AgentGates.Core.fsproj" />

@@ -5,6 +5,8 @@ open System.Diagnostics
 open System.Runtime.InteropServices
 open Expecto
 open AgentGates.ChangeGuard
+open AgentGates.ChangeGuard.Tests.HostileInput
+open AgentGates.ChangeGuard.Tests.Preprocessed
 
 let private scanText (source: string) = FSharpScan.scan "src/A.fs" source
 
@@ -12,8 +14,6 @@ let private scanText (source: string) = FSharpScan.scan "src/A.fs" source
 let private scanFor (rule: string) (source: string) =
     (scanText source).Occurrences
     |> List.filter (fun o -> o.RuleId = rule && not o.CountOnly)
-
-let private lines (text: string list) = String.Join("\n", text)
 
 /// One test per source: the number of occurrences of a rule.
 let private counts (rule: string) (cases: (string * string * int) list) =
@@ -28,6 +28,10 @@ let private counts (rule: string) (cases: (string * string * int) list) =
                     Expect.isNone result.Invalid "valid"
                     Expect.equal (List.length (scanFor rule source)) expected source
         ]
+
+/// The lines where a rule finds something.
+let private linesOf (rule: string) (source: string) : int list =
+    scanFor rule source |> List.map (fun o -> o.Location.StartLine)
 
 [<Tests>]
 let countTests =
@@ -180,6 +184,41 @@ let countTests =
                     1
                 ]
         ]
+
+/// A random file with nested directives and with constructs put together from several branches.
+let private randomSource (random: Random) : string =
+    let source =
+        RandomSource(random, [ "&&"; "||" ], [ "A"; "B"; "C"; "A"; "B"; "C"; "COMPILED"; "INTERACTIVE" ])
+
+    let mutable names = 0
+
+    let simple () =
+        names <- names + 1
+
+        source.Pick
+            [
+                $"let a{names} = unbox 1"
+                $"let mutable b{names} = 1"
+                $"let c{names} (x: obj) = 1"
+            ]
+
+    let split () =
+        names <- names + 1
+
+        match source.Next 2 with
+        | 0 ->
+            [ $"let f{names} x ="; "    match x with"; "    | 1 -> ()"; "    | _ ->" ]
+            @ source.Block(1, (fun () -> source.Pick [ "        ()"; "        log ()"; "        // none" ]))
+            @ source.Block(1, (fun () -> source.Pick [ "        log ()"; "        // none" ]))
+            @ [ "        ()" ]
+        | _ ->
+            [ $"let g{names} =" ]
+            @ source.Block(1, (fun () -> source.Pick [ "    unbox"; "    raise"; "    id" ]))
+            @ [ "        (" ]
+            @ source.Block(1, (fun () -> source.Pick [ "        exn \"a\""; "        exn \"b\"" ]))
+            @ [ "        )" ]
+
+    lines (source.Block(2, simple) @ split () @ source.Block(1, simple) @ split ())
 
 /// Every place an expression can be in: a construct there must be found.
 let private expressionPlaces =
@@ -557,12 +596,160 @@ let detailTests =
 
                 Expect.isSome (scanText source).Skipped "not silently passed"
 
+            for (name, rule, source, expected) in
+                [
+                    "a wildcard case that is hollow with only A defined",
+                    "CG025",
+                    [
+                        "let f x ="
+                        "    match x with"
+                        "    | 1 -> ()"
+                        "    | _ ->"
+                        "#if !A"
+                        "        log ()"
+                        "#endif"
+                        "#if B"
+                        "        log ()"
+                        "#endif"
+                        "        ()"
+                    ],
+                    1
+                    "a suppression with arguments from two blocks",
+                    "CG002",
+                    [
+                        "[<SuppressMessage("
+                        "#if A"
+                        "    \"a\","
+                        "#else"
+                        "    \"b\","
+                        "#endif"
+                        "#if B"
+                        "    \"c\""
+                        "#else"
+                        "    \"d\""
+                        "#endif"
+                        "  )>]"
+                        "let x = 1"
+                    ],
+                    4
+                    "a call from two blocks",
+                    "CG023",
+                    [
+                        "let x ="
+                        "#if A"
+                        "    id"
+                        "#else"
+                        "    raise"
+                        "#endif"
+                        "#if B"
+                        "        (exn \"a\")"
+                        "#else"
+                        "        (exn \"b\")"
+                        "#endif"
+                    ],
+                    2
+                ] do
+                testCase $"a construct from several branches is found: {name}"
+                <| fun () ->
+                    let source = lines source
+                    let result = scanText source
+                    Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned completely"
+                    Expect.hasLength (scanFor rule source) expected source
+
+            testCase "directives after other line ends than the compiler's are not silently passed"
+            <| fun () ->
+                for lineEnd in [ "\r"; "\u0085"; "\u2028"; "\u2029"; "\u000B"; "\u000C" ] do
+                    for source in
+                        [
+                            $"let a = 1\n//c{lineEnd}#if EDITING\nlet x = unbox 1\n#endif"
+                            $"let a = 1{lineEnd}#if EDITING\nlet x = unbox 1\n#endif"
+                            $"#if A\nlet a = 1{lineEnd}#endif\nlet x = unbox 1"
+                            $"#if A\nlet a = 1{lineEnd}#else\nlet x = unbox 1\n#endif"
+                            $"#if A ||{lineEnd}EDITING\nlet x = unbox 1\n#endif"
+                        ] do
+                        let result = scanText source
+
+                        Expect.isTrue (result.Skipped.IsSome || result.Occurrences.Length = 1) $"%A{source}: %A{result}"
+
             testCase "#if text inside strings and comments is ignored"
             <| fun () ->
                 let source = "let s = \"\"\"\n#if A && !B\n\"\"\"\n(*\n#if C\n*)\nlet x = unbox 1"
                 let result = scanText source
                 Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
                 Expect.hasLength (scanFor "CG021" source) 1 "found"
+
+            testCase "text like a directive that is hidden in every combination is accepted"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            "#if A"
+                            "let x = unbox 1"
+                            "#endif"
+                            "let s = \"\"\""
+                            "#if B"
+                            "#else"
+                            "#endif"
+                            "\"\"\""
+                            "(*"
+                            "#if C"
+                            "*)"
+                            "let y = unbox 2"
+                        ]
+
+                let result = scanText source
+                Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned completely"
+                Expect.equal (linesOf "CG021" source) [ 2; 12 ] "around it"
+
+            testCase "a directive that is hidden in only some combinations is an error"
+            <| fun () ->
+                for (first, last) in [ "(*", "*)"; "let s = \"\"\"", "\"\"\"" ] do
+                    let source =
+                        lines
+                            [
+                                "#if A"
+                                first
+                                "#endif"
+                                "#if B"
+                                "let x = unbox 1"
+                                "#endif"
+                                "#if A"
+                                last
+                                "#endif"
+                                "let y = 1"
+                            ]
+
+                    let result = scanText source
+                    Expect.stringContains (Option.defaultValue "" result.Skipped) "hidden" first
+
+            testCase "a chain of 32 symbols is scanned, one more is an error"
+            <| fun () ->
+                let source count =
+                    lines
+                        [
+                            for i in 1..count do
+                                (if i = 1 then "#if" else "#elif") + $" NET{i}"
+                                $"let x{i} = unbox 1"
+
+                            "#endif"
+                        ]
+
+                Expect.isNone (scanText (source 32)).Skipped "32 symbols"
+                Expect.equal (linesOf "CG021" (source 32)) [ 2..2..64 ] "every branch"
+                Expect.isSome (scanText (source 33)).Skipped "33 symbols"
+
+            testCase "256 combinations are scanned, one more is an error"
+            <| fun () ->
+                let symbols = [ for i in 1..8 -> $"S{i}" ]
+
+                let source = lines [ for i in 1..8 -> $"#if S{i}\nlet x{i} = unbox 1\n#endif" ]
+
+                // Splits the combination with all eight symbols in two.
+                let extra = "\n#if " + String.Join(" && ", symbols) + " && T\n#endif"
+
+                Expect.isNone (scanText source).Skipped "256 combinations"
+                Expect.equal (linesOf "CG021" source) [ 2..3..23 ] "every branch"
+                Expect.isSome (scanText (source + extra)).Skipped "257 combinations"
 
             testCase "too many #if combinations are an error"
             <| fun () ->
@@ -615,14 +802,70 @@ let detailTests =
                     Expect.equal (result.Skipped, result.Invalid, result.Occurrences) (None, None, []) text
         ]
 
-/// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.
 [<Tests>]
-let expensiveTests =
+let hostileInputTests =
+    let repeat n (s: string) = String.replicate n s
+
+    oneAtATime "F#"
+    <| testList
+        "F# hostile input"
+        [
+            // A stack overflow cannot be caught: it would end the test run.
+            for (name, condition) in
+                [
+                    "negations", repeat 500_000 "!" + "A"
+                    "parentheses", repeat 300_000 "(" + "A" + repeat 300_000 ")"
+                    "conjunctions", repeat 200_000 "A && " + "B"
+                    // As long as a file may be.
+                    "the longest disjunction", repeat 660_000 "A||" + "B"
+                    "the longest nesting to the right", repeat 490_000 "A||(" + "B" + repeat 490_000 ")"
+                ] do
+                testCase $"a deeply nested #if condition does not crash the process: {name}"
+                <| fun () ->
+                    // Found or refused, but not passed in silence.
+                    let result = scanText $"#if {condition}\nlet x = unbox 1\n#endif"
+
+                    Expect.isTrue
+                        (result.Skipped.IsSome || result.Invalid.IsSome || result.Occurrences.Length = 1)
+                        "not silently passed"
+        ]
+
+/// On their own: next to other tests on a small machine, the measured time is that of the machine.
+[<Tests>]
+let boundedInputTests =
     let repeat n (s: string) = String.replicate n s
 
     testSequenced
     <| testList
-        "F# scan limits"
+        "F# hostile input, measured"
+        [
+            for (name, source) in
+                [
+                    "many conditions and a long run of underscores",
+                    "// " + repeat 1_000_000 "_" + "\n" + repeat 40_000 "#if COMPILED\n#endif\n"
+                    "many symbols and a long run of underscores",
+                    "// "
+                    + repeat 1_000_000 "_"
+                    + "\n#if COMPILED"
+                    + repeat 80_000 " || COMPILED"
+                    + "\n#endif"
+                    "many nested directives", repeat 120_000 "#if A\n" + repeat 120_000 "#endif\n"
+                    "the longest condition", "#if " + repeat 2_000_000 "!" + "A\nlet x = unbox 1\n#endif"
+                ] do
+                testCase $"#if in a hostile file takes bounded time and memory: {name}"
+                <| fun () -> expectBounded FSharpScan.scanText "src/A.fs" source |> ignore
+        ]
+
+/// One at a time: the first test measures time, the deeply nested files must finish within the time
+/// limit, also on a slow machine, the random files take ten times as long next to other tests, and the
+/// last test leaves a busy thread behind.
+[<Tests>]
+let sequencedTests =
+    let repeat n (s: string) = String.replicate n s
+
+    testSequenced
+    <| testList
+        "F# scans one at a time"
         [
             testCase "a file of 5 000 lines is scanned quickly once the parser is loaded"
             <| fun () ->
@@ -675,45 +918,36 @@ let expensiveTests =
                     let result = scanText source
                     Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
 
-            for (name, condition) in
-                [
-                    "negations", repeat 500_000 "!" + "A"
-                    "parentheses", repeat 300_000 "(" + "A" + repeat 300_000 ")"
-                    "conjunctions", repeat 200_000 "A && " + "B"
-                ] do
-                testCase $"a deeply nested #if condition does not crash the process: {name}"
-                <| fun () ->
-                    // Found or refused, but not passed in silence.
-                    let result = scanText $"#if {condition}\nlet x = unbox 1\n#endif"
+            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
+            <| fun () ->
+                let random = Random 1
+                // Without the snippet: in F# it is the source text, with all branches.
+                let identify (o: Model.Occurrence) =
+                    o.RuleId, o.Location.StartLine, o.Location.StartColumn
 
-                    Expect.isTrue
-                        (result.Skipped.IsSome || result.Invalid.IsSome || result.Occurrences.Length = 1)
-                        "not silently passed"
+                let mutable complete = 0
 
-            for (name, source) in
-                [
-                    "many conditions and a long run of underscores",
-                    "// " + repeat 1_000_000 "_" + "\n" + repeat 40_000 "#if COMPILED\n#endif\n"
-                    "many symbols and a long run of underscores",
-                    "// "
-                    + repeat 1_000_000 "_"
-                    + "\n#if COMPILED"
-                    + repeat 80_000 " || COMPILED"
-                    + "\n#endif"
-                    "many nested directives", repeat 120_000 "#if A\n" + repeat 120_000 "#endif\n"
-                    "the longest condition", "#if " + repeat 2_000_000 "!" + "A\nlet x = unbox 1\n#endif"
-                ] do
-                testCase $"#if in a hostile file takes bounded time and memory: {name}"
-                <| fun () ->
-                    let watch = Stopwatch.StartNew()
-                    let before = GC.GetTotalAllocatedBytes()
-                    scanText source |> ignore
-                    Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 30.0) "time"
-                    Expect.isLessThan (GC.GetTotalAllocatedBytes() - before) 8_000_000_000L "memory"
+                for _ in 1..200 do
+                    let source = randomSource random
+
+                    if (scanText source).Skipped.IsNone then
+                        complete <- complete + 1
+
+                        let symbolSets =
+                            allSymbolSets
+                            |> List.allPairs [ []; [ "COMPILED" ]; [ "INTERACTIVE" ]; [ "COMPILED"; "INTERACTIVE" ] ]
+                            |> List.map (fun (implicit, symbols) -> implicit @ symbols)
+
+                        expectEveryCombination identify scanText activeFSharp symbolSets source
+
+                Expect.isGreaterThan complete 60 "files scanned completely"
 
             testCase "a file that takes the parser too long is given up on"
             <| fun () ->
-                let result = scanText ("let x = " + repeat 100_000 "(" + "1")
+                let source = "let x = " + String.replicate 100_000 "(" + "1"
+                let watch = Stopwatch.StartNew()
+                let result = Scanning.scanWithin shortLimit (FSharpScan.scanText "src/A.fs" source)
                 Expect.isSome result.Skipped "skipped, not just invalid"
                 Expect.isTrue result.TimedOut "timed out"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 10.0) "given up on"
         ]
