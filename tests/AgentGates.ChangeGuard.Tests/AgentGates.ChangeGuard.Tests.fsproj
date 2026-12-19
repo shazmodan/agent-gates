@@ -7,7 +7,10 @@
   <ItemGroup>
     <Compile Include="SmokeTests.fs" />
     <Compile Include="CSharpScanTests.fs" />
+    <Compile Include="FSharpScanTests.fs" />
+    <Compile Include="RuleMatrix.fs" />
     <Compile Include="CSharpRuleTests.fs" />
+    <Compile Include="FSharpRuleTests.fs" />
     <Compile Include="CollectTests.fs" />
     <Compile Include="ReportTests.fs" />
     <Compile Include="CliTests.fs" />
