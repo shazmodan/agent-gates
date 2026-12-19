@@ -875,22 +875,6 @@ let conditionalTests =
 
         ]
 
-[<Tests>]
-let deepSyntaxTests =
-    oneAtATime "C#"
-    <| testList
-        "C# deep syntax"
-        [
-            testCase "very deep expressions finish quickly"
-            <| fun () ->
-                // Postfix operators nest one syntax level each, without the parser's recursion limit.
-                let source = inMethod ("var x = a" + String.replicate 100_000 "!" + ";")
-                let watch = Stopwatch.StartNew()
-                let found = scanFor "CG010" source
-                Expect.equal found.Length 100_000 "every operator"
-                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 20.0) "linear time"
-        ]
-
 /// One at a time, because the time of each is checked.
 [<Tests>]
 let hostileInputTests =
@@ -1001,14 +985,24 @@ let hostileInputTests =
                 Expect.equal [ for o in found -> o.Location.StartLine ] [ 1 ] "the first parse"
         ]
 
-/// One at a time: the random files take several times as long next to other tests, the next test
-/// compares times, and the last one leaves a busy thread behind.
+/// One at a time: the first test must finish within the time limit, also on a slow machine, the
+/// random files take several times as long next to other tests, the next test compares times, and the
+/// last one leaves a busy thread behind.
 [<Tests>]
 let sequencedTests =
     testSequenced
     <| testList
         "C# scans one at a time"
         [
+            testCase "very deep expressions finish quickly"
+            <| fun () ->
+                // Postfix operators nest one syntax level each, without the parser's recursion limit.
+                let source = inMethod ("var x = a" + String.replicate 100_000 "!" + ";")
+                let watch = Stopwatch.StartNew()
+                let found = scanFor "CG010" source
+                Expect.equal found.Length 100_000 "every operator"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 20.0) "linear time"
+
             testCase "a random file is scanned as every set of symbols compiles it, or is an error"
             <| fun () ->
                 let random = Random 1

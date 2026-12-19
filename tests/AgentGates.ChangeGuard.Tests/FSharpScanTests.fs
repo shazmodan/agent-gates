@@ -811,26 +811,6 @@ let hostileInputTests =
         "F# hostile input"
         [
             // A stack overflow cannot be caught: it would end the test run.
-            for (name, source) in
-                [
-                    "lambdas", "let x = " + repeat 5_000 "fun x -> " + "1"
-                    "conditionals", "let x = " + repeat 100_000 "if a then " + "1"
-                    "matches", "let x = " + repeat 100_000 "match a with _ -> " + "1"
-                    "operators", "let x = " + repeat 200_000 "1 + " + "1"
-                    "members", "let x = a" + repeat 200_000 ".B()"
-                    "sequences", "let x = " + repeat 200_000 "a;" + "1"
-                    "function types", "let f (x: " + repeat 200_000 "int -> " + "int) = 1"
-                    "or patterns", "let f x = match x with " + repeat 200_000 "1 | " + "_ -> ()"
-                    "tuples", "let x = " + repeat 200_000 "1," + "1"
-                    "parentheses", "let x = " + repeat 2_000 "(" + "1" + repeat 2_000 ")"
-                    "applications", "let x = " + repeat 2_000 "unbox (" + "1" + repeat 2_000 ")"
-                    "comments", "let x = unbox ( " + repeat 100_000 "(**)" + "1)"
-                ] do
-                testCase $"deep nesting does not crash the process: {name}"
-                <| fun () ->
-                    let result = scanText source
-                    Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
-
             for (name, condition) in
                 [
                     "negations", repeat 500_000 "!" + "A"
@@ -866,10 +846,13 @@ let hostileInputTests =
                 <| fun () -> expectBounded FSharpScan.scanText "src/A.fs" source |> ignore
         ]
 
-/// One at a time: the first test measures time, the random files take ten times as long next to
-/// other tests, and the last test leaves a busy thread behind.
+/// One at a time: the first test measures time, the deeply nested files must finish within the time
+/// limit, also on a slow machine, the random files take ten times as long next to other tests, and the
+/// last test leaves a busy thread behind.
 [<Tests>]
 let sequencedTests =
+    let repeat n (s: string) = String.replicate n s
+
     testSequenced
     <| testList
         "F# scans one at a time"
@@ -903,6 +886,27 @@ let sequencedTests =
                         1.0
 
                 Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds budget) "fast"
+
+            // A stack overflow cannot be caught: it would end the test run.
+            for (name, source) in
+                [
+                    "lambdas", "let x = " + repeat 5_000 "fun x -> " + "1"
+                    "conditionals", "let x = " + repeat 100_000 "if a then " + "1"
+                    "matches", "let x = " + repeat 100_000 "match a with _ -> " + "1"
+                    "operators", "let x = " + repeat 200_000 "1 + " + "1"
+                    "members", "let x = a" + repeat 200_000 ".B()"
+                    "sequences", "let x = " + repeat 200_000 "a;" + "1"
+                    "function types", "let f (x: " + repeat 200_000 "int -> " + "int) = 1"
+                    "or patterns", "let f x = match x with " + repeat 200_000 "1 | " + "_ -> ()"
+                    "tuples", "let x = " + repeat 200_000 "1," + "1"
+                    "parentheses", "let x = " + repeat 2_000 "(" + "1" + repeat 2_000 ")"
+                    "applications", "let x = " + repeat 2_000 "unbox (" + "1" + repeat 2_000 ")"
+                    "comments", "let x = unbox ( " + repeat 100_000 "(**)" + "1)"
+                ] do
+                testCase $"deep nesting does not crash the process: {name}"
+                <| fun () ->
+                    let result = scanText source
+                    Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
 
             testCase "a random file is scanned as every set of symbols compiles it, or is an error"
             <| fun () ->
