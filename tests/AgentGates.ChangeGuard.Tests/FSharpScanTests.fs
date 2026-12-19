@@ -759,6 +759,9 @@ let hostileInputTests =
                     "negations", repeat 500_000 "!" + "A"
                     "parentheses", repeat 300_000 "(" + "A" + repeat 300_000 ")"
                     "conjunctions", repeat 200_000 "A && " + "B"
+                    // As long as a file may be.
+                    "the longest disjunction", repeat 660_000 "A||" + "B"
+                    "the longest nesting to the right", repeat 490_000 "A||(" + "B" + repeat 490_000 ")"
                 ] do
                 testCase $"a deeply nested #if condition does not crash the process: {name}"
                 <| fun () ->

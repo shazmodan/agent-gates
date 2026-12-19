@@ -65,6 +65,9 @@ let tests =
                         "NUGET_PACKAGES", Path.Combine(temp, "packages")
                         "DOTNET_CLI_HOME", Path.Combine(temp, "home")
                         "DOTNET_CLI_TELEMETRY_OPTOUT", "1"
+                        // On Windows the first command in a new CLI home adds that home's tools folder
+                        // to the PATH of the user's account, where it would stay after this test.
+                        "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false"
                     ]
 
                 try
@@ -111,6 +114,14 @@ let tests =
                     // The file-name version equals the informational version because source revision
                     // metadata is disabled (IncludeSourceRevisionInInformationalVersion=false).
                     Expect.equal (out.Trim()) version "--version prints the package version"
+
+                    if OperatingSystem.IsWindows() then
+                        let userPath =
+                            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)
+                            |> Option.ofObj
+                            |> Option.defaultValue ""
+
+                        Expect.isFalse (userPath.Contains(Path.GetFileName temp)) "the user's PATH is left alone"
                 finally
                     try
                         Directory.Delete(temp, true)
