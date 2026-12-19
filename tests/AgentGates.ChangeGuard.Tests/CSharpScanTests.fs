@@ -986,8 +986,8 @@ let hostileInputTests =
         ]
 
 /// One at a time: the first test must finish within the time limit, also on a slow machine, the
-/// random files take several times as long next to other tests, the next test compares times, and the
-/// last one leaves a busy thread behind.
+/// random files take several times as long next to other tests, and the last one leaves a busy thread
+/// behind.
 [<Tests>]
 let sequencedTests =
     testSequenced
@@ -1029,28 +1029,6 @@ let sequencedTests =
                 // Otherwise the test would prove nothing.
                 Expect.isGreaterThan complete 300 "files scanned completely"
                 Expect.isGreaterThan compiled 1_000 "sets of symbols that compile"
-
-            testCase "all parses of a file share one time limit"
-            <| fun () ->
-                let body = inClass (String.replicate 5_000 "int M() => x!.Y(1, 2);\n")
-
-                let timeOf source =
-                    let watch = Stopwatch.StartNew()
-                    CSharpScan.scan "src/A.cs" source |> ignore
-                    watch.Elapsed
-
-                timeOf body |> ignore
-                let one = max (timeOf body) (timeOf body)
-
-                // Enough for a few parses whatever the machine, but not for the 32 that are needed.
-                let directives = lines [ for i in 1..5 -> $"#if S{i}\n#endif\n" ]
-
-                let result =
-                    Scanning.scanWithin (4.0 * one) (CSharpScan.scanText "src/A.cs" (directives + body))
-
-                Expect.isTrue result.TimedOut "timed out"
-                Expect.isSome result.Skipped "reported"
-                Expect.isNonEmpty result.Occurrences "what the first parse found is kept"
 
             testCase "a file that makes the parser run forever is given up on"
             <| fun () ->

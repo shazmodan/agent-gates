@@ -56,6 +56,42 @@ let timeLimitTests =
                 Expect.equal result.Occurrences occurrence "kept"
                 Expect.isTrue (stopped.Wait(TimeSpan.FromSeconds 30.0)) "the thread ended"
 
+            for (name, path, scanText, source) in
+                [
+                    "C#", "a.cs", CSharpScan.scanText, "class C { int M() => x!; }\n#if A\n#endif\n#if B\n#endif"
+                    "F#", "a.fs", FSharpScan.scanText, "let x = unbox 1\n#if A\n#endif\n#if B\n#endif"
+                ] do
+                testCase $"is shared by all parses of a file: {name}"
+                <| fun () ->
+                    let complete = ref 0
+
+                    scanText path source CancellationToken.None (fun _ -> complete.Value <- complete.Value + 1)
+                    |> ignore
+
+                    Expect.equal complete.Value 4 "parses without a limit"
+
+                    // The first parse uses up the limit, however fast the machine is.
+                    let parses = ref 0
+                    use ended = new ManualResetEventSlim()
+
+                    let result =
+                        Scanning.scanWithin (TimeSpan.FromSeconds 5.0) (fun cancellation report ->
+                            let reportSlowly occurrences =
+                                report occurrences
+                                Interlocked.Increment parses |> ignore
+                                cancellation.WaitHandle.WaitOne() |> ignore
+
+                            try
+                                scanText path source cancellation reportSlowly
+                            finally
+                                ended.Set())
+
+                    Expect.isTrue (ended.Wait(TimeSpan.FromSeconds 30.0)) "the thread ended"
+                    Expect.isTrue result.TimedOut "timed out"
+                    Expect.isSome result.Skipped "reported"
+                    Expect.hasLength result.Occurrences 1 "what the first parse found is kept"
+                    Expect.equal parses.Value 1 "nothing is left for a second parse"
+
             testCase "also stops the search for combinations"
             <| fun () ->
                 // Every set of 16 symbols is tried for many conditions that all give the same two combinations.
