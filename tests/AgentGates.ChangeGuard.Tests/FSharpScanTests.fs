@@ -486,10 +486,49 @@ let detailTests =
                     Expect.equal (result.Skipped, result.Invalid) (None, None) name
                     Expect.hasLength (scanFor "CG021" source) 1 name
 
+            testCase "branches for the compiler and for F# Interactive are scanned in every file"
+            <| fun () ->
+                // A script can be compiled in a project, and a source file can be loaded by a script.
+                for path in [ "src/A.fs"; "src/A.fsx" ] do
+                    for condition in
+                        [
+                            "COMPILED"
+                            "!COMPILED"
+                            "INTERACTIVE"
+                            "!INTERACTIVE"
+                            "A && !COMPILED"
+                            // The parser defines this one by itself; the compiler does not.
+                            "EDITING"
+                            "!EDITING"
+                            "!(EDITING)||COMPILED_ && !COMPILED"
+                        ] do
+                        let result = FSharpScan.scan path $"#if {condition}\nlet x = unbox 1\n#endif"
+                        Expect.equal (result.Skipped, result.Invalid) (None, None) condition
+                        Expect.hasLength result.Occurrences 1 $"{path}: {condition}"
+
+            testCase "a string that hides code in every parse that is needed is an error"
+            <| fun () ->
+                // Code with only A defined, but in a string with both or none of A and B.
+                let condition = "#if (A && B) || (!A && !B)"
+                let quotes = "\"\"\""
+
+                let source =
+                    lines
+                        [
+                            condition
+                            $"let s = {quotes}"
+                            "#endif"
+                            "let x = unbox 1"
+                            condition
+                            quotes
+                            "#endif"
+                        ]
+
+                Expect.isSome (scanText source).Skipped "not silently passed"
+
             testCase "a branch that no set of symbols reaches is ignored"
             <| fun () ->
-                let result =
-                    scanText "#if A && !A\n)))\n#endif\n#if !COMPILED\n)))\n#endif\nlet x = 1"
+                let result = scanText "#if A && !A\n)))\n#endif\nlet x = 1"
 
                 Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
 
@@ -635,6 +674,21 @@ let expensiveTests =
                 <| fun () ->
                     let result = scanText source
                     Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
+
+            for (name, condition) in
+                [
+                    "negations", repeat 500_000 "!" + "A"
+                    "parentheses", repeat 300_000 "(" + "A" + repeat 300_000 ")"
+                    "conjunctions", repeat 200_000 "A && " + "B"
+                ] do
+                testCase $"a deeply nested #if condition does not crash the process: {name}"
+                <| fun () ->
+                    // Found or refused, but not passed in silence.
+                    let result = scanText $"#if {condition}\nlet x = unbox 1\n#endif"
+
+                    Expect.isTrue
+                        (result.Skipped.IsSome || result.Invalid.IsSome || result.Occurrences.Length = 1)
+                        "not silently passed"
 
             testCase "a file that takes the parser too long is given up on"
             <| fun () ->

@@ -22,9 +22,9 @@ let maxExcerpt = 80
 /// take memory proportional to the depth times the file size.
 let private maxSymbol = 1000
 
-/// Longest time for one parse of a file. Both parsers have inputs that take (nearly) forever, and
+/// Longest time for parsing. Both parsers have inputs that take (nearly) forever, and
 /// they do not react to cancellation.
-let private parseTimeout = TimeSpan.FromSeconds 20.0
+let parseTimeout = TimeSpan.FromSeconds 20.0
 
 /// Stack for parsing: enough for everything the scanners let through.
 let private parserStackSize = 256 * 1024 * 1024
@@ -114,9 +114,9 @@ let merge (first: Occurrence list) (second: Occurrence list) : Occurrence list =
     |> List.distinctBy (fun o -> struct (o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet))
     |> List.sortBy (fun o -> o.Location.StartLine, o.Location.StartColumn)
 
-/// Runs a function on a thread with a large stack. None when it takes longer than `parseTimeout`:
+/// Runs a function on a thread with a large stack. None when it takes longer than `limit`:
 /// .NET cannot stop a thread, so it is left behind as a background thread, which ends with the process.
-let onParserThread (work: unit -> 'T) : 'T option =
+let onParserThread (limit: TimeSpan) (work: unit -> 'T) : 'T option =
     let completion = TaskCompletionSource<'T>()
 
     let body () =
@@ -129,7 +129,7 @@ let onParserThread (work: unit -> 'T) : 'T option =
     thread.IsBackground <- true
     thread.Start()
 
-    if thread.Join parseTimeout then
+    if thread.Join limit then
         Some(completion.Task.GetAwaiter().GetResult())
     else
         None

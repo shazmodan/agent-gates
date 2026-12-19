@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M3 — F# rules (branch feature/m3-fsharp-rules)
-Status: in review (round 2)
+Status: in review (round 3)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)

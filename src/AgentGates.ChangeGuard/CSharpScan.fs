@@ -483,7 +483,7 @@ let private scanOnce (path: string) (text: string) (symbols: string list) : Occu
     let options =
         CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
 
-    onParserThread (fun () ->
+    onParserThread parseTimeout (fun () ->
         if nestsTooDeeply text options then
             [], true
         else
@@ -529,7 +529,7 @@ let scan: Scanner =
         let occurrences, outcome =
             match scanOnce path text [] with
             | plain, Complete ->
-                match onParserThread (fun () -> conditionalSymbols text) with
+                match onParserThread parseTimeout (fun () -> conditionalSymbols text) with
                 | None -> plain, TimedOut
                 | Some [] -> plain, Complete
                 | Some symbols ->

@@ -1069,7 +1069,7 @@ type private Outcome =
     | Rejected
     | TimedOut
 
-let private scanOnce (path: string) (text: string) (symbols: string list) : Outcome =
+let private scanOnce (limit: TimeSpan) (path: string) (text: string) (symbols: string list) : Outcome =
     let options =
         { FSharpParsingOptions.Default with
             SourceFiles = [| path |]
@@ -1080,7 +1080,7 @@ let private scanOnce (path: string) (text: string) (symbols: string list) : Outc
             IsExe = true
         }
 
-    onParserThread (fun () ->
+    onParserThread limit (fun () ->
         // Starts on this thread: a thread of the pool would have a small stack.
         let parsing =
             checker.Value.ParseFile(path, SourceText.ofString text, options, cache = false)
@@ -1154,10 +1154,10 @@ let private branches (directives: ConditionalDirectiveTrivia list) : Requirement
     next directives [] []
 
 /// Which symbols to define in each parse, so that every branch that can be compiled is seen in at
-/// least one; None when that takes too much. `always` is defined in every parse.
-let private configurations (always: string) (directives: ConditionalDirectiveTrivia list) : Set<string> list option =
+/// least one; None when that takes too much. `usual` is only left undefined for branches that need it.
+let private configurations (usual: string) (directives: ConditionalDirectiveTrivia list) : Set<string> list option =
     let all = branches directives
-    let plain = Set.singleton always
+    let plain = Set.singleton usual
 
     let isSeen (configuration: Set<string>) (requirement: Requirement) =
         requirement
@@ -1170,17 +1170,17 @@ let private configurations (always: string) (directives: ConditionalDirectiveTri
         | [] -> Some(List.rev chosen)
         | requirement :: rest when chosen |> List.exists (fun c -> isSeen c requirement) -> cover chosen rest
         | requirement :: rest ->
-            let symbols = Set.remove always (symbolsIn requirement) |> Set.toArray
+            let symbols = Set.remove usual (symbolsIn requirement) |> Set.toArray
 
             if symbols.Length > maxBranchSymbols then
                 None
             else
-                seq { 0 .. (1 <<< symbols.Length) - 1 }
-                |> Seq.map (fun bits ->
+                Seq.allPairs [ plain; Set.empty ] (seq { 0 .. (1 <<< symbols.Length) - 1 })
+                |> Seq.map (fun (start, bits) ->
                     symbols
                     |> Seq.indexed
                     |> Seq.filter (fun (i, _) -> bits &&& (1 <<< i) <> 0)
-                    |> Seq.fold (fun defined (_, symbol) -> Set.add symbol defined) plain)
+                    |> Seq.fold (fun defined (_, symbol) -> Set.add symbol defined) start)
                 |> Seq.tryFind (fun configuration -> isSeen configuration requirement)
                 |> function
                     | Some configuration -> cover (configuration :: chosen) rest
@@ -1192,29 +1192,87 @@ let private configurations (always: string) (directives: ConditionalDirectiveTri
     elif all.Length > maxBranches then
         None
     else
-        let everything = all |> Seq.map symbolsIn |> Set.unionMany |> Set.add always
+        let everything = all |> Seq.map symbolsIn |> Set.unionMany |> Set.add usual
         // With everything defined, one more parse usually covers the rest.
         cover (List.distinct [ everything; plain ]) all
 
-/// The kind and place of every directive.
-let private outline (directives: ConditionalDirectiveTrivia list) : struct (int * int) list =
+/// The lines of the directives the parser saw.
+let private linesOf (directives: ConditionalDirectiveTrivia list) : int list =
     directives
     |> List.map (function
-        | ConditionalDirectiveTrivia.If(_, range) -> struct (0, range.StartLine)
-        | ConditionalDirectiveTrivia.Elif(_, range) -> struct (1, range.StartLine)
-        | ConditionalDirectiveTrivia.Else range -> struct (2, range.StartLine)
-        | ConditionalDirectiveTrivia.EndIf range -> struct (3, range.StartLine))
+        | ConditionalDirectiveTrivia.If(_, range)
+        | ConditionalDirectiveTrivia.Elif(_, range)
+        | ConditionalDirectiveTrivia.Else range
+        | ConditionalDirectiveTrivia.EndIf range -> range.StartLine)
+
+/// The lines that look like directives, also inside strings and comments.
+let private directiveLines (text: string) : int list =
+    text.Split '\n'
+    |> Seq.indexed
+    |> Seq.filter (fun (_, line) ->
+        let line = line.AsSpan().TrimStart()
+
+        line.StartsWith "#if"
+        || line.StartsWith "#elif"
+        || line.StartsWith "#else"
+        || line.StartsWith "#endif")
+    |> Seq.map (fun (i, _) -> i + 1)
+    |> List.ofSeq
+
+/// Symbols that FCS defines by itself, depending on the file name. `EDITING` is never defined by the
+/// compiler, and there is no way to leave it undefined.
+let private implicitSymbols =
+    RegularExpressions.Regex(
+        @"(?<![\w'])(COMPILED|INTERACTIVE|EDITING)(?![\w'])",
+        RegularExpressions.RegexOptions.CultureInvariant
+    )
+
+/// Renames the implicit symbols on lines that look like directives, so that only this scanner
+/// decides what is defined. Returns the suffix too. Lines keep their numbers.
+let private renameImplicitSymbols (text: string) : string * string =
+    // Longer than every run of underscores in the text, so that no other symbol ends in it.
+    let mutable longest = 0
+    let mutable current = 0
+
+    for c in text do
+        current <- if c = '_' then current + 1 else 0
+        longest <- max longest current
+
+    let suffix = String('_', longest + 1)
+
+    let isCondition (line: string) =
+        let line = line.AsSpan().TrimStart()
+        line.StartsWith "#if" || line.StartsWith "#elif"
+
+    let lines =
+        text.Split '\n'
+        |> Array.map (fun line ->
+            if isCondition line then
+                implicitSymbols.Replace(line, "$1" + suffix)
+            else
+                line)
+
+    String.Join('\n', lines), suffix
 
 /// Scans an F# source text for CG001, CG002 and CG020–CG025. Text with `#if` is scanned several
 /// times with different symbols defined, so that every branch is seen.
 let scan: Scanner =
     fun path text ->
-        // The compiler (or F# Interactive) always defines this one.
-        let always =
+        let text, suffix = renameImplicitSymbols text
+
+        // Defined when the file is used as its extension says. A script can also be compiled in a
+        // project, and a source file can be loaded into F# Interactive.
+        let usual =
             if path.EndsWith(".fsx", StringComparison.OrdinalIgnoreCase) then
-                "INTERACTIVE"
+                "INTERACTIVE" + suffix
             else
-                "COMPILED"
+                "COMPILED" + suffix
+
+        let watch = Diagnostics.Stopwatch.StartNew()
+
+        /// What is left of the time for this file, for all its parses together.
+        let remaining () =
+            max TimeSpan.Zero (parseTimeout - watch.Elapsed)
 
         let skipped occurrences reason timedOut =
             {
@@ -1230,33 +1288,36 @@ let scan: Scanner =
         let brokenBranch =
             "code could not be parsed with every side of #if; not scanned completely"
 
-        /// Scans with the remaining configurations, given the occurrences and directives so far.
-        let rec scanRest found directives configurations =
+        // Such a string or comment can start in one branch and hide directives, and with them code,
+        // with some symbols only. The branches then say nothing about what has been seen.
+        let spanning = "a string or comment contains #if directives; not scanned completely"
+
+        let written = lazy (directiveLines text)
+
+        /// Scans with the remaining configurations, given the occurrences so far.
+        let rec scanRest found configurations =
             match configurations with
             | [] -> { emptyScan with Occurrences = found }
             | symbols :: rest ->
-                match scanOnce path text (Set.toList symbols) with
+                match scanOnce (remaining ()) path text (Set.toList symbols) with
                 | TimedOut -> skipped found tooSlow true
                 | Rejected -> skipped found brokenBranch false
-                // A string or comment that starts in one branch hides directives, and with them code,
-                // from some parses only. Then the branches say nothing about what has been seen.
-                | Parsed(_, other) when outline other <> outline directives ->
-                    skipped found "a string or comment spans #if directives; not scanned completely" false
-                | Parsed(more, _) -> scanRest (merge found more) directives rest
+                | Parsed(_, directives) when linesOf directives <> written.Value -> skipped found spanning false
+                | Parsed(more, _) -> scanRest (merge found more) rest
 
-        match scanOnce path text [ always ] with
+        match scanOnce (remaining ()) path text [ usual ] with
         | TimedOut -> skipped [] tooSlow true
         | Rejected when text.Contains "#if" -> skipped [] brokenBranch false
         | Rejected ->
             { emptyScan with
                 Invalid = Some "could not parse, skipped: syntax error"
             }
+        // Without directives, text that looks like one is always in a string or comment.
+        | Parsed(found, []) -> { emptyScan with Occurrences = found }
+        | Parsed(found, directives) when linesOf directives <> written.Value -> skipped found spanning false
         | Parsed(found, directives) ->
             // On the large stack, because conditions can nest deeply.
-            match onParserThread (fun () -> configurations always directives) with
+            match onParserThread (remaining ()) (fun () -> configurations usual directives) with
             | None -> skipped found tooSlow true
             | Some None -> skipped found "too many combinations of #if symbols; not scanned completely" false
-            | Some(Some configurations) ->
-                configurations
-                |> List.filter ((<>) (Set.singleton always))
-                |> scanRest found directives
+            | Some(Some configurations) -> configurations |> List.filter ((<>) (Set.singleton usual)) |> scanRest found
