@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M4 — Test integrity
-Status: not started (the C# `#if` follow-up from M3 was merged 2026-12-19, ADR-011)
+Status: in review (branch feature/m4-test-integrity)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -27,6 +27,9 @@ Status: not started (the C# `#if` follow-up from M3 was merged 2026-12-19, ADR-0
   - [x] T3.2 FSharpScan for CG001, CG002, CG020–CG025
   - [x] T3.3 Enclosing symbols for F#
 - [ ] M4 — Test integrity
+  - [x] T4.1 Test discovery for C# and F#
+  - [x] T4.2 Rules CG030–CG036, search in unchanged files (ADR-012)
+  - [x] T4.3 Assertion patterns and test project globs as typed settings (the file is M6)
 - [ ] M5 — MSBuild, editorconfig, dependencies, change shape
 - [ ] M6 — Config, SARIF, polish, release prep
 
@@ -48,11 +51,13 @@ Status: not started (the C# `#if` follow-up from M3 was merged 2026-12-19, ADR-0
 
 - `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
 
+- M4: the default `testProjects` of the plan have `*Tests.fsproj` but not `*Tests.csproj`, so a C# project such as `src/FooTests` is not covered. Decide on the default in M6.
+- M4: not seen are the removal of `[<Tests>]`, of a test from an Expecto list, of an `[InlineData]` line, and a class that becomes abstract or private (docs/rules/CG030.md). The project file part belongs to M5.
+
 ## Notes for the next session
-- M4: `isInTestProject` in FSharpScan.fs is a stand-in for the `testProjects` globs (ADR-010); replace it.
+- M6: fill `Settings.Settings` from `.changeguard.json`; reject bad globs there (`Globs.create` accepts anything).
 - FCS must be called with `Async.StartImmediateAsTask` from `onParserThread`, or it parses on a small stack (ADR-010).
 - Run the hostile-input tests with `DOTNET_GCHeapHardLimit=0x100000000` when changing the limits, so that a mistake cannot exhaust the machine's memory.
-- `Globs.fs` and `Config.fs` from plan 01 §7 are not in M1's tasks; add them in M2/M6 when first needed.
-- The Core test suite takes about 2 minutes on Windows (the 200-case diff property test commits per case).
+- `Config.fs` from plan 01 §7 is not in M1's tasks; add it in M6.
 - The tool-install integration test packs with `--no-build`: build the whole solution in the same configuration first.
 - Expecto is 10.2.3 (ADR-003); FCS must be 43.13.405 to match FSharp.Core 10.1.405 (ADR-002).
