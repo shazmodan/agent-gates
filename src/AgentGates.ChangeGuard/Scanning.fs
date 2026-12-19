@@ -46,7 +46,7 @@ let truncate (limit: int) (text: string) : string =
         prefix limit text + "…"
 
 /// Replaces the end of an overlong symbol with a hash of the whole, so symbols stay distinct.
-let private boundSymbol (symbol: string) =
+let boundSymbol (symbol: string) =
     if symbol.Length <= maxSymbol then
         symbol
     else

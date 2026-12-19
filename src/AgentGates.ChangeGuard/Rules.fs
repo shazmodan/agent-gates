@@ -6,6 +6,7 @@ open System.Collections.Generic
 open AgentGates.Core
 open AgentGates.Core.Findings
 open AgentGates.ChangeGuard.Model
+open AgentGates.ChangeGuard.Settings
 
 /// The tool name in findings.
 let toolName = "change-guard"
@@ -76,6 +77,34 @@ let all: Rule list =
             Id = "CG025"
             Severity = Severity.Error
         }
+        {
+            Id = "CG030"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG031"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG032"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG033"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG034"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG035"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG036"
+            Severity = Severity.Warning
+        }
     ]
 
 let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
@@ -84,17 +113,21 @@ let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofLi
 /// leaves an empty one, but no added line.
 let private createdByDeletion = set [ "CG014" ]
 
-/// The scanner for a path, if its file type is supported.
-let scannerFor (path: string) : Scanner option =
-    let hasExtension (extension: string) =
-        path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+let private hasExtension (path: string) (extension: string) =
+    path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
-    if hasExtension ".cs" then
-        Some CSharpScan.scan
-    elif List.exists hasExtension [ ".fs"; ".fsi"; ".fsx" ] then
-        Some FSharpScan.scan
+/// The scanner for a path, if its file type is supported.
+let scannerFor (options: ScanOptions) (path: string) : Scanner option =
+    if hasExtension path ".cs" then
+        Some (CSharpScan.limitedFor options).Scan
+    elif List.exists (hasExtension path) [ ".fs"; ".fsi"; ".fsx" ] then
+        Some (FSharpScan.limitedFor options).Scan
     else
         None
+
+/// Whether a path has the extension of a source file or of a project, so that it can hold or run tests.
+let private isCode (path: string) =
+    List.exists (hasExtension path) [ ".cs"; ".fs"; ".fsi"; ".fsx"; "proj" ]
 
 /// How many items of a sorted array are at most `value`.
 let private countUpTo (value: int) (sorted: int array) =
@@ -145,6 +178,17 @@ let private toFinding (o: Occurrence) : Finding =
         Location = Some o.Location
         Fingerprint = fingerprint toolName o.RuleId o.Location.Path o.EnclosingSymbol o.Snippet
         Properties = Map [ "enclosingSymbol", o.EnclosingSymbol; "snippet", o.Snippet ]
+    }
+
+let private toTestFinding (f: TestRules.TestFinding) : Finding =
+    {
+        Tool = toolName
+        RuleId = f.RuleId
+        Severity = Option.defaultValue severities[f.RuleId] f.Severity
+        Message = f.Message
+        Location = Some f.Location
+        Fingerprint = fingerprint toolName f.RuleId f.Location.Path f.Symbol ""
+        Properties = Map [ "enclosingSymbol", f.Symbol ]
     }
 
 /// A file the tool could not check must not pass: the change could hide anything in it. It is an
@@ -222,4 +266,5 @@ let evaluate (changes: ChangeSet) : Finding list =
     |> List.collect (fun file ->
         (newOccurrences grew file |> List.map toFinding)
         @ Option.toList (skippedFinding file))
+    |> List.append (TestRules.evaluate isCode changes |> List.map toTestFinding)
     |> List.sortBy order

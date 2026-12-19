@@ -25,6 +25,13 @@ let timeLimitTests =
                     // The same object, so `scan` cannot have a limit of its own.
                     Expect.isTrue (obj.ReferenceEquals(scan, limited.Scan)) $"{name}: scan is the limited scanner"
 
+            testCase "is what the scanners with settings use"
+            <| fun () ->
+                let options = Settings.defaultOptions "a"
+
+                for (name, limited) in [ "C#", CSharpScan.limitedFor options; "F#", FSharpScan.limitedFor options ] do
+                    Expect.equal limited.Limit Scanning.parseTimeout name
+
             testCase "ends a scan made with it"
             <| fun () ->
                 let scanText _ _ (cancellation: CancellationToken) _ =

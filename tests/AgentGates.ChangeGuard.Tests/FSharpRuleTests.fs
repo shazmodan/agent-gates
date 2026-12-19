@@ -140,5 +140,6 @@ let fileTests =
                 // Different enough that git does not see a rename.
                 let others = [ for i in 1..20 -> $"let other{i} = {i}" ]
                 repo.Write("src/B.fs", file ("let f () = failwith \"x\"" :: others))
-                Expect.equal (analyze repo None |> summary) [ "CG023", bodyLine ] "new in production code"
+                // Deleting a file of a test project is reported on its own.
+                Expect.equal (analyze repo None |> summary) [ "CG034", 0; "CG023", bodyLine ] "new in production code"
         ]

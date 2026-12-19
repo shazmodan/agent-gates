@@ -14,6 +14,8 @@ open Microsoft.CodeAnalysis.Text
 open AgentGates.Core
 open AgentGates.ChangeGuard.Model
 open AgentGates.ChangeGuard.Scanning
+open AgentGates.ChangeGuard.Settings
+open AgentGates.ChangeGuard.TestDiscovery
 
 /// A piece of an occurrence's snippet.
 type private Part =
@@ -286,6 +288,122 @@ let rec private directives (token: SyntaxToken) : SyntaxNode seq =
             | :? SkippedTokensTriviaSyntax as s -> s.Tokens |> Seq.collect directives
             | structure -> Seq.singleton structure)
 
+// ---- Tests ----
+
+/// Something that skips tests.
+type private Mark =
+    {
+        Span: TextSpan
+        /// The name of the method or type it is attached to.
+        Owner: string
+        Symbol: string
+    }
+
+/// What is around a node.
+type private Context =
+    {
+        Scope: string
+        /// The method or type around the node.
+        Owner: string
+        /// The test around the node, when the file is a test file.
+        Test: TestBuilder<TextSpan, Mark> option
+        /// What skips every test in the type around the node.
+        Skip: Mark option
+        IsInInterface: bool
+    }
+
+/// Longest target of an alias that is kept.
+let private maxAlias = 200
+
+/// The names that `using F = Xunit.FactAttribute;` gives to namespaces and types, in the whole file.
+let private aliases (root: SyntaxNode) : Dictionary<string, string> =
+    let found = Dictionary<string, string>()
+    let pending = Stack<SyntaxNode>([ root ])
+
+    let usings (items: UsingDirectiveSyntax seq) =
+        for u in items do
+            if not (isNull u.Alias) then
+                let names =
+                    u.NamespaceOrType
+                        .ToString()
+                        .Split([| ':'; '.' |], StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
+
+                let target = String.Join(".", names)
+
+                // The end: the last names are the ones that count.
+                found[u.Alias.Name.Identifier.ValueText] <- target.Substring(max 0 (target.Length - maxAlias))
+
+    let inside (members: MemberDeclarationSyntax seq) =
+        for m in members do
+            match m with
+            | :? BaseNamespaceDeclarationSyntax -> pending.Push m
+            | _ -> ()
+
+    while pending.Count > 0 do
+        match pending.Pop() with
+        | :? CompilationUnitSyntax as unit ->
+            usings unit.Usings
+            inside unit.Members
+        | :? BaseNamespaceDeclarationSyntax as space ->
+            usings space.Usings
+            inside space.Members
+        | _ -> ()
+
+    found
+
+/// The last name of an attribute's type, after looking up aliases.
+let private attributeName (aliases: Dictionary<string, string>) (a: AttributeSyntax) : string =
+    let name = lastName a.Name
+
+    match a.Name with
+    | :? IdentifierNameSyntax ->
+        let target =
+            match aliases.TryGetValue name with
+            | true, target -> target
+            | _ -> aliases.GetValueOrDefault(name + "Attribute", name)
+
+        target.Substring(target.LastIndexOf '.' + 1)
+    | _ -> name
+
+/// Names and calls looked at in front of a call. Bounded because call chains in hostile input can be as
+/// long as the file.
+let private maxCalleeSteps = 30
+
+/// The names in a call without arguments, such as `x`, `Should()`, `Be`. Anything else that a member is
+/// called on is `_`.
+let private calleeOf (aliases: Dictionary<string, string>) (call: InvocationExpressionSyntax) : string list =
+    let rec collect (e: ExpressionSyntax) suffix names steps =
+        let name (n: SimpleNameSyntax) =
+            prefix maxExcerpt n.Identifier.ValueText + suffix
+
+        match e with
+        | _ when steps = 0 -> "_" :: names
+        | :? MemberAccessExpressionSyntax as m -> collect m.Expression "" (name m.Name :: names) (steps - 1)
+        | :? MemberBindingExpressionSyntax as m -> "_" :: name m.Name :: names
+        | :? InvocationExpressionSyntax as i -> collect i.Expression "()" names (steps - 1)
+        | :? ParenthesizedExpressionSyntax as p -> collect p.Expression suffix names (steps - 1)
+        | :? PostfixUnaryExpressionSyntax as p -> collect p.Operand suffix names (steps - 1)
+        | :? AliasQualifiedNameSyntax as a -> name a.Name :: names
+        | :? IdentifierNameSyntax as n when not names.IsEmpty && aliases.ContainsKey n.Identifier.ValueText ->
+            aliases[n.Identifier.ValueText] :: names
+        | :? SimpleNameSyntax as n -> name n :: names
+        | _ -> "_" :: names
+
+    collect call.Expression "" [] maxCalleeSteps
+
+/// Whether an attribute list is on the declaration itself, not on its return value.
+let private isOnDeclaration (list: AttributeListSyntax) =
+    isNull list.Target
+    || list.Target.Identifier.ValueText = "method"
+    || list.Target.Identifier.ValueText = "type"
+
+/// Whether the argument of a test's attribute skips the test: `Skip = "reason"`, but not `Skip = null`.
+let private skips (argument: AttributeArgumentSyntax) =
+    not (isNull argument.NameEquals)
+    && isSkipArgument argument.NameEquals.Name.Identifier.ValueText
+    && not (argument.Expression.IsKind SyntaxKind.NullLiteralExpression)
+    && not (argument.Expression.IsKind SyntaxKind.FalseLiteralExpression)
+
 // ---- Walking ----
 
 /// What one walk over the tree finds, all in source order.
@@ -296,14 +414,122 @@ type private Contents =
         /// `#if`, `#elif`, `#else`, `#endif`, `#define` and `#undef`, also in inactive code, but not
         /// misplaced ones, which the compiler rejects.
         Conditionals: List<DirectiveTriviaSyntax>
+        Tests: List<TestBuilder<TextSpan, Mark>>
+        Marks: List<Mark>
     }
 
 /// Walks the tree once.
-let private walk (cancellation: CancellationToken) (root: SyntaxNode) : Contents =
+let private walk (cancellation: CancellationToken) (options: ScanOptions) (root: SyntaxNode) : Contents =
     let found = List<Found>()
     let tokens = List<SyntaxToken>()
     let conditionals = List<DirectiveTriviaSyntax>()
-    let pending = Stack<struct (SyntaxNodeOrToken * string)>()
+    let tests = List<TestBuilder<TextSpan, Mark>>()
+    let marks = List<Mark>()
+    let pending = Stack<struct (SyntaxNodeOrToken * Context)>()
+
+    let aliases = if options.IsTestFile then aliases root else Dictionary()
+
+    /// What the attributes of a method or type skip, and whether one of them makes it a test.
+    let readAttributes (lists: SyntaxList<AttributeListSyntax>) (canBeTest: bool) owner symbol =
+        let items =
+            [
+                for list in lists do
+                    if isOnDeclaration list then
+                        for a in list.Attributes do
+                            a, attributeName aliases a
+            ]
+
+        let isTest = canBeTest && items |> List.exists (snd >> isTestAttribute)
+
+        let found =
+            items
+            |> List.filter (fun (a, name) ->
+                isSkipAttribute name
+                || (isTest
+                    && not (isNull a.ArgumentList)
+                    && a.ArgumentList.Arguments |> Seq.exists skips))
+            |> List.map (fun (a, _) ->
+                {
+                    Span = a.Span
+                    Owner = owner
+                    Symbol = symbol
+                })
+
+        marks.AddRange found
+        isTest, List.tryHead found
+
+    /// The context inside a declaration.
+    let enter (context: Context) (name: string) (node: SyntaxNode) : Context =
+        let scope = nestedSymbol context.Scope name
+        let inside = { context with Scope = scope }
+
+        if not options.IsTestFile then
+            inside
+        else
+            match node with
+            | :? BaseTypeDeclarationSyntax as t ->
+                let _, skip = readAttributes t.AttributeLists false name scope
+
+                { inside with
+                    Owner = name
+                    Skip = Option.orElse context.Skip skip
+                    IsInInterface = t :? InterfaceDeclarationSyntax
+                }
+            | :? MethodDeclarationSyntax as m ->
+                let isTest, skip =
+                    readAttributes m.AttributeLists (not context.IsInInterface) name scope
+
+                if isTest then
+                    let test =
+                        {
+                            Identity = scope
+                            Name = name
+                            Anchor = m.Identifier.Span
+                            Body = m.FullSpan
+                            Assertions = HashSet()
+                            Skip = Option.orElse context.Skip skip
+                            Focus = None
+                        }
+
+                    tests.Add test
+
+                    { inside with
+                        Owner = name
+                        Test = Some test
+                    }
+                else
+                    { inside with Owner = name }
+            | _ -> inside
+
+    /// Assertions and skips inside a test, and skips in other methods, which a test may call.
+    let call (context: Context) (i: InvocationExpressionSyntax) =
+        let callee = calleeOf aliases i
+
+        let qualifier, name =
+            match List.rev callee with
+            | name :: qualifier :: _ -> qualifier.Substring(qualifier.LastIndexOf '.' + 1), name
+            | [ name ] -> "", name
+            | [] -> "", ""
+
+        if isSkipCall qualifier name then
+            let mark =
+                {
+                    Span = i.Span
+                    Owner = context.Owner
+                    Symbol = context.Scope
+                }
+
+            marks.Add mark
+
+            context.Test
+            |> Option.iter (fun test -> test.Skip <- Option.orElse (Some mark) test.Skip)
+        else
+            match context.Test with
+            // `x.Should()` only starts an assertion.
+            | Some test when not (name = "Should" && i.ArgumentList.Arguments.Count = 0) ->
+                if options.IsAssertion(String.Join('.', callee)) then
+                    test.Assertions.Add(struct (i.ArgumentList.SpanStart, 0)) |> ignore
+            | _ -> ()
 
     let report symbol results =
         for (ruleId, anchor, parts, title) in results do
@@ -316,17 +542,26 @@ let private walk (cancellation: CancellationToken) (root: SyntaxNode) : Contents
                     Title = title
                 }
 
-    pending.Push(struct (SyntaxNodeOrToken.op_Implicit root, ""))
+    let top =
+        {
+            Scope = ""
+            Owner = ""
+            Test = None
+            Skip = None
+            IsInInterface = false
+        }
+
+    pending.Push(struct (SyntaxNodeOrToken.op_Implicit root, top))
 
     while pending.Count > 0 do
         cancellation.ThrowIfCancellationRequested()
-        let struct (item, scope) = pending.Pop()
+        let struct (item, context) = pending.Pop()
 
         if item.IsToken then
             let token = item.AsToken()
 
             for d in directives token do
-                report scope (directiveRules d)
+                report context.Scope (directiveRules d)
 
                 match d with
                 | :? ConditionalDirectiveTriviaSyntax
@@ -341,20 +576,37 @@ let private walk (cancellation: CancellationToken) (root: SyntaxNode) : Contents
         else
             let node = item.AsNode()
 
-            let scope =
+            let context =
                 match declaredName node with
-                | None -> scope
-                | Some name -> nestedSymbol scope name
+                | None -> context
+                | Some name -> enter context name node
 
-            report scope (nodeRules node)
+            report context.Scope (nodeRules node)
+
+            match node with
+            | :? InvocationExpressionSyntax as i when options.IsTestFile -> call context i
+            // [assembly: Ignore]
+            | :? CompilationUnitSyntax as unit when options.IsTestFile ->
+                for list in unit.AttributeLists do
+                    for a in list.Attributes do
+                        if isSkipAttribute (attributeName aliases a) then
+                            marks.Add
+                                {
+                                    Span = a.Span
+                                    Owner = "assembly"
+                                    Symbol = ""
+                                }
+            | _ -> ()
 
             for child in node.ChildNodesAndTokens().Reverse() do
-                pending.Push(struct (child, scope))
+                pending.Push(struct (child, context))
 
     {
         Found = found
         Tokens = tokens
         Conditionals = conditionals
+        Tests = tests
+        Marks = marks
     }
 
 // ---- Nesting limits ----
@@ -430,13 +682,15 @@ let private nestsTooDeeply (cancellation: CancellationToken) (text: string) (opt
 /// Scans one parse of the text. The directives are None when the parser gave up.
 let private scanParsed
     (cancellation: CancellationToken)
+    (scanOptions: ScanOptions)
+    (collector: TestCollector)
     (path: string)
     (text: string)
     (options: CSharpParseOptions)
     : Occurrence list * DirectiveTriviaSyntax list option =
     let tree = CSharpSyntaxTree.ParseText(text, options)
     let root = tree.GetRoot()
-    let contents = walk cancellation root
+    let contents = walk cancellation scanOptions root
     let tokens = contents.Tokens
     let starts = lineStarts text
     let intern = interner ()
@@ -505,6 +759,46 @@ let private scanParsed
     let gaveUp =
         root.ContainsDiagnostics
         && tree.GetDiagnostics() |> Seq.exists (fun d -> d.Id = "CS8078")
+
+    /// A hash of the tokens in a span.
+    let body (span: TextSpan) =
+        let hash = BodyHash()
+        let mutable i = firstIndex tokens.Count (fun i -> tokens[i].SpanStart < span.Start)
+
+        while i < tokens.Count && tokens[i].Span.End <= span.End do
+            hash.Add(tokens[i].Text.AsSpan())
+            hash.Add(" ".AsSpan())
+            i <- i + 1
+
+        hash.Finish()
+
+    // One for each mark, however many tests it is on.
+    let markers = Dictionary<Mark, Occurrence>(HashIdentity.Reference)
+
+    for mark in contents.Marks do
+        let location = locate path starts mark.Span.Start mark.Span.End
+        markers[mark] <- skipMarker location mark.Owner mark.Symbol (excerpt [ Source mark.Span ])
+
+    let tests: TestInfo list =
+        [
+            for t in contents.Tests do
+                cancellation.ThrowIfCancellationRequested()
+
+                {
+                    Identity = t.Identity
+                    Name = t.Name
+                    Location = locate path starts t.Anchor.Start t.Anchor.End
+                    AssertionCount = t.Assertions.Count
+                    MaxAssertionCount = t.Assertions.Count
+                    Skipped = t.Skip |> Option.map (fun mark -> markers[mark])
+                    IsAlwaysSkipped = t.Skip.IsSome
+                    Focused = None
+                    Condition = ""
+                    Body = body t.Body
+                }
+        ]
+
+    collector.Add(tests, List.ofSeq markers.Values)
 
     occurrences,
     (if gaveUp then
@@ -612,7 +906,8 @@ let private toSeen (directive: DirectiveTriviaSyntax) : Conditional.Seen =
     }
 
 /// Scans a file on the current thread, which needs a large stack. `report` gets the occurrences.
-let internal scanText
+let internal scanTextWith
+    (scanOptions: ScanOptions)
     (path: string)
     (text: string)
     (cancellation: CancellationToken)
@@ -621,6 +916,9 @@ let internal scanText
     let tooDeep =
         Error(skipped "code is nested too deeply to parse; not scanned completely")
 
+    let collector = TestCollector()
+    let directives = ref []
+
     let parse (symbols: Set<string>) =
         let options =
             CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
@@ -628,18 +926,38 @@ let internal scanText
         if nestsTooDeeply cancellation text options then
             tooDeep
         else
-            match scanParsed cancellation path text options with
-            | occurrences, Some directives -> Ok(occurrences, List.map toSeen directives)
+            match scanParsed cancellation scanOptions collector path text options with
+            | occurrences, Some found ->
+                let seen = List.map toSeen found
+
+                if directives.Value.IsEmpty then
+                    directives.Value <- seen
+
+                Ok(occurrences, seen)
             | _, None -> tooDeep
 
     if hasDangerousDirectives text then
         skipped "#if conditions are too long or too many to parse; not scanned completely"
     else
-        Conditional.scanAll cancellation report Set.empty parse
+        let scan = Conditional.scanAll cancellation report Set.empty parse
+        let conditionAt = Conditional.conditionAt directives.Value
+        let starts = lineStarts text
+
+        { scan with
+            Tests = collector.Tests(fun l -> conditionAt (starts[l.StartLine - 1] + l.StartColumn - 1))
+            Markers = collector.Markers
+        }
+
+/// `scanTextWith` the default settings.
+let internal scanText (path: string) = scanTextWith (defaultOptions path) path
+
+/// The scanner for a file with these options.
+let internal limitedFor (options: ScanOptions) : LimitedScanner =
+    limitedTo parseTimeout (scanTextWith options)
 
 /// What `scan` uses.
 let internal limited = limitedTo parseTimeout scanText
 
-/// Scans a C# source text for CG001, CG002 and CG010–CG015. Text with `#if` is scanned once for every
-/// combination of branches that the compiler can see.
+/// Scans a C# source text for CG001, CG002, CG010–CG015 and tests, with the default settings. Text with
+/// `#if` is scanned once for every combination of branches that the compiler can see.
 let scan: Scanner = limited.Scan
