@@ -22,6 +22,8 @@ let private testAttributes =
             "TestCaseSource"
             "TestMethod"
             "DataTestMethod"
+            "SkippableFact"
+            "SkippableTheory"
         ]
 
 /// Attributes that skip a test, or every test in a type.
@@ -40,9 +42,13 @@ let private withoutSuffix (name: string) =
     else
         name
 
-/// Whether an attribute with this last name makes a method a test.
-let isTestAttribute (name: string) : bool =
-    testAttributes.Contains(withoutSuffix name)
+/// Whether an attribute with this last name makes a method a test. FsCheck's `[<Property>]` only has named
+/// arguments; NUnit's `[Property("name", "value")]` describes a test.
+let isTestAttribute (name: string) (hasPositionalArguments: bool) : bool =
+    let name = withoutSuffix name
+
+    testAttributes.Contains name
+    || (name = "Property" && not hasPositionalArguments)
 
 /// Whether an attribute with this last name skips what it is on.
 let isSkipAttribute (name: string) : bool =
@@ -53,7 +59,8 @@ let isSkipArgument (name: string) : bool = skipArguments.Contains name
 
 /// Whether a call skips the test: the type or module before the last dot, and the name.
 let isSkipCall (qualifier: string) (name: string) : bool =
-    qualifier = "Assert" && skipCalls.Contains name
+    (qualifier = "Assert" && skipCalls.Contains name)
+    || (qualifier = "Skip" && (name = "If" || name = "IfNot"))
 
 // ---- Building a test ----
 
@@ -127,6 +134,7 @@ type TestCollector() =
     let presence = Dictionary<string, Presence>()
     let markers = Dictionary<struct (string * int * int), Occurrence>()
     let mutable parses = 0
+    let mutable hasUnchecked = false
 
     let combine (a: TestInfo) (b: TestInfo) =
         { a with
@@ -177,6 +185,11 @@ type TestCollector() =
         for m in marked do
             markers.TryAdd(struct (m.RuleId, m.Location.StartLine, m.Location.StartColumn), m)
             |> ignore
+
+    /// One parse found tests in a file that is not a test file.
+    member _.AddUnchecked() = hasUnchecked <- true
+
+    member _.HasUnchecked = hasUnchecked
 
     member _.Markers: Occurrence list = List.ofSeq markers.Values
 

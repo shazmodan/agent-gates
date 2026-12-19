@@ -49,6 +49,7 @@ let private matchBy (baseKey: 'B -> 'K) (headKey: 'H -> 'K) (inBase: 'B list) (i
 /// 1. The same identity and the same code.
 /// 2. The same identity, the strongest first: compiled always, not skipped, most assertions.
 /// 3. The same name and code under another namespace, class or module: a test that was moved.
+/// A test that a project could compile only matches one that a project can compile now.
 let compare (files: ChangedFile list) : Comparison =
     let inBase =
         [
@@ -73,33 +74,42 @@ let compare (files: ChangedFile list) : Comparison =
         |> List.groupBy (fun item -> (testOf item).Identity)
         |> List.collect (fun (identity, items) -> items |> List.mapi (fun i item -> struct (identity, i), item))
 
-    let same, inBase, inHead = matchBy (fst >> sameCode) sameCode inBase inHead
+    let matchAll inBase inHead =
+        let same, inBase, inHead = matchBy (fst >> sameCode) sameCode inBase inHead
+        let edited, inBase, inHead = matchBy fst fst (ranked fst inBase) (ranked id inHead)
 
-    let edited, inBase, inHead = matchBy fst fst (ranked fst inBase) (ranked id inHead)
+        let movedPairs, inBase, inHead =
+            matchBy (snd >> fst >> moved) (snd >> moved) inBase inHead
 
-    let movedPairs, inBase, inHead =
-        matchBy (snd >> fst >> moved) (snd >> moved) inBase inHead
-
-    let path (_, path) = path
-
-    {
-        Pairs =
+        let pairs =
             [
                 for (b, _), h in same -> b, h
                 for (_, (b, _)), (_, h) in edited @ movedPairs -> b, h
             ]
+
+        pairs, List.map snd inBase, List.map snd inHead
+
+    let compiledBase, otherBase = inBase |> List.partition (fun (t, _) -> t.IsInProject)
+    let compiledHead, otherHead = inHead |> List.partition (fun t -> t.IsInProject)
+    let compiledPairs, removed, added = matchAll compiledBase compiledHead
+    let otherPairs, otherRemoved, added = matchAll otherBase (added @ otherHead)
+    let path (_, path) = path
+
+    {
+        Pairs = compiledPairs @ otherPairs
         Removed =
-            inBase
-            |> List.map snd
+            removed @ otherRemoved
             |> List.sortBy (fun item -> path item, (fst item).Location.StartLine, (fst item).Location.StartColumn)
-        Added = List.map snd inHead
+        Added = added
     }
 
-/// Whether a test in an unchanged file is the same as a removed one, which then was moved there earlier.
-/// The code must be equal: otherwise another test with the same name would hide the removal.
+/// Whether a test in an unchanged file is a copy of a removed one, so that the same code still runs. The
+/// copy was there before the change too. The code must be equal, otherwise another test with the same
+/// name would hide the removal, and a project must be able to compile the copy.
 let isSameTest (removed: TestInfo) (other: TestInfo) : bool =
     removed.Identity = other.Identity
     && removed.Body = other.Body
+    && (other.IsInProject || not removed.IsInProject)
     && (other.Condition = "" || other.Condition = removed.Condition)
     && (other.Skipped.IsNone || removed.Skipped.IsSome)
 
@@ -199,13 +209,8 @@ let private markers (files: ChangedFile list) (comparison: Comparison) : TestFin
     let added =
         files
         |> List.collect (fun file ->
-            file.Head.Markers
-            |> List.map (fun m ->
-                let isOnAddedLine =
-                    seq { m.Location.StartLine .. m.Location.EndLine }
-                    |> Seq.exists file.Change.AddedLines.Contains
-
-                isOnAddedLine, m))
+            let isOnAddedLine = touchesAddedLine file.Change
+            file.Head.Markers |> List.map (fun m -> isOnAddedLine m.Location, m))
         |> List.groupBy (snd >> key)
         |> List.collect (fun (k, group) ->
             group
@@ -250,7 +255,8 @@ let private assertions (comparison: Comparison) : TestFinding list =
                 finding "CG036" test.Location test.Identity $"new test without assertions: {nameOf test}"
     ]
 
-/// CG034. A test file that is renamed to something that is not compiled is as good as deleted.
+/// CG034. A test file that is renamed to something that is not compiled, or that has no project above it
+/// any more, is as good as deleted.
 let private deletions (isCode: string -> bool) (files: ChangedFile list) : TestFinding list =
     [
         for file in files do
@@ -269,6 +275,17 @@ let private deletions (isCode: string -> bool) (files: ChangedFile list) : TestF
                     (fileLocation file.Change.Path)
                     old
                     $"test file{contained} renamed to a file that is not compiled: {old}"
+            | status when file.IsTestFile && file.LeftProjects ->
+                let from =
+                    match status with
+                    | Diff.Renamed old -> $", moved from {old}"
+                    | _ -> ""
+
+                finding
+                    "CG034"
+                    (fileLocation file.Change.Path)
+                    ""
+                    $"test file{contained} is not below a project any more{from}"
             | _ -> ()
     ]
 

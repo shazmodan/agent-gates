@@ -180,16 +180,28 @@ let private toFinding (o: Occurrence) : Finding =
         Properties = Map [ "enclosingSymbol", o.EnclosingSymbol; "snippet", o.Snippet ]
     }
 
-let private toTestFinding (f: TestRules.TestFinding) : Finding =
+/// `ordinal` counts the findings with the same rule, path and symbol, from 0.
+let private toTestFinding (ordinal: int) (f: TestRules.TestFinding) : Finding =
     {
         Tool = toolName
         RuleId = f.RuleId
         Severity = Option.defaultValue severities[f.RuleId] f.Severity
         Message = f.Message
         Location = Some f.Location
-        Fingerprint = fingerprint toolName f.RuleId f.Location.Path f.Symbol ""
+        Fingerprint =
+            fingerprint toolName f.RuleId f.Location.Path f.Symbol (if ordinal = 0 then "" else $"#{ordinal + 1}")
         Properties = Map [ "enclosingSymbol", f.Symbol ]
     }
+
+/// Several tests can have the same identity. Their findings are numbered in source order, so that
+/// fingerprints differ and do not depend on line numbers.
+let private toTestFindings (findings: TestRules.TestFinding list) : Finding list =
+    findings
+    |> List.groupBy (fun f -> struct (f.RuleId, f.Location.Path, f.Symbol))
+    |> List.collect (fun (_, group) ->
+        group
+        |> List.sortBy (fun f -> f.Location.StartLine, f.Location.StartColumn, f.Message)
+        |> List.mapi toTestFinding)
 
 /// A file the tool could not check must not pass: the change could hide anything in it. It is an
 /// error even when the base version could not be scanned either. A file that is not valid source
@@ -217,6 +229,26 @@ let private skippedFinding (file: ChangedFile) : Finding option =
             Properties = Map.empty
         })
 
+/// A note when tests are not compared because of where they are: the gate must not look at nothing
+/// without saying so.
+let private uncheckedFinding (file: ChangedFile) : Finding option =
+    if file.Base.HasUncheckedTests || file.Head.HasUncheckedTests then
+        let message =
+            "has tests, but is not in a test project: changes to its tests are not checked"
+
+        Some
+            {
+                Tool = toolName
+                RuleId = "CG000"
+                Severity = Severity.Note
+                Message = message
+                Location = Some(fileLocation file.Change.Path)
+                Fingerprint = fingerprint toolName "CG000" file.Change.Path "" message
+                Properties = Map.empty
+            }
+    else
+        None
+
 /// The new occurrences in one file. An occurrence is new when it lies on an added line and its
 /// snippet occurs more often in all changed files together than before, so moved code is not new.
 let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occurrence list =
@@ -228,16 +260,14 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
              |> Seq.map (fun o -> struct (o.RuleId, o.Location.StartLine, o.Snippet))
              |> HashSet)
 
-    let onAddedLine (o: Occurrence) =
-        seq { o.Location.StartLine .. o.Location.EndLine }
-        |> Seq.exists file.Change.AddedLines.Contains
+    let isOnAddedLine = touchesAddedLine file.Change
 
     let appearedByDeletion (o: Occurrence) =
         createdByDeletion.Contains o.RuleId
         && not (inBase.Value.Contains(struct (o.RuleId, baseLine.Value o.Location.StartLine, o.Snippet)))
 
     file.Head.Occurrences
-    |> List.filter (fun o -> not o.CountOnly && grew o && (onAddedLine o || appearedByDeletion o))
+    |> List.filter (fun o -> not o.CountOnly && grew o && (isOnAddedLine o.Location || appearedByDeletion o))
 
 /// Evaluates every rule. Findings are sorted by severity, then by path and position.
 let evaluate (changes: ChangeSet) : Finding list =
@@ -265,6 +295,7 @@ let evaluate (changes: ChangeSet) : Finding list =
     changes.Files
     |> List.collect (fun file ->
         (newOccurrences grew file |> List.map toFinding)
-        @ Option.toList (skippedFinding file))
-    |> List.append (TestRules.evaluate isCode changes |> List.map toTestFinding)
+        @ Option.toList (skippedFinding file)
+        @ Option.toList (uncheckedFinding file))
+    |> List.append (TestRules.evaluate isCode changes |> toTestFindings)
     |> List.sortBy order

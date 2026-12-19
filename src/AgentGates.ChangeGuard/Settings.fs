@@ -18,10 +18,19 @@ type Settings =
         AssertionPatterns: string list
     }
 
-/// The settings of a repository without a configuration file (plan 01 §6.4).
+/// The settings of a repository without a configuration file (plan 01 §6.4, extended in ADR-012).
 let defaults: Settings =
     {
-        TestProjects = [ "tests/**"; "**/*.Tests/**"; "**/*.Test/**"; "**/*Tests.fsproj" ]
+        TestProjects =
+            [
+                "tests/**"
+                "**/*.Tests/**"
+                "**/*.Test/**"
+                "**/*Tests.fsproj"
+                "**/*Test.fsproj"
+                "**/*Tests.csproj"
+                "**/*Test.csproj"
+            ]
         AssertionPatterns =
             [
                 "Assert.*"
@@ -34,6 +43,9 @@ let defaults: Settings =
                 "should"
                 "Verify(*)"
                 "Verifier.Verify*"
+                "*.Verify(*)"
+                "*.VerifyAll(*)"
+                "*.VerifyNoOtherCalls(*)"
             ]
     }
 
@@ -82,52 +94,120 @@ let isAssertion (patterns: string list) : string -> bool =
 
         regex.IsMatch
 
-/// What a scanner needs to know about one file.
+/// What a scanner needs to know about one version of a file.
 type ScanOptions =
     {
         /// Whether the file belongs to a test project.
         IsTestFile: bool
+        /// Whether there is a project for its language in or above its directory, so that it can be compiled.
+        IsInProject: bool
         IsAssertion: string -> bool
     }
 
-let private isProjectFile (path: string) =
-    path.EndsWith("proj", StringComparison.OrdinalIgnoreCase)
+/// How to scan each file, by path, in both versions of the repository.
+type VersionOptions =
+    {
+        Base: string -> ScanOptions
+        Head: string -> ScanOptions
+    }
 
-/// Whether finding the test files takes a list of the files in the repository.
-let needsProjectFiles (settings: Settings) : bool =
-    List.exists isProjectFile settings.TestProjects
+let private hasExtension (path: string) (extension: string) =
+    path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
-/// The directory part of a path, "" at the top.
-let private directoryOf (path: string) =
-    path.Substring(0, max 0 (path.LastIndexOf '/'))
+/// Whether a path, or a pattern, is for project files.
+let isProjectFile (path: string) : bool = hasExtension path "proj"
 
-/// How to scan each file. `repositoryFiles` are the paths in which project files are looked for.
-let prepare (settings: Settings) (repositoryFiles: string seq) : string -> ScanOptions =
+/// A directory in a tree that is looked up by path, one name at a time.
+type private Directory =
+    {
+        Children: Dictionary<string, Directory>
+        mutable HasProject: bool
+    }
+
+let private emptyDirectory (names: StringComparer) =
+    {
+        Children = Dictionary names
+        HasProject = false
+    }
+
+/// Whether a path is in or below the directory of one of the projects. `comparer` compares names.
+let private belowProjects (comparer: StringComparer) (projects: string seq) : string -> bool =
+    let root = emptyDirectory comparer
+
+    for project in projects do
+        let names = project.Split '/'
+        let mutable directory = root
+
+        for name in Seq.take (names.Length - 1) names do
+            match directory.Children.TryGetValue name with
+            | true, child -> directory <- child
+            | _ ->
+                let child = emptyDirectory comparer
+                directory.Children[name] <- child
+                directory <- child
+
+        directory.HasProject <- true
+
+    fun path ->
+        let names = path.Split '/'
+
+        let rec look (directory: Directory) i =
+            directory.HasProject
+            || (i < names.Length - 1
+                && (match directory.Children.TryGetValue names[i] with
+                    | true, child -> look child (i + 1)
+                    | _ -> false))
+
+        look root 0
+
+/// Whether a source file has a project for its language in or above its directory. Files can also be
+/// compiled from elsewhere (`Compile Include`), or be excluded: that is not looked at.
+let private inProjectOf (files: string list) : string -> bool =
+    let below (extensions: string list) =
+        files
+        |> Seq.filter (fun path -> List.exists (hasExtension path) extensions)
+        // With case: on some systems these are different directories, and a project then compiles only one.
+        |> belowProjects StringComparer.Ordinal
+
+    let csharp = below [ ".csproj"; ".shproj" ]
+    let fsharp = below [ ".fsproj"; ".shproj" ]
+    fun path -> if hasExtension path ".cs" then csharp path else fsharp path
+
+/// How to scan each file. `baseFiles` and `headFiles` are the files of the repository in both versions;
+/// only project files matter. The files must be within the limits of `Globs`.
+let prepare (settings: Settings) (baseFiles: string seq) (headFiles: string seq) : VersionOptions =
     let projectPatterns, filePatterns =
         List.partition isProjectFile settings.TestProjects
 
     let files = Globs.create filePatterns
-    let projects = Globs.create projectPatterns
+    let testProjects = Globs.create projectPatterns
+    let baseProjects = baseFiles |> Seq.filter isProjectFile |> List.ofSeq
+    let headProjects = headFiles |> Seq.filter isProjectFile |> List.ofSeq
 
-    let directories =
-        HashSet(
-            repositoryFiles
-            |> Seq.filter (fun path -> isProjectFile path && Globs.isMatch projects path)
-            |> Seq.map directoryOf,
-            StringComparer.OrdinalIgnoreCase
-        )
-
-    let rec isBelowProject path =
-        let directory = directoryOf path
-        directories.Contains directory || (directory <> "" && isBelowProject directory)
+    // With the projects of both versions: renaming or deleting a project file must not turn its
+    // directory into ordinary code.
+    let isBelowTestProject =
+        baseProjects @ headProjects
+        |> Seq.distinct
+        |> Seq.filter (Globs.isMatch testProjects)
+        |> belowProjects StringComparer.OrdinalIgnoreCase
 
     let isAssertion = isAssertion settings.AssertionPatterns
 
-    fun path ->
-        {
-            IsTestFile = Globs.isMatch files path || (directories.Count > 0 && isBelowProject path)
-            IsAssertion = isAssertion
-        }
+    let options projects =
+        let isInProject = inProjectOf projects
+
+        fun path ->
+            {
+                IsTestFile = Globs.isMatch files path || isBelowTestProject path
+                IsInProject = isInProject path
+                IsAssertion = isAssertion
+            }
+
+    {
+        Base = options baseProjects
+        Head = options headProjects
+    }
 
 /// How to scan a file in a repository without a configuration file, going by its path alone.
-let defaultOptions: string -> ScanOptions = prepare defaults []
+let defaultOptions: string -> ScanOptions = (prepare defaults [] []).Head

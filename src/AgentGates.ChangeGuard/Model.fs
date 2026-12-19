@@ -46,6 +46,8 @@ type TestInfo =
         Condition: string
         /// A hash of the code of the test, without comments and layout.
         Body: string
+        /// Whether a project can compile the file: otherwise the test does not run.
+        IsInProject: bool
     }
 
 /// The result of scanning one version of a file.
@@ -57,6 +59,8 @@ type FileScan =
         /// Everything in a test file that skips or focuses tests, also when the tests are not in the
         /// same file. The snippet names what it is attached to.
         Markers: Occurrence list
+        /// Whether the file has tests although it is not a test file, so that nobody compares them.
+        HasUncheckedTests: bool
         /// Why the file could not be scanned (completely), if so.
         Skipped: string option
         /// Why the file is not valid source code, if so. Unlike `Skipped`, this is harmless: the
@@ -72,6 +76,7 @@ let emptyScan: FileScan =
         Occurrences = []
         Tests = []
         Markers = []
+        HasUncheckedTests = false
         Skipped = None
         Invalid = None
         TimedOut = false
@@ -92,7 +97,22 @@ type ChangedFile =
         Head: FileScan
         /// Whether the base version, or the only version, belongs to a test project.
         IsTestFile: bool
+        /// Whether a project could compile the base version, and none can compile the head version.
+        LeftProjects: bool
     }
+
+/// Whether a location has a line that the change added.
+let touchesAddedLine (change: Diff.FileChange) : Location -> bool =
+    let added = Set.toArray change.AddedLines
+
+    fun location ->
+        // The first added line from the start on.
+        let i =
+            match System.Array.BinarySearch(added, location.StartLine) with
+            | i when i >= 0 -> i
+            | i -> ~~~i
+
+        i < added.Length && added[i] <= location.EndLine
 
 /// What looking for removed tests in unchanged test files found.
 type UnchangedSearch =

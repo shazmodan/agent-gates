@@ -41,7 +41,23 @@ let create (patterns: string seq) : Globs =
     patterns |> Seq.iter (fun p -> matcher.AddInclude p |> ignore)
     { Matcher = matcher }
 
-/// Whether a repository-relative path with '/' separators matches one of the patterns.
+/// Most directories in a path. The library recurses for each one, and about 2 500 overflow a stack of
+/// 1 MB, which ends the process.
+let maxDepth = 500
+
+/// Longest path, in characters.
+let maxLength = 4_096
+
+/// Whether a path is short enough to be matched. Check this for every path from a repository: a path
+/// that cannot be matched must be an error, not a path without a match.
+let isWithinLimits (path: string) : bool =
+    path.Length <= maxLength && path.AsSpan().Count '/' <= maxDepth
+
+/// Whether a repository-relative path with '/' separators matches one of the patterns. Throws when the
+/// path is not within the limits.
 let isMatch (globs: Globs) (path: string) : bool =
+    if not (isWithinLimits path) then
+        invalidArg (nameof path) "the path is too long or too deep to be matched"
+
     let root = PathDirectory("", null, List.ofArray (path.Split '/'))
     globs.Matcher.Execute(root).HasMatches

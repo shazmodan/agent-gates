@@ -220,6 +220,8 @@ type private Context =
         /// What skips, or focuses, all tests around the node.
         Skip: Mark option
         Focus: Mark option
+        /// The list of names and functions in a call of `testFixture` around the node.
+        Fixture: range option
         /// Quoted code does not run.
         IsQuoted: bool
     }
@@ -244,6 +246,11 @@ let private testFunctions =
 
 /// Expecto's computation expressions that make one test. `test` is also a function of Unquote.
 let private testBuilders = set [ "test"; "testAsync"; "testTask" ]
+
+/// Expecto's functions that make a test of every pair of a name and a function in a list. They have no
+/// pending or focused forms.
+let private fixtureFunctions =
+    set [ "testFixture"; "testFixtureAsync"; "testFixtureTask"; "testParam" ]
 
 /// What an Expecto function makes.
 type private ExpectoForm =
@@ -458,6 +465,10 @@ type private TestFinder(file: FileInfo) =
         match nameOf f with
         | Some(qualifier, name) when isExpecto file qualifier ->
             match expectoForm name, arguments with
+            | None, [ _; list ] when fixtureFunctions.Contains name ->
+                { context with
+                    Fixture = Some list.Range
+                }
             | None, _
             | _, [] -> context
             // Unquote's `test <@ … @>`, or something else that is called `test`.
@@ -507,7 +518,17 @@ type private TestFinder(file: FileInfo) =
                         a, resolveLast file.TypeAbbreviations (snd (lastNames a.TypeName))
             ]
 
-        let isTest = anchor.IsSome && items |> List.exists (snd >> isTestAttribute)
+        let hasPositional a =
+            argumentsOf a
+            |> List.exists (fun argument ->
+                match argument with
+                | SynExpr.Const(constant = SynConst.Unit)
+                | SynExpr.App(funcExpr = SynExpr.App(isInfix = true; argExpr = SynExpr.Ident _)) -> false
+                | _ -> true)
+
+        let isTest =
+            anchor.IsSome
+            && items |> List.exists (fun (a, name) -> isTestAttribute name (hasPositional a))
 
         let marked isFocus choose =
             items
@@ -548,6 +569,18 @@ type private TestFinder(file: FileInfo) =
         | Expr(SynExpr.Quote _) -> { context with IsQuoted = true }
         // A test inside a test does not run.
         | Expr(SynExpr.App _ as e) when context.Test.IsNone && not context.IsQuoted -> enterExpecto context e
+        // `"name", fun … -> …` in the list of a fixture.
+        | Expr(SynExpr.Tuple(exprs = [ name; _ ]; range = range)) when
+            context.Test.IsNone
+            && not context.IsQuoted
+            && context.Fixture
+               |> Option.exists (fun list -> Range.rangeContainsRange list range)
+            ->
+            match literalName name with
+            | Some title ->
+                let inside = { context with Owner = title }
+                addTest inside (nestedSymbol context.Module ("\"" + title + "\"")) name.Range range
+            | None -> context
         | Decl(SynModuleDecl.Let(bindings = [ b ]))
         | Member(SynMemberDefn.Member(memberDefn = b)) -> binding b
         | Decl(SynModuleDecl.NestedModule(moduleInfo = info; range = range)) ->
@@ -634,6 +667,7 @@ let private walk
                 Test = None
                 Skip = None
                 Focus = None
+                Fixture = None
                 IsQuoted = false
             }
 
@@ -1319,12 +1353,7 @@ let private walk
                     Scope = symbolOf context.Scope node
                 }
 
-            visit
-                (if file.InTests then
-                     finder.Enter(context, node)
-                 else
-                     context)
-                node
+            visit (finder.Enter(context, node)) node
 
     {
         Found = found
@@ -1565,9 +1594,13 @@ let private scanTree
         let marker = if mark.IsFocus then focusMarker else skipMarker
         markers[mark] <- marker location mark.Owner mark.Symbol (excerpt [ Source mark.Span ])
 
+    // A computed name alone is too little to take a call for a test of Expecto.
+    if not options.IsTestFile && contents.Tests.Exists(fun t -> t.Name <> "*") then
+        collector.AddUnchecked()
+
     let tests: TestInfo list =
         [
-            for t in contents.Tests do
+            for t in (if options.IsTestFile then contents.Tests else List()) do
                 cancellation.ThrowIfCancellationRequested()
 
                 {
@@ -1581,10 +1614,11 @@ let private scanTree
                     Focused = t.Focus |> Option.map (fun mark -> markers[mark])
                     Condition = ""
                     Body = body t.Body
+                    IsInProject = options.IsInProject
                 }
         ]
 
-    collector.Add(tests, List.ofSeq markers.Values)
+    collector.Add(tests, (if options.IsTestFile then List.ofSeq markers.Values else []))
 
     let occurrences =
         [
@@ -1749,6 +1783,7 @@ let internal scanTextWith
     { scan with
         Tests = collector.Tests(fun l -> (conditionAt.Value l.StartLine).Replace(suffix, ""))
         Markers = collector.Markers
+        HasUncheckedTests = collector.HasUnchecked
     }
 
 /// `scanTextWith` the default settings.

@@ -416,6 +416,8 @@ type private Contents =
         Conditionals: List<DirectiveTriviaSyntax>
         Tests: List<TestBuilder<TextSpan, Mark>>
         Marks: List<Mark>
+        /// Whether there are tests in a file that is not a test file.
+        HasUncheckedTests: bool
     }
 
 /// Walks the tree once.
@@ -427,7 +429,16 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
     let marks = List<Mark>()
     let pending = Stack<struct (SyntaxNodeOrToken * Context)>()
 
-    let aliases = if options.IsTestFile then aliases root else Dictionary()
+    let mutable hasUncheckedTests = false
+    let aliases = aliases root
+
+    let isTest (a: AttributeSyntax) name =
+        let hasPositional =
+            not (isNull a.ArgumentList)
+            && a.ArgumentList.Arguments
+               |> Seq.exists (fun argument -> isNull argument.NameEquals)
+
+        isTestAttribute name hasPositional
 
     /// What the attributes of a method or type skip, and whether one of them makes it a test.
     let readAttributes (lists: SyntaxList<AttributeListSyntax>) (canBeTest: bool) owner symbol =
@@ -439,7 +450,7 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
                             a, attributeName aliases a
             ]
 
-        let isTest = canBeTest && items |> List.exists (snd >> isTestAttribute)
+        let isTest = canBeTest && items |> List.exists (fun (a, name) -> isTest a name)
 
         let found =
             items
@@ -464,6 +475,15 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
         let inside = { context with Scope = scope }
 
         if not options.IsTestFile then
+            match node with
+            | :? MethodDeclarationSyntax as m when not hasUncheckedTests ->
+                hasUncheckedTests <-
+                    m.AttributeLists
+                    |> Seq.exists (fun list ->
+                        isOnDeclaration list
+                        && list.Attributes |> Seq.exists (fun a -> isTest a (attributeName aliases a)))
+            | _ -> ()
+
             inside
         else
             match node with
@@ -607,6 +627,7 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
         Conditionals = conditionals
         Tests = tests
         Marks = marks
+        HasUncheckedTests = hasUncheckedTests
     }
 
 // ---- Nesting limits ----
@@ -795,10 +816,14 @@ let private scanParsed
                     Focused = None
                     Condition = ""
                     Body = body t.Body
+                    IsInProject = scanOptions.IsInProject
                 }
         ]
 
     collector.Add(tests, List.ofSeq markers.Values)
+
+    if contents.HasUncheckedTests then
+        collector.AddUnchecked()
 
     occurrences,
     (if gaveUp then
@@ -947,6 +972,7 @@ let internal scanTextWith
         { scan with
             Tests = collector.Tests(fun l -> conditionAt.Value(starts[l.StartLine - 1] + l.StartColumn - 1))
             Markers = collector.Markers
+            HasUncheckedTests = collector.HasUnchecked
         }
 
 /// `scanTextWith` the default settings.
