@@ -51,8 +51,8 @@ Status: in review (branch feature/m4-test-integrity)
 
 - `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
 
-- M4: the default `testProjects` of the plan have `*Tests.fsproj` but not `*Tests.csproj`, so a C# project such as `src/FooTests` is not covered. Decide on the default in M6.
-- M4: not seen are the removal of `[<Tests>]`, of a test from an Expecto list, of an `[InlineData]` line, and a class that becomes abstract or private (docs/rules/CG030.md). The project file part belongs to M5.
+- M4: not seen are the removal of `[<Tests>]`, of a test from an Expecto list, of an `[InlineData]` line, and a class that becomes abstract or private (docs/rules/CG030.md). The project file part belongs to M5: `Compile Remove` and `Compile Include`, projects that are not in the solution, and a project that is deleted or moved away from unchanged test files.
+- M4: the CG000 note for tests outside of the test projects cannot be switched off until `allow` entries exist (M6).
 
 ## Notes for the next session
 - M6: fill `Settings.Settings` from `.changeguard.json`; reject bad globs there (`Globs.create` accepts anything).

@@ -20,7 +20,7 @@ A changed file that cannot be scanned is an error (CG000), not a pass. A file wi
 
 Occurrences are counted across the whole change, so that moved code is not reported. The other side of this: adding a suppression while deleting an identical one elsewhere in the same change is not reported.
 
-Tests are compared by name between the two versions: removed, skipped and focused tests, deleted test files, and tests that lose assertions are reported (CG030–CG036). Only files in test projects count: `tests/**`, `**/*.Tests/**`, `**/*.Test/**`, and the directory of every `*Tests.fsproj`. A C# test project elsewhere is not recognized yet if its directory does not end in `.Tests` or `.Test`; the configuration file will make the globs and the assertion patterns configurable.
+Tests are compared by name between the two versions: removed, skipped and focused tests, deleted test files, and tests that lose assertions are reported (CG030–CG036). Only files in test projects count: `tests/**`, `**/*.Tests/**`, `**/*.Test/**`, and the directory of every project whose name ends in `Tests` or `Test`. A changed file with tests elsewhere gets a note (CG000), because its tests are not compared; the configuration file will make the globs and the assertion patterns configurable.
 
 - A renamed test looks like a removed and an added one, so it is reported.
 - A test with a computed name is matched by its literal parts.
