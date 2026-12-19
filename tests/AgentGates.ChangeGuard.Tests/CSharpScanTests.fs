@@ -6,6 +6,7 @@ open Expecto
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open AgentGates.ChangeGuard
+open AgentGates.ChangeGuard.Tests.HostileInput
 open AgentGates.ChangeGuard.Tests.Preprocessed
 
 let private scanFor (rule: string) (source: string) =
@@ -264,7 +265,7 @@ let detailTests =
                 Expect.stringStarts (snippet "var x = first?.Result;") "first" "member"
                 Expect.stringStarts (snippet "second?.GetAwaiter().GetResult();") "second" "call chain"
 
-            testSequenced
+            oneAtATime "C#"
             <| testList
                 "hostile nesting does not crash the process"
                 [
@@ -809,33 +810,13 @@ let conditionalTests =
                 Expect.isSome (skipped (String.replicate 1_001 "#if A\n#endif\n")) "many branches"
                 Expect.isNone (skipped (String.replicate 1_000 "#if A\n#endif\n")) "the most branches"
 
-            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
-            <| fun () ->
-                let random = Random 1
-                let scan = CSharpScan.scan "src/A.cs"
-
-                let identify (o: Model.Occurrence) =
-                    o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet
-
-                let mutable complete = 0
-
-                for _ in 1..1_000 do
-                    let source = randomSource random
-
-                    if (scan source).Skipped.IsNone then
-                        complete <- complete + 1
-                        expectEveryCombination identify scan activeCSharp allSymbolSets source
-
-                // Otherwise the test would prove nothing.
-                Expect.isGreaterThan complete 300 "files scanned completely"
         ]
 
-/// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.
 [<Tests>]
-let expensiveTests =
-    testSequenced
+let deepSyntaxTests =
+    oneAtATime "C#"
     <| testList
-        "C# scan limits"
+        "C# deep syntax"
         [
             testCase "very deep expressions finish quickly"
             <| fun () ->
@@ -845,10 +826,16 @@ let expensiveTests =
                 let found = scanFor "CG010" source
                 Expect.equal found.Length 100_000 "every operator"
                 Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 20.0) "linear time"
+        ]
 
-            testCase "nesting just under the limit is parsed without a crash"
-            <| fun () ->
-                for opening in [ "("; "A<"; "["; "{"; "(int, (" ] do
+[<Tests>]
+let hostileInputTests =
+    testList
+        "C# hostile input"
+        [
+            for opening in [ "("; "A<"; "["; "{"; "(int, (" ] do
+                testCase $"nesting just under the limit is parsed without a crash: {opening}"
+                <| fun () ->
                     let levels =
                         1_900 / (opening |> Seq.filter (fun c -> "(<[{".Contains c) |> Seq.length)
 
@@ -885,7 +872,9 @@ let expensiveTests =
                     "definitions that build on each other",
                     lines
                         [
-                            for i in 1..60 -> $"#if B{i} != !B{i}\n#define B{i + 1}\n#endif\n#if B{i + 1} && !A\n#endif"
+                            // Few symbols, so that the size of the conditions decides.
+                            for i in 1..60 ->
+                                $"#if B{i % 12} != !B{i % 12}\n#define B{(i + 1) % 12}\n#endif\n#if B{(i + 1) % 12} && !A\n#endif"
                         ]
 
                     "deep conditions that build on each other",
@@ -913,50 +902,85 @@ let expensiveTests =
                     "occurrences in every parse",
                     lines
                         [
-                            for i in 1..12 do
-                                $"#if S{i} && !T{i} && !S{i + 1}\n#endif"
+                            for i in 1..4 do
+                                $"#if S{i}\n#endif"
                             inMethod (repeat 60_000 "x!.Y();\n")
                         ]
+
+                    "every combination of 16 symbols that give two",
+                    repeat 10 ("#if " + String.Join("==", [ for i in 1..16 -> $"S{i}" ]) + "\n#endif\n")
                 ] do
                 testCase $"#if in a hostile file takes bounded time and memory: {name}"
-                <| fun () ->
-                    let watch = Stopwatch.StartNew()
-                    let before = GC.GetTotalAllocatedBytes()
-                    CSharpScan.scan "src/A.cs" source |> ignore
-                    // All parses together have 20 s.
-                    Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 25.0) "time"
-                    Expect.isLessThan (GC.GetTotalAllocatedBytes() - before) 8_000_000_000L "memory"
+                <| fun () -> expectBounded CSharpScan.scanText "src/A.cs" source |> ignore
 
-            testCase "what the first parse found is kept when a later one gives up"
+            testCase "what the first parse found is kept when a later one is refused"
             <| fun () ->
-                let deep = inMethod ("var x = " + String.replicate 1_900_000 "!" + "a;")
+                let deep = inMethod ("var x = " + String.replicate 3_000 "(" + "1;")
 
                 let result =
                     CSharpScan.scan "src/A.cs" $"class A {{ int M() => x!; }}\n#if A\n{deep}\n#endif"
 
                 Expect.isSome result.Skipped "not complete"
                 Expect.hasLength result.Occurrences 1 "the first parse"
+        ]
+
+/// One at a time: the random files take several times as long next to other tests, the next test
+/// compares times, and the last one leaves a busy thread behind.
+[<Tests>]
+let sequencedTests =
+    testSequenced
+    <| testList
+        "C# scans one at a time"
+        [
+            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
+            <| fun () ->
+                let random = Random 1
+                let scan = CSharpScan.scan "src/A.cs"
+
+                let identify (o: Model.Occurrence) =
+                    o.RuleId, o.Location.StartLine, o.Location.StartColumn, o.Snippet
+
+                let mutable complete = 0
+
+                for _ in 1..1_000 do
+                    let source = randomSource random
+
+                    if (scan source).Skipped.IsNone then
+                        complete <- complete + 1
+                        expectEveryCombination identify scan activeCSharp allSymbolSets source
+
+                // Otherwise the test would prove nothing.
+                Expect.isGreaterThan complete 300 "files scanned completely"
 
             testCase "all parses of a file share one time limit"
             <| fun () ->
-                // Each parse takes seconds, and 14 are needed.
-                let source =
-                    lines
-                        [
-                            for i in 1..12 do
-                                $"#if S{i} && !T{i} && !S{i + 1}\n#endif"
-                            inMethod ("var x = " + String.replicate 20 "a ? [" + "1;")
-                        ]
+                let body = inClass (String.replicate 5_000 "int M() => x!.Y(1, 2);\n")
 
-                let watch = Stopwatch.StartNew()
-                let result = CSharpScan.scan "src/A.cs" source
-                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 25.0) "time"
+                let timeOf source =
+                    let watch = Stopwatch.StartNew()
+                    CSharpScan.scan "src/A.cs" source |> ignore
+                    watch.Elapsed
+
+                timeOf body |> ignore
+                let one = max (timeOf body) (timeOf body)
+
+                // Enough for a few parses whatever the machine, but not for the 32 that are needed.
+                let directives = lines [ for i in 1..5 -> $"#if S{i}\n#endif\n" ]
+
+                let result =
+                    Scanning.scanWithin (4.0 * one) (CSharpScan.scanText "src/A.cs" (directives + body))
+
                 Expect.isTrue result.TimedOut "timed out"
                 Expect.isSome result.Skipped "reported"
+                Expect.isNonEmpty result.Occurrences "what the first parse found is kept"
 
             testCase "a file that makes the parser run forever is given up on"
             <| fun () ->
                 // Roslyn's time doubles with every level here: 20 levels take seconds, 200 never end.
                 let source = inMethod ("var x = " + String.replicate 200 "a ? [" + "1;")
-                Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped "skipped reason"
+                let watch = Stopwatch.StartNew()
+                let result = Scanning.scanWithin shortLimit (CSharpScan.scanText "src/A.cs" source)
+                Expect.isSome result.Skipped "skipped reason"
+                Expect.isTrue result.TimedOut "timed out"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 10.0) "given up on"
         ]

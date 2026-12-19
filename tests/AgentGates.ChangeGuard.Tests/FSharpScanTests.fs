@@ -5,6 +5,7 @@ open System.Diagnostics
 open System.Runtime.InteropServices
 open Expecto
 open AgentGates.ChangeGuard
+open AgentGates.ChangeGuard.Tests.HostileInput
 open AgentGates.ChangeGuard.Tests.Preprocessed
 
 let private scanText (source: string) = FSharpScan.scan "src/A.fs" source
@@ -651,35 +652,6 @@ let detailTests =
                     Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned completely"
                     Expect.hasLength (scanFor rule source) expected source
 
-            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
-            <| fun () ->
-                let random = Random 1
-                // Without the snippet: in F# it is the source text, with all branches.
-                let identify (o: Model.Occurrence) =
-                    o.RuleId, o.Location.StartLine, o.Location.StartColumn
-
-                let mutable complete = 0
-
-                for _ in 1..200 do
-                    let source = randomSource random
-
-                    if (scanText source).Skipped.IsNone then
-                        complete <- complete + 1
-
-                        let symbolSets =
-                            allSymbolSets
-                            |> List.collect (fun symbols ->
-                                [
-                                    symbols
-                                    "COMPILED" :: symbols
-                                    "INTERACTIVE" :: symbols
-                                    "COMPILED" :: "INTERACTIVE" :: symbols
-                                ])
-
-                        expectEveryCombination identify scanText activeFSharp symbolSets source
-
-                Expect.isGreaterThan complete 60 "files scanned completely"
-
             testCase "directives after other line ends than the compiler's are not silently passed"
             <| fun () ->
                 for lineEnd in [ "\r"; "\u0085"; "\u2028"; "\u2029"; "\u000B"; "\u000C" ] do
@@ -753,45 +725,14 @@ let detailTests =
                     Expect.equal (result.Skipped, result.Invalid, result.Occurrences) (None, None, []) text
         ]
 
-/// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.
 [<Tests>]
-let expensiveTests =
+let hostileInputTests =
     let repeat n (s: string) = String.replicate n s
 
-    testSequenced
+    oneAtATime "F#"
     <| testList
-        "F# scan limits"
+        "F# hostile input"
         [
-            testCase "a file of 5 000 lines is scanned quickly once the parser is loaded"
-            <| fun () ->
-                let source =
-                    String.Join(
-                        "\n",
-                        seq {
-                            "module Big"
-
-                            for i in 1..1_000 do
-                                $"/// Function {i}."
-                                $"let f{i} (x: int option) (names: string list) ="
-                                "    match x with"
-                                $"    | Some n when n > {i} -> names |> List.map (fun s -> s + string n) |> List.length"
-                                $"    | _ -> unbox {i}"
-                        }
-                    )
-
-                // The first scan also loads and compiles the parser, which happens once per run.
-                scanText "let x = 1" |> ignore
-                let watch = Stopwatch.StartNew()
-                Expect.hasLength (scanFor "CG021" source) 1_000 "every occurrence"
-
-                let budget =
-                    if RuntimeInformation.IsOSPlatform OSPlatform.Windows then
-                        3.0
-                    else
-                        1.0
-
-                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds budget) "fast"
-
             // A stack overflow cannot be caught: it would end the test run.
             for (name, source) in
                 [
@@ -842,16 +783,77 @@ let expensiveTests =
                     "the longest condition", "#if " + repeat 2_000_000 "!" + "A\nlet x = unbox 1\n#endif"
                 ] do
                 testCase $"#if in a hostile file takes bounded time and memory: {name}"
-                <| fun () ->
-                    let watch = Stopwatch.StartNew()
-                    let before = GC.GetTotalAllocatedBytes()
-                    scanText source |> ignore
-                    Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 30.0) "time"
-                    Expect.isLessThan (GC.GetTotalAllocatedBytes() - before) 8_000_000_000L "memory"
+                <| fun () -> expectBounded FSharpScan.scanText "src/A.fs" source |> ignore
+        ]
+
+/// One at a time: the first test measures time, the random files take ten times as long next to
+/// other tests, and the last test leaves a busy thread behind.
+[<Tests>]
+let sequencedTests =
+    testSequenced
+    <| testList
+        "F# scans one at a time"
+        [
+            testCase "a file of 5 000 lines is scanned quickly once the parser is loaded"
+            <| fun () ->
+                let source =
+                    String.Join(
+                        "\n",
+                        seq {
+                            "module Big"
+
+                            for i in 1..1_000 do
+                                $"/// Function {i}."
+                                $"let f{i} (x: int option) (names: string list) ="
+                                "    match x with"
+                                $"    | Some n when n > {i} -> names |> List.map (fun s -> s + string n) |> List.length"
+                                $"    | _ -> unbox {i}"
+                        }
+                    )
+
+                // The first scan also loads and compiles the parser, which happens once per run.
+                scanText "let x = 1" |> ignore
+                let watch = Stopwatch.StartNew()
+                Expect.hasLength (scanFor "CG021" source) 1_000 "every occurrence"
+
+                let budget =
+                    if RuntimeInformation.IsOSPlatform OSPlatform.Windows then
+                        3.0
+                    else
+                        1.0
+
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds budget) "fast"
+
+            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
+            <| fun () ->
+                let random = Random 1
+                // Without the snippet: in F# it is the source text, with all branches.
+                let identify (o: Model.Occurrence) =
+                    o.RuleId, o.Location.StartLine, o.Location.StartColumn
+
+                let mutable complete = 0
+
+                for _ in 1..200 do
+                    let source = randomSource random
+
+                    if (scanText source).Skipped.IsNone then
+                        complete <- complete + 1
+
+                        let symbolSets =
+                            allSymbolSets
+                            |> List.allPairs [ []; [ "COMPILED" ]; [ "INTERACTIVE" ]; [ "COMPILED"; "INTERACTIVE" ] ]
+                            |> List.map (fun (implicit, symbols) -> implicit @ symbols)
+
+                        expectEveryCombination identify scanText activeFSharp symbolSets source
+
+                Expect.isGreaterThan complete 60 "files scanned completely"
 
             testCase "a file that takes the parser too long is given up on"
             <| fun () ->
-                let result = scanText ("let x = " + repeat 100_000 "(" + "1")
+                let source = "let x = " + String.replicate 100_000 "(" + "1"
+                let watch = Stopwatch.StartNew()
+                let result = Scanning.scanWithin shortLimit (FSharpScan.scanText "src/A.fs" source)
                 Expect.isSome result.Skipped "skipped, not just invalid"
                 Expect.isTrue result.TimedOut "timed out"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 10.0) "given up on"
         ]

@@ -84,8 +84,12 @@ let expectEveryCombination
     let found = reported source
     let mutable possible = Set.empty
 
-    for symbols in symbolSets do
-        let compiled = reported (active symbols source)
+    // Most sets of symbols give the same text as another one.
+    for symbols, text in
+        symbolSets
+        |> List.map (fun symbols -> symbols, active symbols source)
+        |> List.distinctBy snd do
+        let compiled = reported text
 
         if not (Set.isSubset compiled found) then
             failwith $"missed %A{Set.difference compiled found} with %A{symbols} in:\n{source}"
