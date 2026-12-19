@@ -1,5 +1,23 @@
 # Decisions
 
+## ADR-011 — Every `#if` branch of a C# file is scanned (2026-12-19)
+Context: C# files were parsed with none and with all of the tested symbols defined, so code behind `#if A && !B` was neither scanned nor reported (ADR-009, M3 security review). Facts checked with experiments on Roslyn 5.13.0:
+- `#` may follow only white space on its line (`SyntaxFacts.IsWhitespace`); after code or a comment (`/**/#if`) it is error CS1040 in active code and plain text in inactive code. White space may follow `#`. The keyword takes no escapes, comments or other case. Lines end at '\n', '\r', U+0085, U+2028 and U+2029, not at '\v' or '\f'.
+- Roslyn defines no symbol by itself that we know of (tried: `DEBUG`, `TRACE`, `RELEASE`, `NET`, `NET10_0`, `CSHARP`, `SCRIPT` and others).
+- An identifier that reads as a boolean in any case (`True`, `FALSE`, `tr\u0075e`) is that constant, whatever is defined. `\u0041` is `A`. `@A` is an error.
+- `#define` and `#undef` override the symbols passed to the parser, from their line on, when their branch is compiled.
+- The tree lists the directives in inactive code as well.
+- Roslyn recurses without a guard in conditions: 1 000 000 parentheses or 660 000 `==` overflow a 256 MB stack and end the process. It does so for misplaced directives too (`class C { } #if (((`).
+Decision:
+- The choice of symbols is shared with F# in `Conditional.fs`, with the same limits (1 000 branches, 12 symbols for one branch, 16 parses). It works on a small condition type of its own.
+- `#define` and `#undef` are followed, not refused, because `#if X` / `#define Y` / `#endif` at the top of a file is common. After such a line the symbol stands for a condition on the outside symbols. A definition that depends on others can double in size each time; more than 10 000 nodes is CG000.
+- Every parse must see the same directives at the same offsets, including `#define` and `#undef`, and every line that starts like a conditional directive must be one of them. Then each stretch of text between two directives starts and ends outside strings and comments, whatever the symbols are, so what was seen holds for all sets of symbols.
+- After every parse, the branches Roslyn took are compared with the ones `Conditional.fs` expects. A difference is CG000. This also covers a symbol that Roslyn might define by itself. It does not check the branches that are taken to be unreachable; the random test does.
+- A condition with more than 2 000 operators and parentheses is refused before parsing (CG000), wherever it is on the line. More than 1 000 lines that start like `#if`, `#elif` or `#else` are refused as well, because Roslyn recurses once for each nested `#if`.
+- All parses of a file run on one parser thread with one limit of 20 s, together with the search for directives, the choice of symbols and the merging. What the finished parses found is kept after a timeout.
+- A test compares random files with what Roslyn compiles for every set of symbols.
+Consequences: a file with directives and a string or comment that has a line starting with `#if` is an error until `allow` entries exist (M6), as for F#. Every branch is seen, but not every combination of branches: a construct that is put together from several branches (`catch {`, `#if !A`, `Log();`, `#endif`, `#if B`, `Log();`, `#endif`, `}` is empty with only A defined) can be missed. This holds for F# as well. Deviation from plan: no.
+
 ## ADR-010 — Scanning F# with FCS (2026-12-19)
 Context: spike T3.1 on FSharp.Compiler.Service 43.13.405. `FSharpChecker.ParseFile` parses `.fs`, `.fsi` and `.fsx` from text with `FSharpParsingOptions` alone (no project, no type checking, no `#r` resolution). Measured: with `Async.RunSynchronously` it runs on a pool thread, where 20 000 nested lambdas overflow the stack; started with `Async.StartImmediateAsTask` it stays on the calling thread, and no input up to 2 MB overflowed a 256 MB stack. Deeply nested brackets, type arguments and lambdas take quadratic time (2 000 levels about 1 s, 20 000 more than 15 s).
 Decision:
@@ -22,7 +40,7 @@ Consequences: code that only an SDK before .NET 10 accepts (relaxed indentation)
 ## ADR-009 — Scanning hostile C# with Roslyn (2026-12-18)
 Context: Roslyn 5.13.0 (`Microsoft.CodeAnalysis.CSharp`, named by plan 01 §3) overflows the stack on deeply nested brackets: its lookahead for tuple and generic types (`ScanType`) has no recursion guard, and a stack overflow ends the process. Its lexer takes quadratic time on nested interpolated strings, and its parser exponential time on some short inputs (`a ? [a ? [` …: it doubles per level, and 200 levels never end) without reacting to its cancellation token.
 Decision: before parsing, count nesting on Roslyn's own tokens (so comments and strings cannot distort it) and refuse files with more than 2 000 open brackets (the C# compiler fails with CS8078 between 1 000 and 3 000), 10 000 brackets inside one interpolated string, 10 000 interpolated strings, or 200 interpolated strings inside one; parse on a background thread with a 256 MB stack and stop waiting after 20 s (.NET cannot stop the thread; it ends with the process), and scan no more files after 3 such timeouts in a run (the rest get CG000); walk the tree once with an explicit stack and do no work per occurrence that depends on tree depth. A refused file gets CG000. If a parser thread cannot be started, the run fails with exit 2. Lines are counted at '\n' only, like git, because Roslyn also ends lines at U+2028, U+0085 and a lone '\r'.
-Consequences: code the compiler accepts is far below the limits. A file with `#if` is parsed twice, with none and with all of the tested symbols defined; code that needs a mix (`A && !B`) is not seen. Deviation from plan: no.
+Consequences: code the compiler accepts is far below the limits. A file with `#if` was parsed twice, with none and with all of the tested symbols defined; ADR-011 replaces this. Deviation from plan: no.
 
 ## ADR-008 — When an occurrence is new; CG000 for unscanned files (2026-12-18)
 Context: plan 01 §3 calls an occurrence new when it is on an added line and its (rule, snippet) count grew. Deleting the body of a catch block creates an empty catch without adding a line. §7 asks for a "skipped large file" note without naming a rule.

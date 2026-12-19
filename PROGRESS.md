@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01, C# `#if` coverage (follow-up from the M3 security review), then M4 — Test integrity
-Status: not started
+Status: in review (branch `fix/csharp-conditional-coverage`, ADR-011)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -45,7 +45,7 @@ Status: not started
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
 
-- M3 security: C# `#if` branches that need a mix of symbols (`A && !B`) are not scanned and not reported (ADR-009). F# now covers every branch (ADR-010); do the same for C# before the first release.
+- C# `#if` coverage: a construct put together from several `#if` branches can be missed in C# and F#, because every branch is seen but not every combination (ADR-011).
 
 ## Notes for the next session
 - M4: `isInTestProject` in FSharpScan.fs is a stand-in for the `testProjects` globs (ADR-010); replace it.
