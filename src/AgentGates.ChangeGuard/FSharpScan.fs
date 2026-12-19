@@ -1097,104 +1097,31 @@ let private scanOnce (limit: TimeSpan) (path: string) (text: string) (symbols: s
 
 // ---- Conditional compilation ----
 
-/// Most `#if`, `#elif` and `#else` branches in a file.
-let private maxBranches = 1_000
+/// The directives in the form that the choice of symbols works on.
+let private toDirectives (directives: ConditionalDirectiveTrivia list) : Conditional.Directive list =
+    /// `!` is handled without recursion: a condition can consist of a million of them.
+    let rec convert isNegated condition =
+        let result value =
+            if isNegated then Conditional.Not value else value
 
-/// Most symbols that can decide about one branch; every combination of them may be tried.
-let private maxBranchSymbols = 12
-
-/// Most parses of one file.
-let private maxParses = 16
-
-/// What must hold for a branch to be compiled: conditions with their required values.
-type private Requirement = (IfDirectiveExpression * bool) list
-
-let rec private isTrue (symbols: Set<string>) (condition: IfDirectiveExpression) : bool =
-    match condition with
-    | IfDirectiveExpression.And(a, b) -> isTrue symbols a && isTrue symbols b
-    | IfDirectiveExpression.Or(a, b) -> isTrue symbols a || isTrue symbols b
-    | IfDirectiveExpression.Not a -> not (isTrue symbols a)
-    | IfDirectiveExpression.Ident name -> symbols.Contains name
-
-let private symbolsIn (requirement: Requirement) : Set<string> =
-    let rec collect found condition =
         match condition with
-        | IfDirectiveExpression.And(a, b)
-        | IfDirectiveExpression.Or(a, b) -> collect (collect found a) b
-        | IfDirectiveExpression.Not a -> collect found a
-        | IfDirectiveExpression.Ident name -> Set.add name found
+        | IfDirectiveExpression.Not a -> convert (not isNegated) a
+        | IfDirectiveExpression.And(a, b) -> result (Conditional.And(convert false a, convert false b))
+        | IfDirectiveExpression.Or(a, b) -> result (Conditional.Or(convert false a, convert false b))
+        | IfDirectiveExpression.Ident name -> result (Conditional.Symbol name)
 
-    requirement
-    |> List.fold (fun found (condition, _) -> collect found condition) Set.empty
+    directives
+    |> List.map (function
+        | ConditionalDirectiveTrivia.If(condition, _) -> Conditional.If(convert false condition)
+        | ConditionalDirectiveTrivia.Elif(condition, _) -> Conditional.Elif(convert false condition)
+        | ConditionalDirectiveTrivia.Else _ -> Conditional.Else
+        | ConditionalDirectiveTrivia.EndIf _ -> Conditional.EndIf)
 
-/// Every branch of the directives. The parser lists all of them, also those in inactive code.
-let private branches (directives: ConditionalDirectiveTrivia list) : Requirement list =
-    /// `around` is what the enclosing branches require, `before` that earlier branches were not taken.
-    let rec next directives (groups: struct (Requirement * Requirement) list) found =
-        match directives, groups with
-        | ConditionalDirectiveTrivia.If(condition, _) :: rest, _ ->
-            let around =
-                match groups with
-                | struct (_, current) :: _ -> current
-                | [] -> []
-
-            let branch = (condition, true) :: around
-            // Until the next #elif or #else, the last element of the pair is the current branch.
-            next rest (struct ((condition, false) :: around, branch) :: groups) (branch :: found)
-        | ConditionalDirectiveTrivia.Elif(condition, _) :: rest, struct (before, _) :: outer ->
-            let branch = (condition, true) :: before
-            next rest (struct ((condition, false) :: before, branch) :: outer) (branch :: found)
-        | ConditionalDirectiveTrivia.Else _ :: rest, struct (before, _) :: outer ->
-            next rest (struct (before, before) :: outer) (before :: found)
-        | ConditionalDirectiveTrivia.EndIf _ :: rest, _ :: outer -> next rest outer found
-        // Unbalanced directives are a syntax error.
-        | _ :: rest, [] -> next rest [] found
-        | [], _ -> List.rev found
-
-    next directives [] []
-
-/// Which symbols to define in each parse, so that every branch that can be compiled is seen in at
-/// least one; None when that takes too much. `usual` is only left undefined for branches that need it.
+/// Which symbols to define in each parse; None when that takes too much.
 let private configurations (usual: string) (directives: ConditionalDirectiveTrivia list) : Set<string> list option =
-    let all = branches directives
-    let plain = Set.singleton usual
-
-    let isSeen (configuration: Set<string>) (requirement: Requirement) =
-        requirement
-        |> List.forall (fun (condition, value) -> isTrue configuration condition = value)
-
-    /// Adds a configuration for each branch that none reaches yet.
-    let rec cover chosen remaining =
-        match remaining with
-        | _ when List.length chosen > maxParses -> None
-        | [] -> Some(List.rev chosen)
-        | requirement :: rest when chosen |> List.exists (fun c -> isSeen c requirement) -> cover chosen rest
-        | requirement :: rest ->
-            let symbols = Set.remove usual (symbolsIn requirement) |> Set.toArray
-
-            if symbols.Length > maxBranchSymbols then
-                None
-            else
-                Seq.allPairs [ plain; Set.empty ] (seq { 0 .. (1 <<< symbols.Length) - 1 })
-                |> Seq.map (fun (start, bits) ->
-                    symbols
-                    |> Seq.indexed
-                    |> Seq.filter (fun (i, _) -> bits &&& (1 <<< i) <> 0)
-                    |> Seq.fold (fun defined (_, symbol) -> Set.add symbol defined) start)
-                |> Seq.tryFind (fun configuration -> isSeen configuration requirement)
-                |> function
-                    | Some configuration -> cover (configuration :: chosen) rest
-                    // No project can compile this branch.
-                    | None -> cover chosen rest
-
-    if all.IsEmpty then
-        Some [ plain ]
-    elif all.Length > maxBranches then
-        None
-    else
-        let everything = all |> Seq.map symbolsIn |> Set.unionMany |> Set.add usual
-        // With everything defined, one more parse usually covers the rest.
-        cover (List.distinct [ everything; plain ]) all
+    toDirectives directives
+    |> Conditional.branches
+    |> Option.bind (Conditional.configurations (Set.singleton usual))
 
 /// The lines of the directives the parser saw.
 let private linesOf (directives: ConditionalDirectiveTrivia list) : int list =

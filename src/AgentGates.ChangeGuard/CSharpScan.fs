@@ -287,10 +287,21 @@ let rec private directives (token: SyntaxToken) : SyntaxNode seq =
 
 // ---- Walking ----
 
-/// Walks the tree once. Returns the raw occurrences and every token, both in source order.
-let private walk (root: SyntaxNode) : List<Found> * List<SyntaxToken> =
+/// What one walk over the tree finds, all in source order.
+type private Contents =
+    {
+        Found: List<Found>
+        Tokens: List<SyntaxToken>
+        /// `#if`, `#elif`, `#else`, `#endif`, `#define` and `#undef`, also in inactive code, but not
+        /// misplaced ones, which the compiler rejects.
+        Conditionals: List<DirectiveTriviaSyntax>
+    }
+
+/// Walks the tree once.
+let private walk (root: SyntaxNode) : Contents =
     let found = List<Found>()
     let tokens = List<SyntaxToken>()
+    let conditionals = List<DirectiveTriviaSyntax>()
     let pending = Stack<struct (SyntaxNodeOrToken * string)>()
 
     let report symbol results =
@@ -315,6 +326,14 @@ let private walk (root: SyntaxNode) : List<Found> * List<SyntaxToken> =
             for d in directives token do
                 report scope (directiveRules d)
 
+                match d with
+                | :? ConditionalDirectiveTriviaSyntax
+                | :? ElseDirectiveTriviaSyntax
+                | :? EndIfDirectiveTriviaSyntax
+                | :? DefineDirectiveTriviaSyntax
+                | :? UndefDirectiveTriviaSyntax -> conditionals.Add(d :?> DirectiveTriviaSyntax)
+                | _ -> ()
+
             if token.Span.Length > 0 then
                 tokens.Add token
         else
@@ -330,7 +349,11 @@ let private walk (root: SyntaxNode) : List<Found> * List<SyntaxToken> =
             for child in node.ChildNodesAndTokens().Reverse() do
                 pending.Push(struct (child, scope))
 
-    found, tokens
+    {
+        Found = found
+        Tokens = tokens
+        Conditionals = conditionals
+    }
 
 // ---- Nesting limits ----
 
@@ -400,11 +423,16 @@ let private nestsTooDeeply (text: string) (options: CSharpParseOptions) : bool =
             || insideToken > maxInterpolatedBrackets
             || (isInterpolated && interpolationStarts token.Text > maxNestedInterpolations)))
 
-/// Scans one parse of the text. Also says whether the parser gave up on part of it.
-let private scanParsed (path: string) (text: string) (options: CSharpParseOptions) : Occurrence list * bool =
+/// Scans one parse of the text. The directives are None when the parser gave up on part of it.
+let private scanParsed
+    (path: string)
+    (text: string)
+    (options: CSharpParseOptions)
+    : Occurrence list * DirectiveTriviaSyntax list option =
     let tree = CSharpSyntaxTree.ParseText(text, options)
     let root = tree.GetRoot()
-    let found, tokens = walk root
+    let contents = walk root
+    let tokens = contents.Tokens
     let starts = lineStarts text
     let intern = interner ()
 
@@ -455,7 +483,7 @@ let private scanParsed (path: string) (text: string) (options: CSharpParseOption
 
     let occurrences =
         [
-            for f in found do
+            for f in contents.Found do
                 {
                     RuleId = f.RuleId
                     Location = locate path starts f.Anchor.Start f.Anchor.End
@@ -471,79 +499,242 @@ let private scanParsed (path: string) (text: string) (options: CSharpParseOption
         root.ContainsDiagnostics
         && tree.GetDiagnostics() |> Seq.exists (fun d -> d.Id = "CS8078")
 
-    occurrences, gaveUp
+    occurrences,
+    (if gaveUp then
+         None
+     else
+         Some(List.ofSeq contents.Conditionals))
 
-/// How much of a file one parse covered.
+// ---- Conditional compilation ----
+
+/// Most operators and parentheses in one condition. Roslyn recurses for each of them without a
+/// guard, so a long condition would end the process with a stack overflow.
+let private maxConditionOperators = 2_000
+
+/// What the text alone says about its directives, before it is safe to parse.
+type private Marks =
+    {
+        /// The offset of every '#' that the compiler would read as `#if`, `#elif`, `#else` or
+        /// `#endif` if the line is not inside a string or comment.
+        Offsets: int list
+        /// Whether a condition has more than `maxConditionOperators`.
+        HasLongCondition: bool
+        Branches: int
+    }
+
+/// Finds directives by text. Line ends and white space are Roslyn's, not .NET's. Roslyn accepts
+/// nothing else before or after '#', and no escapes in the keyword.
+let private conditionalMarks (text: string) : Marks =
+    let offsets = List<int>()
+    let mutable branches = 0
+    let mutable atLineStart = true
+    let mutable inCondition = false
+    let mutable operators = 0
+    let mutable hasLongCondition = false
+
+    /// The keyword after the '#' at this offset.
+    let keywordAt hash =
+        let mutable start = hash + 1
+
+        while start < text.Length && SyntaxFacts.IsWhitespace text[start] do
+            start <- start + 1
+
+        [ "if"; "elif"; "else"; "endif" ]
+        |> List.tryFind (fun keyword ->
+            let next = start + keyword.Length
+
+            String.CompareOrdinal(text, start, keyword, 0, keyword.Length) = 0
+            // `#iframe` is no directive.
+            && (next >= text.Length
+                || not (Char.IsAsciiLetterOrDigit text[next] || text[next] = '_')))
+
+    for i in 0 .. text.Length - 1 do
+        match text[i] with
+        | c when SyntaxFacts.IsNewLine c ->
+            atLineStart <- true
+            inCondition <- false
+            operators <- 0
+        | '#' ->
+            match keywordAt i with
+            | Some keyword ->
+                // Roslyn also reads the condition of a misplaced directive, after code or a comment.
+                inCondition <- inCondition || keyword = "if" || keyword = "elif"
+
+                if atLineStart then
+                    offsets.Add i
+
+                    if keyword <> "endif" then
+                        branches <- branches + 1
+            | None -> ()
+
+            atLineStart <- false
+        | '('
+        | '!'
+        | '='
+        | '&'
+        | '|' ->
+            atLineStart <- false
+
+            if inCondition then
+                operators <- operators + 1
+                hasLongCondition <- hasLongCondition || operators > maxConditionOperators
+        | c -> atLineStart <- atLineStart && SyntaxFacts.IsWhitespace c
+
+    {
+        Offsets = List.ofSeq offsets
+        HasLongCondition = hasLongCondition
+        Branches = branches
+    }
+
+let rec private toCondition (expression: ExpressionSyntax) : Conditional.Condition =
+    match expression with
+    | :? ParenthesizedExpressionSyntax as p -> toCondition p.Expression
+    | :? PrefixUnaryExpressionSyntax as n -> Conditional.Not(toCondition n.Operand)
+    | :? BinaryExpressionSyntax as b ->
+        let operands = toCondition b.Left, toCondition b.Right
+
+        match b.Kind() with
+        | SyntaxKind.LogicalAndExpression -> Conditional.And operands
+        | SyntaxKind.LogicalOrExpression -> Conditional.Or operands
+        | SyntaxKind.EqualsExpression -> Conditional.Equal operands
+        | _ -> Conditional.Not(Conditional.Equal operands)
+    | :? IdentifierNameSyntax as name ->
+        // Roslyn reads `True` or an escaped `true` as the literal, whatever is defined.
+        match Boolean.TryParse name.Identifier.ValueText with
+        | true, value -> Conditional.Constant value
+        // A missing operand. The compiler rejects the file, also when the directive is inactive.
+        | _ when name.Identifier.ValueText = "" -> Conditional.Constant false
+        | _ -> Conditional.Symbol name.Identifier.ValueText
+    | e -> Conditional.Constant(e.IsKind SyntaxKind.TrueLiteralExpression)
+
+let private toDirective (directive: DirectiveTriviaSyntax) : Conditional.Directive =
+    match directive with
+    | :? IfDirectiveTriviaSyntax as d -> Conditional.If(toCondition d.Condition)
+    | :? ElifDirectiveTriviaSyntax as d -> Conditional.Elif(toCondition d.Condition)
+    | :? ElseDirectiveTriviaSyntax -> Conditional.Else
+    | :? DefineDirectiveTriviaSyntax as d -> Conditional.Define d.Name.ValueText
+    | :? UndefDirectiveTriviaSyntax as d -> Conditional.Undefine d.Name.ValueText
+    | _ -> Conditional.EndIf
+
+/// Which directives a parse saw, and where.
+let private positions (directives: DirectiveTriviaSyntax list) =
+    directives |> List.map (fun d -> struct (d.HashToken.SpanStart, d.Kind()))
+
+/// For every branch, whether Roslyn compiled it.
+let private branchesTaken (directives: DirectiveTriviaSyntax list) : bool list =
+    directives
+    |> List.choose (function
+        | :? BranchingDirectiveTriviaSyntax as d -> Some d.BranchTaken
+        | _ -> None)
+
+// ---- Scanning ----
+
+/// How much of a file was covered.
 type private Outcome =
     | Complete
     | TooDeep
+    | TooManyBranches
+    | HiddenDirectives
     | TimedOut
 
-let private scanOnce (path: string) (text: string) (symbols: string list) : Occurrence list * Outcome =
-    let options =
-        CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
+/// Scans a file with every set of symbols that is needed to see all its branches. `report` gets
+/// the occurrences of each parse.
+let private scanAll (path: string) (text: string) (hasTime: unit -> bool) (report: Occurrence list -> unit) : Outcome =
+    let marks = conditionalMarks text
 
-    onParserThread parseTimeout (fun () ->
+    /// Reports the occurrences of one parse and returns its directives; None when it was not complete.
+    let parse (symbols: Set<string>) =
+        let options =
+            CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
+
         if nestsTooDeeply text options then
-            [], true
-        else
-            scanParsed path text options)
-    |> Option.map (fun (occurrences, gaveUp) -> occurrences, (if gaveUp then TooDeep else Complete))
-    |> Option.defaultValue ([], TimedOut)
-
-/// Every symbol tested by an `#if` or `#elif`, including nested ones in inactive code, which Roslyn
-/// does not parse. White space and identifiers follow Roslyn's rules, not .NET's.
-let private conditionalSymbols (text: string) : string list =
-    let afterSpace (line: string) =
-        match line |> Seq.tryFindIndex (SyntaxFacts.IsWhitespace >> not) with
-        | Some i -> line.Substring i
-        | None -> ""
-
-    let condition (line: string) =
-        let line = afterSpace line
-
-        if line.StartsWith '#' then
-            let directive = afterSpace (line.Substring 1)
-
-            [ "if"; "elif" ]
-            |> List.tryFind (fun keyword -> directive.StartsWith(keyword, StringComparison.Ordinal))
-            |> Option.map (fun keyword -> directive.Substring keyword.Length)
-        else
             None
+        else
+            let occurrences, directives = scanParsed path text options
+            report occurrences
+            directives
 
-    if not (text.Contains '#') then
-        []
+    /// Whether a parse saw the same directives as the first one, and compiled the branches that it
+    /// should. Otherwise a string or comment that starts in one branch may hide directives, and with
+    /// them code, for some symbols only; then the branches say nothing about what has been seen.
+    let isAsExpected first branches symbols directives =
+        positions directives = positions first
+        // Also compares this module's reading of the conditions with Roslyn's.
+        && branchesTaken directives = List.map (Conditional.isCompiled symbols) branches
+
+    /// Scans with the remaining sets of symbols, given the directives of the first parse.
+    let rec scanRest first branches configurations =
+        match configurations with
+        | [] -> Complete
+        | _ when not (hasTime ()) -> TimedOut
+        | symbols :: rest ->
+            match parse symbols with
+            | None -> TooDeep
+            | Some directives ->
+                if isAsExpected first branches symbols directives then
+                    scanRest first branches rest
+                else
+                    HiddenDirectives
+
+    if marks.HasLongCondition then
+        TooDeep
+    // Also bounds Roslyn's recursion, one level for each nested `#if`.
+    elif marks.Branches > Conditional.maxBranches then
+        TooManyBranches
     else
-        text.Split('\n', '\r', '\u0085', '\u2028', '\u2029')
-        |> Seq.choose condition
-        |> Seq.collect SyntaxFactory.ParseTokens
-        |> Seq.filter (fun token -> token.IsKind SyntaxKind.IdentifierToken)
-        |> Seq.map (fun token -> token.ValueText)
-        |> Seq.distinct
-        |> List.ofSeq
+        match parse Set.empty with
+        | None -> TooDeep
+        | Some directives ->
+            let isBranching =
+                directives |> List.exists (fun d -> d :? ConditionalDirectiveTriviaSyntax)
 
-/// Scans a C# source text for CG001, CG002 and CG010–CG015. Text behind `#if` is scanned twice,
-/// with none and with all of the tested symbols defined, so both sides of a simple condition are seen.
+            let seen = directives |> Seq.map (fun d -> d.HashToken.SpanStart) |> HashSet
+
+            // Up to the first directive the text reads the same for all symbols. So without any,
+            // text that looks like one is in a string or comment, or does not compile.
+            if not isBranching then
+                Complete
+            elif not (List.forall seen.Contains marks.Offsets) then
+                HiddenDirectives
+            else
+                let plan =
+                    directives
+                    |> List.map toDirective
+                    |> Conditional.branches
+                    |> Option.bind (fun branches ->
+                        Conditional.configurations Set.empty branches
+                        |> Option.map (fun configurations -> branches, configurations))
+
+                match plan with
+                | None -> TooManyBranches
+                | Some(branches, _) when not (isAsExpected directives branches Set.empty directives) -> HiddenDirectives
+                | Some(branches, configurations) ->
+                    configurations
+                    |> List.filter (fun symbols -> not symbols.IsEmpty)
+                    |> scanRest directives branches
+
+/// Scans a C# source text for CG001, CG002 and CG010–CG015. Text with `#if` is scanned several
+/// times with different symbols defined, so that every branch is seen.
 let scan: Scanner =
     fun path text ->
-        let occurrences, outcome =
-            match scanOnce path text [] with
-            | plain, Complete ->
-                match onParserThread parseTimeout (fun () -> conditionalSymbols text) with
-                | None -> plain, TimedOut
-                | Some [] -> plain, Complete
-                | Some symbols ->
-                    let defined, outcome = scanOnce path text symbols
-                    merge plain defined, outcome
-            // A file that was refused is not looked at further: its text may be hostile to the lexer.
-            | refused -> refused
+        let watch = Diagnostics.Stopwatch.StartNew()
+        // Kept outside the thread, so that a scan that takes too long still gives what it found.
+        let found = ref []
+
+        let outcome =
+            onParserThread parseTimeout (fun () ->
+                scanAll path text (fun () -> watch.Elapsed < parseTimeout) (fun occurrences ->
+                    found.Value <- merge found.Value occurrences))
+            |> Option.defaultValue TimedOut
 
         {
-            Occurrences = occurrences
+            Occurrences = found.Value
             Skipped =
                 match outcome with
                 | Complete -> None
                 | TooDeep -> Some "code is nested too deeply to parse; not scanned completely"
+                | TooManyBranches -> Some "too many combinations of #if symbols; not scanned completely"
+                | HiddenDirectives -> Some "a string or comment contains #if directives; not scanned completely"
                 | TimedOut -> Some "code takes too long to parse; not scanned completely"
             Invalid = None
             TimedOut = (outcome = TimedOut)

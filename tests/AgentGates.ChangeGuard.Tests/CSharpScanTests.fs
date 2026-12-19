@@ -3,6 +3,9 @@ module AgentGates.ChangeGuard.Tests.CSharpScanTests
 open System
 open System.Diagnostics
 open Expecto
+open Microsoft.CodeAnalysis
+open Microsoft.CodeAnalysis.CSharp
+open Microsoft.CodeAnalysis.CSharp.Syntax
 open AgentGates.ChangeGuard
 
 let private scanFor (rule: string) (source: string) =
@@ -303,6 +306,321 @@ let detailTests =
                 Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped "skipped reason"
         ]
 
+let private lines (parts: string list) = String.Join("\n", parts)
+
+/// Checks that a file is scanned completely, with CG010 exactly on these lines.
+let private scansLines (expected: int list) (name: string) (source: string) =
+    let result = CSharpScan.scan "src/A.cs" source
+    Expect.isNone result.Skipped name
+    let found = result.Occurrences |> List.filter (fun o -> o.RuleId = "CG010")
+    Expect.equal (found |> List.map (fun o -> o.Location.StartLine)) expected name
+
+/// The lines with `x!` that the compiler sees with these symbols; None when it rejects the file.
+let private compiledLines (source: string) (symbols: string list) : Set<int> option =
+    let options =
+        CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
+
+    let tree = CSharpSyntaxTree.ParseText(source, options)
+
+    if
+        tree.GetDiagnostics()
+        |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error)
+    then
+        None
+    else
+        tree.GetRoot().DescendantNodes()
+        |> Seq.filter (fun n -> n.IsKind SyntaxKind.SuppressNullableWarningExpression)
+        |> Seq.map (fun n -> tree.GetLineSpan(n.Span).StartLinePosition.Line + 1)
+        |> Set.ofSeq
+        |> Some
+
+/// A random file with nested directives, and with strings and comments that may span them.
+let private randomSource (random: Random) : string =
+    let pick (items: 'T list) = items[random.Next items.Length]
+
+    let rec condition depth =
+        match (if depth = 0 then 0 else random.Next 7) with
+        | 1 -> $"!{condition (depth - 1)}"
+        | 2 -> $"({condition (depth - 1)} && {condition (depth - 1)})"
+        | 3 -> $"({condition (depth - 1)} || {condition (depth - 1)})"
+        | 4 -> $"({condition (depth - 1)} == {condition (depth - 1)})"
+        | 5 -> $"({condition (depth - 1)} != {condition (depth - 1)})"
+        | _ -> pick [ "A"; "B"; "C"; "A"; "B"; "C"; "true"; "False"; "\\u0041" ]
+
+    let rec block (piece: unit -> string) depth : string list =
+        [
+            for _ in 1 .. random.Next(1, 4) do
+                if depth = 0 || random.Next 2 = 0 then
+                    piece ()
+                else
+                    "#if " + condition 2
+                    yield! block piece (depth - 1)
+
+                    if random.Next 3 = 0 then
+                        " # elif " + condition 2
+                        yield! block piece (depth - 1)
+
+                    if random.Next 2 = 0 then
+                        "#else"
+                        yield! block piece (depth - 1)
+
+                    "#endif"
+        ]
+
+    let symbolLine () =
+        pick [ "#define "; "#undef "; "//" ] + pick [ "A"; "B"; "C" ]
+
+    let mutable fields = 0
+
+    let field () =
+        fields <- fields + 1
+
+        match random.Next 24 with
+        | 0 -> "/*"
+        | 1 -> "*/"
+        | 2 -> $"string s{fields} = @\""
+        | 3 -> "\";"
+        | 4 -> $"/**/ object f{fields} = x!; /*"
+        | _ -> $"object f{fields} = x!;"
+
+    lines (block symbolLine 2 @ [ "class K {" ] @ block field 3 @ [ "}" ])
+
+[<Tests>]
+let conditionalTests =
+    let code = "class A { int M() => x!; }"
+
+    testList
+        "C# conditional compilation"
+        [
+            for (name, source, expected) in
+                [
+                    "a mix of defined and undefined", [ "#if A && !B"; code; "#endif" ], [ 2 ]
+                    "the other way around", [ "#if !A && B"; code; "#endif" ], [ 2 ]
+                    "elif", [ "#if A"; "#elif B"; code; "#endif" ], [ 3 ]
+                    "else after elif", [ "#if !A"; "#elif B"; "#else"; code; "#endif" ], [ 4 ]
+                    "nested with opposite conditions", [ "#if A"; "#if !B"; code; "#endif"; "#endif" ], [ 3 ]
+                    "every branch once",
+                    [ "#if A && !B"; code; "#elif B"; code; "#else"; code; "#endif"; code ],
+                    [ 2; 4; 6; 8 ]
+                    "equality", [ "#if A == B"; "#elif A != true"; code; "#endif" ], [ 3 ]
+                    "inequality", [ "#if (A != B) && B"; code; "#endif" ], [ 2 ]
+                    "literals", [ "#if A && true && !false && !B"; code; "#endif" ], [ 2 ]
+                    "escaped symbols", [ "#if \\u0041 && !A"; ")))"; "#elif A && !\\u0042"; code; "#endif" ], [ 4 ]
+                    "a keyword as a symbol", [ "#if class && !A"; code; "#endif" ], [ 2 ]
+                    // The compiler reads an identifier like `True` as a literal, not as a symbol.
+                    "a literal in another case",
+                    [ "#if True && !FALSE && tr\\u0075e && A && !B"; code; "#endif" ],
+                    [ 2 ]
+                    "a branch that only a literal in another case rules out",
+                    [ "#if !True"; ")))"; "#endif"; code ],
+                    [ 4 ]
+                    "a branch that no set reaches", [ "#if A && !A"; "\" /* )))"; "#endif"; code ], [ 4 ]
+                    "a missing condition", [ "#if A && !A"; "#if"; "#endif"; "#endif"; code ], [ 5 ]
+                    "white space around '#'", [ "\u00A0#\u2003if A && !B"; code; "\t# endif" ], [ 2 ]
+                ] do
+                testCase $"every reachable branch is scanned: {name}"
+                <| fun () -> scansLines expected name (lines source)
+
+            for (name, source, expected) in
+                [
+                    "a defined symbol", [ "#define A"; "#if A && !B"; code; "#endif" ], [ 3 ]
+                    "a branch that #define rules out", [ "#define A"; "#if !A"; ")))"; "#endif"; code ], [ 5 ]
+                    "a branch that #undef rules out", [ "#undef A"; "#if A"; ")))"; "#else"; code; "#endif" ], [ 5 ]
+                    "#define after #undef", [ "#undef A"; "#define A"; "#if A && !B"; code; "#endif" ], [ 4 ]
+                    "a condition before the #define",
+                    [ "#if !A && B"; "#define A"; "#endif"; "#if A && B"; code; "#endif" ],
+                    [ 5 ]
+                    "#define in a branch", [ "#if A && !B"; "#define C"; "#endif"; "#if C"; code; "#endif" ], [ 5 ]
+                    "#undef in a branch",
+                    [
+                        "#if A"
+                        "#undef B"
+                        "#endif"
+                        "#if !A && B"
+                        code
+                        "#elif B"
+                        ")))"
+                        "#endif"
+                    ],
+                    [ 5 ]
+                    "a chain of definitions",
+                    [
+                        "#if A && !B"
+                        "#define C"
+                        "#else"
+                        "#undef C"
+                        "#endif"
+                        "#if C"
+                        "#define D"
+                        "#endif"
+                        "#if D && !E"
+                        code
+                        "#endif"
+                    ],
+                    [ 10 ]
+                    "an escaped name", [ "#undef \\u0041"; "#if A"; ")))"; "#endif"; code ], [ 5 ]
+                    "#define in a comment", [ "/*"; "#define A"; "*/"; "#if !A && B"; code; "#endif" ], [ 5 ]
+                    "defining a literal has no effect",
+                    [ "#define False"; "#if False"; ")))"; "#elif A && !B"; code; "#endif" ],
+                    [ 5 ]
+                ] do
+                testCase $"#define and #undef in the file are followed: {name}"
+                <| fun () -> scansLines expected name (lines source)
+
+            for (name, source) in
+                [
+                    "a comment and a string",
+                    [
+                        "#if !A"
+                        "/*"
+                        "#endif"
+                        "#if A && B"
+                        "/* \" "
+                        "#endif"
+                        code
+                        "#if A && B"
+                        "*/"
+                        "#endif"
+                        "#if !A"
+                        "*/"
+                        "#endif"
+                    ]
+                    // Code with only A defined, but in a comment with both or none of A and B.
+                    "a comment in every parse that is needed",
+                    [
+                        "#if (A && B) || (!A && !B)"
+                        "/*"
+                        "#endif"
+                        code
+                        "#if (A && B) || (!A && !B)"
+                        "*/"
+                        "#endif"
+                    ]
+                    "a verbatim string",
+                    [
+                        "#if A == B"
+                        "class S { string s = @\""
+                        "#endif"
+                        code
+                        "#if A == B"
+                        "\"; }"
+                        "#endif"
+                    ]
+                    "a raw string",
+                    [
+                        "#if A == B"
+                        "class S { string s = \"\"\""
+                        "#endif"
+                        code
+                        "#if A == B"
+                        "\"\"\"; }"
+                        "#endif"
+                    ]
+                    // If the comment were taken for a definition, `A && !B` would look unreachable.
+                    "a #define in a comment in a branch",
+                    [ "#if A"; "/*"; "#define B"; "*/"; "#endif"; "#if A && !B"; code; "#endif" ]
+                ] do
+                testCase $"directives hidden for some symbols are an error: {name}"
+                <| fun () -> Expect.isSome (CSharpScan.scan "src/A.cs" (lines source)).Skipped "not silently passed"
+
+            testCase "hidden directives are recognized after every line end and white space"
+            <| fun () ->
+                for newLine in [ "\n"; "\r"; "\r\n"; "\u0085"; "\u2028"; "\u2029" ] do
+                    for (before, after) in [ "", ""; " \t", " "; "\uFEFF", "\u00A0"; "\u001A\u000B", "\u3000\u000C" ] do
+                        let hash = before + "#" + after
+
+                        let source =
+                            String.Join(
+                                newLine,
+                                [ "#if A == B"; "/*"; $"{hash}endif"; code; $"{hash}if A == B"; "*/"; "#endif" ]
+                            )
+
+                        Expect.isSome (CSharpScan.scan "src/A.cs" source).Skipped $"%A{newLine} %A{hash}"
+
+            testCase "text like a directive in a string or comment is ignored in a file without directives"
+            <| fun () ->
+                let source =
+                    "/*\n#if A\n*/\nclass C { string s = @\"\n#if B && !C\n#endif\n\"; int M() => x!; }"
+
+                scansLines [ 7 ] "scanned" source
+
+            testCase "a selector or word that starts like a directive is not one"
+            <| fun () ->
+                let source =
+                    lines
+                        [
+                            "#if A && !B"
+                            code
+                            "#endif"
+                            "class S { string s = @\""
+                            "#iframe { }"
+                            "\"; }"
+                        ]
+
+                scansLines [ 2 ] "scanned" source
+
+            testCase "too many #if combinations are an error"
+            <| fun () ->
+                let all = [ for i in 1..40 -> $"S{i}" ]
+
+                let branch i =
+                    let others = all |> List.filter ((<>) $"S{i}") |> List.truncate 11
+                    let condition = String.Join(" && ", $"S{i}" :: (others |> List.map ((+) "!")))
+                    $"#if {condition}\n#endif"
+
+                let skipped source =
+                    (CSharpScan.scan "src/A.cs" source).Skipped
+
+                Expect.isSome (skipped (lines [ for i in 1..40 -> branch i ])) "many parses"
+                Expect.isNone (skipped (lines [ for i in 1..10 -> branch i ])) "a few parses"
+
+                let condition =
+                    String.Join(" && ", all |> List.mapi (fun i s -> if i % 2 = 0 then s else "!" + s))
+
+                Expect.isSome (skipped $"#if {condition}\n#endif") "many symbols"
+                Expect.isSome (skipped (String.replicate 1_001 "#if A\n#endif\n")) "many branches"
+                Expect.isNone (skipped (String.replicate 1_000 "#if A\n#endif\n")) "the most branches"
+
+            testCase "a random file is scanned as every set of symbols compiles it, or is an error"
+            <| fun () ->
+                let random = Random 1
+                let mutable complete = 0
+                let mutable compiled = 0
+
+                for _ in 1..1_500 do
+                    let source = randomSource random
+                    let result = CSharpScan.scan "src/A.cs" source
+
+                    if result.Skipped.IsNone then
+                        complete <- complete + 1
+
+                        let found =
+                            result.Occurrences |> Seq.map (fun o -> o.Location.StartLine) |> Set.ofSeq
+
+                        for symbols in
+                            [
+                                []
+                                [ "A" ]
+                                [ "B" ]
+                                [ "C" ]
+                                [ "A"; "B" ]
+                                [ "A"; "C" ]
+                                [ "B"; "C" ]
+                                [ "A"; "B"; "C" ]
+                            ] do
+                            match compiledLines source symbols with
+                            | None -> ()
+                            | Some expected ->
+                                compiled <- compiled + 1
+
+                                if not (Set.isSubset expected found) then
+                                    failtest $"missed %A{Set.difference expected found} with %A{symbols} in:\n{source}"
+
+                // Otherwise the test would prove nothing.
+                Expect.isGreaterThan complete 300 "files scanned completely"
+                Expect.isGreaterThan compiled 1_000 "sets of symbols that compile"
+        ]
+
 /// Expensive inputs run one at a time. The last one leaves a busy thread behind, so it must stay last.
 [<Tests>]
 let expensiveTests =
@@ -327,6 +645,105 @@ let expensiveTests =
 
                     CSharpScan.scan "src/A.cs" (inMethod ("var x = " + String.replicate levels opening + "1;"))
                     |> ignore
+
+            // A stack overflow cannot be caught: it would end the test run.
+            for (name, source) in
+                [
+                    let repeat n (s: string) = String.replicate n s
+
+                    let after condition =
+                        $"#if {condition}\nclass A {{ int M() => x!; }}\n#endif"
+
+                    "negations", after (repeat 1_900_000 "!" + "A")
+                    "open parentheses", after (repeat 1_900_000 "(" + "A")
+                    "parentheses", after (repeat 900_000 "(" + "A" + repeat 900_000 ")")
+                    "conjunctions", after (repeat 600_000 "A&&" + "B")
+                    "equalities", after (repeat 600_000 "A==" + "B")
+                    "equalities without operands", after (repeat 900_000 "==")
+                    "parentheses in elif", "#if A\n#elif " + repeat 1_900_000 "(" + "\n#endif"
+                    "parentheses after code", "class C { } #if " + repeat 1_900_000 "("
+                    "parentheses in inactive code", "#if A\n#if " + repeat 1_900_000 "("
+                    "nested directives", repeat 150_000 "#if A\n" + repeat 120_000 "#endif\n"
+                    "nested directives without an end", repeat 480_000 "#if\n"
+                    "elif", "#if A\n" + repeat 240_000 "#elif B\n"
+                    "regions", "#if !A\n" + repeat 240_000 "#region\n" + "#endif"
+
+                    "definitions",
+                    "#if A\n"
+                    + repeat 95_000 "#define B\n#undef B\n"
+                    + "#endif\n#if B && !C\n#endif"
+                    // Each definition doubles the size of the condition when it is written out.
+                    "definitions that build on each other",
+                    lines
+                        [
+                            for i in 1..60 -> $"#if B{i} != !B{i}\n#define B{i + 1}\n#endif\n#if B{i + 1} && !A\n#endif"
+                        ]
+
+                    "deep conditions that build on each other",
+                    repeat 900 ("#if " + repeat 450 "!(A==" + "\n#define A\n#endif\n")
+                    // Every set of symbols is tried for every one of these branches.
+                    "branches that no set reaches",
+                    repeat
+                        500
+                        ("#if A&&!A&&("
+                         + String.Join("||", [ for i in 1..600 -> $"S{i % 11}" ])
+                         + ")\n#endif\n")
+
+                    "marks on one line", "// " + repeat 900_000 "# "
+                    "marks with white space", "//" + repeat 10_000 ("#" + repeat 180 " ")
+
+                    "many symbols",
+                    lines
+                        [
+                            for i in 1..900 ->
+                                "#if "
+                                + String.Join("|", [ for j in 1..200 -> $"|S{i}_{j}" ]).Substring(1)
+                                + "\n#endif"
+                        ]
+
+                    "occurrences in every parse",
+                    lines
+                        [
+                            for i in 1..12 do
+                                $"#if S{i} && !T{i} && !S{i + 1}\n#endif"
+                            inMethod (repeat 60_000 "x!.Y();\n")
+                        ]
+                ] do
+                testCase $"#if in a hostile file takes bounded time and memory: {name}"
+                <| fun () ->
+                    let watch = Stopwatch.StartNew()
+                    let before = GC.GetTotalAllocatedBytes()
+                    CSharpScan.scan "src/A.cs" source |> ignore
+                    // All parses together have 20 s.
+                    Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 25.0) "time"
+                    Expect.isLessThan (GC.GetTotalAllocatedBytes() - before) 8_000_000_000L "memory"
+
+            testCase "what the first parse found is kept when a later one gives up"
+            <| fun () ->
+                let deep = inMethod ("var x = " + String.replicate 1_900_000 "!" + "a;")
+
+                let result =
+                    CSharpScan.scan "src/A.cs" $"class A {{ int M() => x!; }}\n#if A\n{deep}\n#endif"
+
+                Expect.isSome result.Skipped "not complete"
+                Expect.hasLength result.Occurrences 1 "the first parse"
+
+            testCase "all parses of a file share one time limit"
+            <| fun () ->
+                // Each parse takes seconds, and 14 are needed.
+                let source =
+                    lines
+                        [
+                            for i in 1..12 do
+                                $"#if S{i} && !T{i} && !S{i + 1}\n#endif"
+                            inMethod ("var x = " + String.replicate 20 "a ? [" + "1;")
+                        ]
+
+                let watch = Stopwatch.StartNew()
+                let result = CSharpScan.scan "src/A.cs" source
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 25.0) "time"
+                Expect.isTrue result.TimedOut "timed out"
+                Expect.isSome result.Skipped "reported"
 
             testCase "a file that makes the parser run forever is given up on"
             <| fun () ->
