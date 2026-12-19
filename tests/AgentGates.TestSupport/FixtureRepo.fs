@@ -45,6 +45,15 @@ let tempDirectory (prefix: string) =
     Directory.CreateDirectory dir |> ignore
     Path.GetFullPath dir
 
+/// Lets the thread pool start threads at once. Tests block a pool thread while they wait for a
+/// process, and the pool adds threads slowly: without this, parallel tests mostly wait for a thread.
+let allowBlockingTests () =
+    let _, completionPort = Threading.ThreadPool.GetMinThreads()
+    Threading.ThreadPool.SetMinThreads(64, max 64 completionPort) |> ignore
+
+let private settings =
+    "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tsafecrlf = false\n"
+
 /// A temporary git repository with `main` as the initial branch. Dispose to delete it.
 type FixtureRepo private (root: string) =
     /// Creates an empty repository.
@@ -57,11 +66,8 @@ type FixtureRepo private (root: string) =
             |> orFail (String.Join(" ", List.toArray args))
 
         git [ "init"; "-q"; "-b"; "main" ] |> ignore
-        git [ "config"; "user.name"; "Fixture" ] |> ignore
-        git [ "config"; "user.email"; "fixture@example.invalid" ] |> ignore
-        git [ "config"; "commit.gpgsign"; "false" ] |> ignore
-        git [ "config"; "core.autocrlf"; "false" ] |> ignore
-        git [ "config"; "core.safecrlf"; "false" ] |> ignore
+        // Written directly, to save a git process per setting.
+        File.AppendAllText(Path.Combine(root, ".git", "config"), settings)
         new FixtureRepo(Paths.canonicalRoot root)
 
     /// The repository root (canonical).
