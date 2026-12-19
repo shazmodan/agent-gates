@@ -940,11 +940,12 @@ let internal scanTextWith
         skipped "#if conditions are too long or too many to parse; not scanned completely"
     else
         let scan = Conditional.scanAll cancellation report Set.empty parse
-        let conditionAt = Conditional.conditionAt directives.Value
+        // Only needed when a test is behind `#if`.
+        let conditionAt = lazy (Conditional.conditionAt directives.Value)
         let starts = lineStarts text
 
         { scan with
-            Tests = collector.Tests(fun l -> conditionAt (starts[l.StartLine - 1] + l.StartColumn - 1))
+            Tests = collector.Tests(fun l -> conditionAt.Value(starts[l.StartLine - 1] + l.StartColumn - 1))
             Markers = collector.Markers
         }
 

@@ -997,6 +997,15 @@ let hostileTests =
                         FSharpScan.scanText,
                         "module M\nlet t = testCase (\"a\"" + repeat 2_000 " + \"a\"" + ") id",
                         1
+                        "a test behind a deeply nested condition in F#",
+                        fsPath,
+                        FSharpScan.scanText,
+                        "module M\n#if "
+                        + repeat 5_000 "!"
+                        + "A"
+                        + repeat 2_000 " || A"
+                        + "\nlet t = testCase \"a\" id\n#endif",
+                        1
                         "many tests with equal names behind #if",
                         csPath,
                         CSharpScan.scanText,

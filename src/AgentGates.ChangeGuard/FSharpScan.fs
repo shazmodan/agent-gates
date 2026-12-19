@@ -1743,10 +1743,11 @@ let internal scanTextWith
 
     let scan = Conditional.scanAll cancellation report (Set.singleton usual) parse
 
-    let conditionAt = Conditional.conditionAt directives.Value
+    // Only needed when a test is behind `#if`.
+    let conditionAt = lazy (Conditional.conditionAt directives.Value)
 
     { scan with
-        Tests = collector.Tests(fun l -> (conditionAt l.StartLine).Replace(suffix, ""))
+        Tests = collector.Tests(fun l -> (conditionAt.Value l.StartLine).Replace(suffix, ""))
         Markers = collector.Markers
     }
 

@@ -289,35 +289,44 @@ let private combinations
 
 // ---- Conditions as text ----
 
-let rec private write (sb: StringBuilder) (condition: Condition) : unit =
-    let binary a (operator: string) b =
-        sb.Append '(' |> ignore
-        write sb a
-        sb.Append(operator) |> ignore
-        write sb b
-        sb.Append ')' |> ignore
+/// What is still to be written of a condition.
+[<Struct>]
+type private Piece =
+    | Text of text: string
+    | Part of part: Condition
 
-    match condition with
-    | Constant value -> sb.Append(if value then "true" else "false") |> ignore
-    | Symbol name -> sb.Append name |> ignore
-    | Not a ->
-        sb.Append '!' |> ignore
-        write sb a
-    | And(a, b) -> binary a " && " b
-    | Or(a, b) -> binary a " || " b
-    | Equal(a, b) -> binary a " == " b
-    | Every requirement ->
-        for condition, value in requirement do
-            write sb (if value then condition else Not condition)
+/// Without recursion: a condition can be as deep as the file is long.
+let private textOf (condition: Condition) : string =
+    let sb = StringBuilder()
+    let pending = Stack<Piece>([ Part condition ])
+
+    let binary a operator b =
+        for piece in [ Text ")"; Part b; Text operator; Part a; Text "(" ] do
+            pending.Push piece
+
+    while pending.Count > 0 do
+        match pending.Pop() with
+        | Text text -> sb.Append text |> ignore
+        | Part condition ->
+            match condition with
+            | Constant value -> sb.Append(if value then "true" else "false") |> ignore
+            | Symbol name -> sb.Append name |> ignore
+            | Not a ->
+                sb.Append '!' |> ignore
+                pending.Push(Part a)
+            | And(a, b) -> binary a " && " b
+            | Or(a, b) -> binary a " || " b
+            | Equal(a, b) -> binary a " == " b
+            | Every requirement ->
+                for condition, value in List.rev requirement do
+                    pending.Push(Part(if value then condition else Not condition))
+                    pending.Push(Text " ")
+
+    boundSymbol (sb.ToString())
 
 /// For a position in the file, the conditions of the branches around it, "" outside of `#if`. The same
 /// conditions give the same text, whatever else is in the file.
 let conditionAt (directives: Seen list) : int -> string =
-    let text condition =
-        let sb = StringBuilder()
-        write sb condition
-        boundSymbol (sb.ToString())
-
     let join (a: string) (b: string) =
         if a = "" then b
         elif b = "" then a
@@ -335,7 +344,7 @@ let conditionAt (directives: Seen list) : int -> string =
             | [] -> ""
 
         let branch condition outer earlier rest =
-            let condition = text condition
+            let condition = textOf condition
             struct (outer, join earlier $"!({condition})", join earlier condition) :: rest
 
         let groups =
