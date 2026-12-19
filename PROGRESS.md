@@ -1,15 +1,8 @@
 # Progress — agent-gates
 
-## BLOCKED
-What: M3 is finished on `feature/m3-fsharp-rules` but not merged.
-Why: the third and last security round (00 §5.4) ended with one blocking finding. It is fixed, but no reviewer has confirmed the fix.
-- Finding: `renameImplicitSymbols` added a suffix as long as the longest run of underscores in the file, so a 2 MB file could grow to about 10^11 characters before any time limit applied.
-- Fix: a short suffix that does not occur in the text (`_cg0` …, or a hash of the text). Two tests ran out of memory before the fix and pass after it. The other findings of rounds 1 and 2 are confirmed as resolved; the reviewer approved in round 2.
-Decision needed: allow one more security round limited to this fix (recommended; M1 was finished the same way), or merge without it.
-
 ## Current
-Milestone: plan 01 M3 — F# rules (branch feature/m3-fsharp-rules)
-Status: blocked (see above)
+Milestone: plan 01, C# `#if` coverage (follow-up from the M3 security review), then M4 — Test integrity
+Status: not started
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -29,7 +22,7 @@ Status: blocked (see above)
   - [x] T2.2 CSharpScan for CG001, CG002, CG010–CG015
   - [x] T2.3 Text renderer, `--format json`
   - [x] T2.4 docs/rules (plus CG000, ADR-008)
-- [ ] M3 — F# rules
+- [x] M3 — F# rules (merged 2026-12-19; reviewer approved in round 2, security in round 4, an extra round the owner approved)
   - [x] T3.1 Spike: FCS parsing without a project (ADR-010)
   - [x] T3.2 FSharpScan for CG001, CG002, CG020–CG025
   - [x] T3.3 Enclosing symbols for F#
