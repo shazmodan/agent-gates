@@ -30,6 +30,18 @@ let all: Rule list =
             Severity = Severity.Error
         }
         {
+            Id = "CG003"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG004"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG005"
+            Severity = Severity.Warning
+        }
+        {
             Id = "CG010"
             Severity = Severity.Warning
         }
@@ -105,6 +117,46 @@ let all: Rule list =
             Id = "CG036"
             Severity = Severity.Warning
         }
+        {
+            Id = "CG040"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG041"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG042"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG050"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG051"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG060"
+            Severity = Severity.Note
+        }
+        {
+            Id = "CG061"
+            Severity = Severity.Warning
+        }
+        {
+            Id = "CG090"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG091"
+            Severity = Severity.Error
+        }
+        {
+            Id = "CG092"
+            Severity = Severity.Warning
+        }
     ]
 
 let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
@@ -122,6 +174,12 @@ let scannerFor (options: ScanOptions) (path: string) : Scanner option =
         Some (CSharpScan.limitedFor options).Scan
     elif List.exists (hasExtension path) [ ".fs"; ".fsi"; ".fsx" ] then
         Some (FSharpScan.limitedFor options).Scan
+    elif MsBuildScan.isMsBuild path then
+        Some MsBuildScan.scan
+    elif MsBuildScan.isSolution path then
+        Some MsBuildScan.scanSolution
+    elif EditorConfigScan.isConfig path then
+        Some EditorConfigScan.scan
     else
         None
 
@@ -187,7 +245,7 @@ let private toTestFinding (ordinal: int) (f: TestRules.TestFinding) : Finding =
         RuleId = f.RuleId
         Severity = Option.defaultValue severities[f.RuleId] f.Severity
         Message = f.Message
-        Location = Some f.Location
+        Location = if f.Location.Path = "" then None else Some f.Location
         Fingerprint =
             fingerprint toolName f.RuleId f.Location.Path f.Symbol (if ordinal = 0 then "" else $"#{ordinal + 1}")
         Properties = Map [ "enclosingSymbol", f.Symbol ]
@@ -230,17 +288,28 @@ let private skippedFinding (file: ChangedFile) : Finding option =
         })
 
 /// A note when tests are not compared because of where they are: the gate must not look at nothing
-/// without saying so.
-let private uncheckedFinding (file: ChangedFile) : Finding option =
+/// without saying so. A warning when tests were removed or weakened.
+let private uncheckedFinding (weakened: Map<string, string list>) (file: ChangedFile) : Finding option =
     if file.Base.HasUncheckedTests || file.Head.HasUncheckedTests then
-        let message =
-            "has tests, but is not in a test project: changes to its tests are not checked"
+        let severity, message =
+            match weakened.TryFind file.Change.Path with
+            | Some tests ->
+                let shown = tests |> List.truncate 10 |> String.concat ", "
+
+                let more =
+                    if tests.Length > 10 then
+                        $" and {tests.Length - 10} more"
+                    else
+                        ""
+
+                Severity.Warning, $"has tests, but is not in a test project; removed or weakened there: {shown}{more}"
+            | None -> Severity.Note, "has tests, but is not in a test project: changes to its tests are not checked"
 
         Some
             {
                 Tool = toolName
                 RuleId = "CG000"
-                Severity = Severity.Note
+                Severity = severity
                 Message = message
                 Location = Some(fileLocation file.Change.Path)
                 Fingerprint = fingerprint toolName "CG000" file.Change.Path "" message
@@ -271,6 +340,13 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
 
 /// Evaluates every rule. Findings are sorted by severity, then by path and position.
 let evaluate (changes: ChangeSet) : Finding list =
+    let weakened = TestRules.weakenedOutside changes.Files
+
+    let changes =
+        { changes with
+            Files = changes.Files |> List.map ShapeRules.withMarkers
+        }
+
     let baseCounts = changes.Files |> Seq.map (fun f -> f.Base) |> countBySnippet
     let headCounts = changes.Files |> Seq.map (fun f -> f.Head) |> countBySnippet
 
@@ -296,6 +372,12 @@ let evaluate (changes: ChangeSet) : Finding list =
     |> List.collect (fun file ->
         (newOccurrences grew file |> List.map toFinding)
         @ Option.toList (skippedFinding file)
-        @ Option.toList (uncheckedFinding file))
-    |> List.append (TestRules.evaluate isCode changes |> toTestFindings)
+        @ Option.toList (uncheckedFinding weakened file))
+    |> List.append (
+        TestRules.evaluate isCode changes
+        @ ProjectRules.evaluate changes
+        @ ConfigRules.evaluate changes
+        @ ShapeRules.evaluate changes
+        |> toTestFindings
+    )
     |> List.sortBy order

@@ -170,7 +170,9 @@ let tests =
                     | Error e -> failtest (Collect.describe e)
                     | Ok changes ->
                         Expect.isLessThanOrEqual calls (Collect.maxTimeouts + 8) "only scans already running continue"
-                        let findings = Rules.evaluate changes
+                        // So many files are also CG051.
+                        let findings = Rules.evaluate changes |> List.filter (fun f -> f.RuleId = "CG000")
+
                         Expect.hasLength findings fileCount "every file is reported"
                         Expect.all findings (fun f -> f.Severity = Severity.Error) "as errors")
 

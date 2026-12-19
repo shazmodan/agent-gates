@@ -42,9 +42,7 @@ let private changeSet (settings: Settings.Settings) (files: Version list) : Chan
         | Some text, Some scanner -> scanner path text
         | _ -> emptyScan
 
-    {
-        BaseSha = ""
-        HeadSha = None
+    { emptyChangeSet settings with
         Files =
             [
                 for f in files do
@@ -67,15 +65,19 @@ let private changeSet (settings: Settings.Settings) (files: Version list) : Chan
                         Base = scan (options.Base f.OldPath) f.OldPath f.Before
                         Head = scan (options.Head f.Path) f.Path f.After
                         IsTestFile = (options.Base f.OldPath).IsTestFile
-                        LeftProjects =
-                            isCode f.OldPath
-                            && isCode f.Path
-                            && f.After.IsSome
-                            && (options.Base f.OldPath).IsInProject
-                            && not (options.Head f.Path).IsInProject
+                        NotRun =
+                            if
+                                isCode f.OldPath
+                                && isCode f.Path
+                                && f.After.IsSome
+                                && (options.Base f.OldPath).IsInProject
+                                && not (options.Head f.Path).IsInProject
+                            then
+                                Some "it is not below a project"
+                            else
+                                None
                     }
             ]
-        Unchanged = { Tests = []; Incomplete = None }
     }
 
 /// Only the rules about tests: others may react to the sources as well.
@@ -457,6 +459,12 @@ let removalTests =
 
             testCase "renaming a test file so that it is not compiled is like deleting it"
             <| fun () ->
+                let contents (path: string) =
+                    if path.EndsWith ".csproj" then
+                        "<Project />"
+                    else
+                        cs (fact "T" a)
+
                 for oldPath, path, expected in
                     [
                         csPath, "tests/C.cs.txt", [ "CG030"; "CG034" ]
@@ -470,8 +478,8 @@ let removalTests =
                                 {
                                     OldPath = oldPath
                                     Path = path
-                                    Before = Some(cs (fact "T" a))
-                                    After = Some(cs (fact "T" a))
+                                    Before = Some(contents oldPath)
+                                    After = Some(contents oldPath)
                                 }
                             ]
 
@@ -980,8 +988,8 @@ let projectTests =
                         {
                             OldPath = "tests/Auth.Tests/Auth.Tests.csproj"
                             Path = "tests/New.Tests/Auth.Tests.csproj"
-                            Before = Some ""
-                            After = Some ""
+                            Before = Some "<Project />"
+                            After = Some "<Project />"
                         }
                         renamed inAuth "tests/New.Tests/T.cs"
                     ],
@@ -1013,7 +1021,7 @@ let projectTests =
                     []
                     "the project of a changed file is deleted",
                     [
-                        file "tests/Auth.Tests/Auth.Tests.csproj" (Some "") None
+                        file "tests/Auth.Tests/Auth.Tests.csproj" (Some "<Project />") None
                         edited inAuth two (two + "// changed")
                     ],
                     [ "CG030"; "CG030"; "CG034"; "CG034" ]
@@ -1031,9 +1039,13 @@ let projectTests =
                         "src/App/A.fs", fs [ case "a" ]
                         "src/App/A.fs", "module M\n[<Fact>]\nlet t () = ()\n"
                     ] do
-                    for change in [ file path None (Some source); file path (Some source) None ] do
+                    for change, severity in
+                        [
+                            file path None (Some source), Severity.Note
+                            file path (Some source) None, Severity.Warning
+                        ] do
                         let f = evaluate [ change ] |> List.exactlyOne
-                        Expect.equal (f.RuleId, f.Severity) ("CG000", Severity.Note) path
+                        Expect.equal (f.RuleId, f.Severity) ("CG000", severity) path
                         Expect.stringContains f.Message "not in a test project" "says why"
 
                 let others =
@@ -1163,6 +1175,13 @@ let settingsTests =
                             "src/FooTests/FooTests.csproj"
                             "src/FooTest/FooTest.csproj"
                             "src/BarTest/BarTest.fsproj"
+                            "src/Contest/Contest.csproj"
+                            "src/Latest/Latest.fsproj"
+                            "src/Contests/Contests.csproj"
+                            "src/Attests/Attests.fsproj"
+                            "src/lower/my-tests.csproj"
+                            "src/unit/unittests.fsproj"
+                            "src/upper/ABTest.csproj"
                         ])
                         .Head
 
@@ -1182,6 +1201,12 @@ let settingsTests =
                         "src/tests/A.fs", false
                         "src/tests.fs", false
                         "src/Contests/A.fs", false
+                        "src/Contest/A.cs", false
+                        "src/Latest/A.fs", false
+                        "src/Attests/A.fs", false
+                        "src/lower/A.cs", true
+                        "src/unit/A.fs", true
+                        "src/upper/A.cs", true
                     ] do
                     Expect.equal (optionsFor path).IsTestFile expected path
 

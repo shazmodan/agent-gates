@@ -1600,7 +1600,7 @@ let private scanTree
 
     let tests: TestInfo list =
         [
-            for t in (if options.IsTestFile then contents.Tests else List()) do
+            for t in contents.Tests do
                 cancellation.ThrowIfCancellationRequested()
 
                 {
@@ -1614,11 +1614,13 @@ let private scanTree
                     Focused = t.Focus |> Option.map (fun mark -> markers[mark])
                     Condition = ""
                     Body = body t.Body
-                    IsInProject = options.IsInProject
+                    Home = if options.IsInProject then InProject else NoProject
+                    Project = ""
                 }
         ]
 
     collector.Add(tests, (if options.IsTestFile then List.ofSeq markers.Values else []))
+    collector.AddComments comments
 
     let occurrences =
         [
@@ -1780,10 +1782,15 @@ let internal scanTextWith
     // Only needed when a test is behind `#if`.
     let conditionAt = lazy (Conditional.conditionAt directives.Value)
 
+    let tests =
+        collector.Tests(fun l -> (conditionAt.Value l.StartLine).Replace(suffix, ""))
+
     { scan with
-        Tests = collector.Tests(fun l -> (conditionAt.Value l.StartLine).Replace(suffix, ""))
+        Tests = if scanOptions.IsTestFile then tests else []
         Markers = collector.Markers
         HasUncheckedTests = collector.HasUnchecked
+        UncheckedTests = if scanOptions.IsTestFile then [] else tests
+        Comments = Comments.read "(*" "*)" text (lineStarts text) collector.Comments
     }
 
 /// `scanTextWith` the default settings.

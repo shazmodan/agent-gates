@@ -16,6 +16,14 @@ type Settings =
         /// Patterns for the text of a call without its arguments, such as `Assert.Equal` or
         /// `x.Should().Be`; see `isAssertion`.
         AssertionPatterns: string list
+        /// The globs of `--scope`: where the change is expected. Empty when it was not given.
+        Scope: string list
+        /// Most changed files before CG051.
+        MaxFiles: int
+        /// Most added and removed lines before CG051.
+        MaxChangedLines: int
+        /// A person confirmed that the configuration file changed (`--accept-config-change`).
+        AcceptConfigChange: bool
     }
 
 /// The settings of a repository without a configuration file (plan 01 §6.4, extended in ADR-012).
@@ -30,6 +38,11 @@ let defaults: Settings =
                 "**/*Test.fsproj"
                 "**/*Tests.csproj"
                 "**/*Test.csproj"
+                // In lower case "test" can be the end of another word (`isInWord`), but not here.
+                for word in [ "unittest"; "integrationtest" ] do
+                    for extension in [ "fsproj"; "csproj" ] do
+                        $"**/*{word}.{extension}"
+                        $"**/*{word}s.{extension}"
             ]
         AssertionPatterns =
             [
@@ -47,6 +60,10 @@ let defaults: Settings =
                 "*.VerifyAll(*)"
                 "*.VerifyNoOtherCalls(*)"
             ]
+        Scope = []
+        MaxFiles = 25
+        MaxChangedLines = 800
+        AcceptConfigChange = false
     }
 
 /// Removes assertion patterns, then adds others.
@@ -173,6 +190,25 @@ let private inProjectOf (files: string list) : string -> bool =
     let fsharp = below [ ".fsproj"; ".shproj" ]
     fun path -> if hasExtension path ".cs" then csharp path else fsharp path
 
+/// Whether a project's name only ends like a pattern because the pattern starts inside a word: `Contest`
+/// ends in `Test`. The globs ignore case, so this looks at the case of the name: `*Test.csproj` needs a
+/// capital there, or no letter before it. Only for patterns whose name is `*` and then a capital.
+let private isInWord (pattern: string) (path: string) : bool =
+    let name (path: string) =
+        path.Substring(path.LastIndexOf '/' + 1)
+
+    let pattern, project = name pattern, name path
+
+    if pattern.Length < 2 || pattern[0] <> '*' || not (Char.IsUpper pattern[1]) then
+        false
+    else
+        let start = project.Length - (pattern.Length - 1)
+
+        pattern.IndexOf('*', 1) < 0
+        && start > 0
+        && Char.IsLetter project[start - 1]
+        && not (Char.IsUpper project[start])
+
 /// How to scan each file. `baseFiles` and `headFiles` are the files of the repository in both versions;
 /// only project files matter. The files must be within the limits of `Globs`.
 let prepare (settings: Settings) (baseFiles: string seq) (headFiles: string seq) : VersionOptions =
@@ -180,7 +216,14 @@ let prepare (settings: Settings) (baseFiles: string seq) (headFiles: string seq)
         List.partition isProjectFile settings.TestProjects
 
     let files = Globs.create filePatterns
-    let testProjects = Globs.create projectPatterns
+
+    let isTestProject =
+        let patterns = projectPatterns |> List.map (fun p -> p, Globs.create [ p ])
+
+        fun path ->
+            patterns
+            |> List.exists (fun (pattern, globs) -> Globs.isMatch globs path && not (isInWord pattern path))
+
     let baseProjects = baseFiles |> Seq.filter isProjectFile |> List.ofSeq
     let headProjects = headFiles |> Seq.filter isProjectFile |> List.ofSeq
 
@@ -189,7 +232,7 @@ let prepare (settings: Settings) (baseFiles: string seq) (headFiles: string seq)
     let isBelowTestProject =
         baseProjects @ headProjects
         |> Seq.distinct
-        |> Seq.filter (Globs.isMatch testProjects)
+        |> Seq.filter isTestProject
         |> belowProjects StringComparer.OrdinalIgnoreCase
 
     let isAssertion = isAssertion settings.AssertionPatterns
