@@ -189,40 +189,55 @@ let tests =
 
             testCase "parse of real git output reproduces the edited line numbers (200 random edits)"
             <| fun () ->
+                // One file per edit in a single commit: git runs once for all edits, not for each of them.
+                let edits = 200
                 use fx = FixtureRepo.Create()
-                fx.Write("seed.txt", "seed\n")
-                fx.Commit "seed" |> ignore
-                let repo = fx.Open()
-                let path = "edited file.txt"
+                let path i = $"edited file {i}.txt"
 
                 let property =
-                    Prop.forAll (Arb.fromGen editScriptGen) (fun script ->
-                        let baseText, headText, expectedAdded, expectedRemoved = apply script
-                        fx.Write(path, baseText)
+                    Prop.forAll (Arb.fromGen (Gen.listOfLength edits editScriptGen)) (fun scripts ->
+                        let files = scripts |> List.mapi (fun i script -> path i, script, apply script)
+
+                        for (path, _, (baseText, _, _, _)) in files do
+                            fx.Write(path, baseText)
+
                         let baseSha = fx.Commit "base"
-                        fx.Write(path, headText)
+
+                        for (path, _, (_, headText, _, _)) in files do
+                            fx.Write(path, headText)
 
                         let diff =
-                            match Git.unifiedDiff repo baseSha None [] |> Async.RunSynchronously with
+                            match Git.unifiedDiff (fx.Open()) baseSha None [] |> Async.RunSynchronously with
                             | Ok d -> d
                             | Error e -> failwith (Git.describe e)
 
-                        let changes =
-                            match parse diff with
-                            | Ok c -> c
-                            | Error e -> failwith e
+                        let changes = parseOk diff |> List.map (fun fc -> string fc.Path, fc)
+                        let byPath = Map.ofList changes
+                        Expect.equal byPath.Count changes.Length "each file is listed once"
 
-                        let added, removed =
-                            match changes with
-                            | [] -> Set.empty, Set.empty
-                            | [ fc ] when fc.Path = path -> fc.AddedLines, fc.RemovedLines
-                            | other -> failwithf "unexpected changes %A" other
+                        // A file is listed exactly when its edit changes something.
+                        let expectedPaths =
+                            files
+                            |> List.filter (fun (_, _, (_, _, added, removed)) ->
+                                not (added.IsEmpty && removed.IsEmpty))
+                            |> List.map (fun (path, _, _) -> path)
 
-                        added = expectedAdded && removed = expectedRemoved)
+                        Expect.equal (Set.ofSeq byPath.Keys) (Set.ofList expectedPaths) "changed files"
+
+                        for (path, script, (_, _, expectedAdded, expectedRemoved)) in files do
+                            match Map.tryFind path byPath with
+                            | Some fc ->
+                                Expect.equal fc.Status Modified path
+
+                                Expect.equal
+                                    (fc.AddedLines, fc.RemovedLines)
+                                    (expectedAdded, expectedRemoved)
+                                    $"%A{script}"
+                            | None -> ())
 
                 Check.One(
                     { Config.QuickThrowOnFailure with
-                        MaxTest = 200
+                        MaxTest = 1
                     },
                     property
                 )
