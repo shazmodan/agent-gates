@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M3 — F# rules (branch feature/m3-fsharp-rules)
-Status: in review (round 1)
+Status: in review (round 2)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -44,6 +44,8 @@ Status: in review (round 1)
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
+
+- M3 security: C# `#if` branches that need a mix of symbols (`A && !B`) are not scanned and not reported (ADR-009). F# now covers every branch (ADR-010); do the same for C# before the first release.
 
 ## Notes for the next session
 - M4: `isInTestProject` in FSharpScan.fs is a stand-in for the `testProjects` globs (ADR-010); replace it.

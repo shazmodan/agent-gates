@@ -45,6 +45,7 @@ let countTests =
                     "warnon is not a suppression", "#warnon \"40\"", 0
                     "text in a comment or string is ignored", "// #nowarn \"1\"\nlet s = \"\n#nowarn 1\n\"", 0
                     "in an inactive branch", "#if FOO\n#nowarn \"40\"\n#endif", 1
+                    "a space after # makes it no directive, also for the compiler", "# nowarn \"40\"", 0
                 ]
             counts
                 "CG002"
@@ -79,6 +80,9 @@ let countTests =
                     "inside a call", "let x = f (Unchecked.defaultof<int>, 1)", 1
                     "a member of the result", "let x = Unchecked.defaultof<string>.Length", 1
                     "another function of Unchecked", "let x = Unchecked.hash 1", 0
+                    "through a module abbreviation",
+                    "module U = Microsoft.FSharp.Core.Operators.Unchecked\nlet x = U.defaultof<int>",
+                    1
                 ]
             counts
                 "CG021"
@@ -92,6 +96,12 @@ let countTests =
                     "a chain", "let f x = (x :?> obj) :?> int", 2
                     "upcast and type test", "let f (x: exn) = x :> System.Object, (x :? ArgumentException)", 0
                     "a member called unbox", "let f (x: Box) = x.unbox", 0
+                    "through a module abbreviation in a nested module",
+                    "module M =\n    module O = Microsoft.FSharp.Core.Operators\n    let f x : int = O.unbox x",
+                    1
+                    "the functions behind unbox",
+                    "let f x : int = LanguagePrimitives.IntrinsicFunctions.UnboxGeneric x\nlet g x : int = UnboxFast x",
+                    2
                 ]
             counts
                 "CG022"
@@ -115,8 +125,9 @@ let countTests =
                             "let d () = invalidArg \"d\" \"e\""
                             "let e () = raise (exn \"e\")"
                             "let f () = exn \"e\" |> raise"
+                            "let g () = nullArg \"g\""
                         ],
-                    6
+                    7
                     "reraise and other functions", "let a () = try b () with _ -> reraise ()", 0
                     "extern declarations", "[<DllImport(\"x\")>]\nextern int f(int a)", 0
                 ]
@@ -161,6 +172,12 @@ let countTests =
                     "a guarded wildcard", "let f x = match x with | 1 -> () | _ when x > 2 -> ()", 0
                     "a wildcard inside a pattern", "let f x = match x with | Some _ -> () | None -> ()", 0
                     "an exception handler", "let f x = try x () with _ -> ()", 0
+                    "functions of another module with the same name",
+                    "let f x = match x with | 1 -> 2 | _ -> Log.failwith x\nlet g x = match x with | 1 -> 2 | _ -> X.defaultof",
+                    0
+                    "failwith through a module abbreviation",
+                    "module O = Operators\nlet f x = match x with | 1 -> 2 | _ -> O.failwith \"no\"",
+                    1
                 ]
         ]
 
@@ -283,6 +300,8 @@ let typePlaceTests =
                     "type T = obj"
                     "type T<'a when 'a :> obj> = A"
                     "type D = delegate of obj -> int"
+                    "type C(x: obj) =\n    member _.M() = 1"
+                    "type C(x: obj) = class end"
                     "type C() =\n    inherit B<obj>()"
                     "type C() =\n    interface I<obj> with\n        member _.M() = 1"
                     "type C() =\n    static member M(?x: obj) = 1"
@@ -452,6 +471,83 @@ let detailTests =
                     [ 2; 4; 6 ]
                     "both sides"
 
+            testCase "every #if branch that some set of symbols reaches is scanned"
+            <| fun () ->
+                for (name, source) in
+                    [
+                        "a mix of defined and undefined", "#if A && !B\nlet x = unbox 1\n#endif"
+                        "the other way around", "#if !A && B\nlet x = unbox 1\n#endif"
+                        "elif", "#if A\nlet y = 1\n#elif B\nlet x = unbox 1\n#endif"
+                        "else after elif", "#if !A\nlet y = 1\n#elif B\nlet y = 2\n#else\nlet x = unbox 1\n#endif"
+                        "nested with opposite conditions", "#if A\n#if !B\nlet x = unbox 1\n#endif\n#endif"
+                        "with the symbol that is always defined", "#if COMPILED && !A && B\nlet x = unbox 1\n#endif"
+                    ] do
+                    let result = scanText source
+                    Expect.equal (result.Skipped, result.Invalid) (None, None) name
+                    Expect.hasLength (scanFor "CG021" source) 1 name
+
+            testCase "a branch that no set of symbols reaches is ignored"
+            <| fun () ->
+                let result =
+                    scanText "#if A && !A\n)))\n#endif\n#if !COMPILED\n)))\n#endif\nlet x = 1"
+
+                Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
+
+            testCase "a string or comment that hides #if directives for some symbols is an error"
+            <| fun () ->
+                // With A but not B defined, the unbox is code; in the obvious parses it is in a comment or string.
+                let quotes = "\"\"\""
+
+                let source =
+                    lines
+                        [
+                            "#if !A"
+                            "(*"
+                            "#endif"
+                            "#if A && B"
+                            $"let s = {quotes}"
+                            "#endif"
+                            "let x = unbox 1"
+                            "#if A && B"
+                            $"{quotes}"
+                            "#endif"
+                            "#if !A"
+                            "*)"
+                            "#endif"
+                        ]
+
+                Expect.isSome (scanText source).Skipped "not silently passed"
+
+            testCase "#if text inside strings and comments is ignored"
+            <| fun () ->
+                let source = "let s = \"\"\"\n#if A && !B\n\"\"\"\n(*\n#if C\n*)\nlet x = unbox 1"
+                let result = scanText source
+                Expect.equal (result.Skipped, result.Invalid) (None, None) "scanned"
+                Expect.hasLength (scanFor "CG021" source) 1 "found"
+
+            testCase "too many #if combinations are an error"
+            <| fun () ->
+                // Every branch needs its own set of symbols.
+                let all = [ for i in 1..40 -> $"S{i}" ]
+
+                let branch i =
+                    let others = all |> List.filter ((<>) $"S{i}") |> List.truncate 11
+                    let condition = String.Join(" && ", $"S{i}" :: (others |> List.map ((+) "!")))
+                    $"#if {condition}\nlet x{i} = 1\n#endif"
+
+                let many = lines [ for i in 1..40 -> branch i ]
+                Expect.isSome (scanText many).Skipped "many branches"
+
+                let condition =
+                    String.Join(" && ", all |> List.mapi (fun i s -> if i % 2 = 0 then s else "!" + s))
+
+                Expect.isSome (scanText $"#if {condition}\nlet x = 1\n#endif").Skipped "many symbols"
+
+            testCase "#nowarn without a space is invalid, as for the compiler"
+            <| fun () ->
+                for source in [ "#nowarn\"40\""; "#nowarn(*c*)\"40\""; "#nowarn" ] do
+                    Expect.isSome (scanText source).Invalid source
+
             testCase "nested #if in inactive code is scanned"
             <| fun () ->
                 let source = "#if A\n#if B\nlet x = unbox 1\n#endif\n#endif"
@@ -489,7 +585,7 @@ let expensiveTests =
     <| testList
         "F# scan limits"
         [
-            testCase "a file of 5 000 lines is scanned quickly"
+            testCase "a file of 5 000 lines is scanned quickly once the parser is loaded"
             <| fun () ->
                 let source =
                     String.Join(

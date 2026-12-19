@@ -102,15 +102,31 @@ let private isInTestProject (path: string) =
 // ---- Rules ----
 
 let private throwing =
-    set [ "failwith"; "failwithf"; "invalidOp"; "invalidArg"; "raise" ]
+    set [ "failwith"; "failwithf"; "invalidOp"; "invalidArg"; "nullArg"; "raise" ]
+
+/// What a walk needs to know about the file.
+type private FileInfo =
+    {
+        InTests: bool
+        /// Names declared with `module O = …`, which may stand for a module of FSharp.Core.
+        Abbreviations: Set<string>
+    }
 
 /// The rule and message title for using a function of FSharp.Core.
-let private functionRule (inTests: bool) (qualifier: string, name: string) : (string * string) option =
-    match qualifier, name with
-    | ("" | "Unchecked"), "defaultof" -> Some("CG020", "unchecked default value")
-    | ("" | "Operators"), "unbox" -> Some("CG021", "downcast")
-    | ("" | "Operators"), "box" -> Some("CG024", "value used as obj")
-    | ("" | "Operators"), name when not inTests && throwing.Contains name -> Some("CG023", "throws an exception")
+let private functionRule (file: FileInfo) (qualifier: string, name: string) : (string * string) option =
+    let isIn coreModule =
+        qualifier = ""
+        || qualifier = coreModule
+        || file.Abbreviations.Contains qualifier
+
+    match name with
+    | "defaultof" when isIn "Unchecked" -> Some("CG020", "unchecked default value")
+    | "unbox" when isIn "Operators" -> Some("CG021", "downcast")
+    // What `unbox` is compiled to.
+    | "UnboxGeneric"
+    | "UnboxFast" -> Some("CG021", "downcast")
+    | "box" when isIn "Operators" -> Some("CG024", "value used as obj")
+    | _ when not file.InTests && throwing.Contains name && isIn "Operators" -> Some("CG023", "throws an exception")
     | _ -> None
 
 let private isObj (SynLongIdent(id = idents)) =
@@ -142,7 +158,7 @@ let private isWildcard (pattern: SynPat) =
     check pattern maxSteps
 
 /// Whether the body of a wildcard case does nothing useful: `()`, `failwith …`, `Unchecked.defaultof`.
-let private isHollow (body: SynExpr) =
+let private isHollow (file: FileInfo) (body: SynExpr) =
     let rec check expr steps =
         match expr with
         | SynExpr.Const(constant = SynConst.Unit) -> true
@@ -152,12 +168,16 @@ let private isHollow (body: SynExpr) =
         | SynExpr.App(isInfix = false; funcExpr = f) -> check f (steps - 1)
         | _ ->
             match nameOf expr with
-            | Some(_, ("failwith" | "failwithf" | "defaultof")) -> true
+            | Some(qualifier, ("failwith" | "failwithf" | "defaultof" as name)) ->
+                // As outside of tests, where `failwith` has no rule.
+                (functionRule { file with InTests = false } (qualifier, name)).IsSome
             | _ -> false
 
     check body maxSteps
 
 let private nowarnCodes (directive: string) : string list =
+    let directive = directive.Substring(min directive.Length "#nowarn".Length)
+
     let normalize (code: string) =
         let digits =
             if code.StartsWith("FS", StringComparison.OrdinalIgnoreCase) then
@@ -176,15 +196,17 @@ let private nowarnCodes (directive: string) : string list =
      else
          directive.Substring(0, comment))
         .Split((null: char array), StringSplitOptions.RemoveEmptyEntries)
-    |> Seq.skip 1
     |> Seq.map (fun code -> normalize (code.Trim('"', '@')))
     |> List.ofSeq
+    |> function
+        | [] -> [ "(no code)" ]
+        | codes -> codes
 
 // ---- Walking ----
 
 /// Walks the declarations once. The occurrences are in no particular order, and syntax that the
 /// parser puts in the tree twice is reported twice.
-let private walk (inTests: bool) (roots: (string * Node) list) (textBetween: pos -> pos -> string) : List<Found> =
+let private walk (file: FileInfo) (roots: (string * Node) list) (textBetween: pos -> pos -> string) : List<Found> =
     let found = List<Found>()
     let pending = Stack<struct (string * Node)>()
 
@@ -396,7 +418,7 @@ let private walk (inTests: bool) (roots: (string * Node) list) (textBetween: pos
             |> List.tryFind (fun (SynMatchClause(pat = p; whenExpr = guard)) -> guard.IsNone && isWildcard p)
             |> Option.iter (fun (SynMatchClause(pat = p; resultExpr = body)) ->
                 reportAs
-                    (not (isHollow body))
+                    (not (isHollow file body))
                     "CG025"
                     p.Range.Start
                     body.Range.End
@@ -445,7 +467,7 @@ let private walk (inTests: bool) (roots: (string * Node) list) (textBetween: pos
 
         /// Uses of a value or function, with the snippet for it.
         let functionUse (name: SynExpr) (whole: range) =
-            match nameOf name |> Option.bind (functionRule inTests) with
+            match nameOf name |> Option.bind (functionRule file) with
             | Some(ruleId, title) -> report ruleId name.Range.Start name.Range.End [ Source whole ] title
             | None -> ()
 
@@ -885,6 +907,25 @@ let private contents (tree: ParsedInput) : (string * Node) list * ParsedInputTri
         ],
         trivia
 
+/// Every module abbreviation in the file, wherever it is in scope.
+let private abbreviations (roots: (string * Node) list) : Set<string> =
+    let mutable found = Set.empty
+    let pending = Stack<SynModuleDecl>()
+
+    for _, node in roots do
+        match node with
+        | Decl d -> pending.Push d
+        | _ -> ()
+
+    while pending.Count > 0 do
+        match pending.Pop() with
+        | SynModuleDecl.ModuleAbbrev(ident = ident) -> found <- Set.add ident.idText found
+        | SynModuleDecl.NestedModule(decls = decls)
+        | SynModuleDecl.NamespaceFragment(SynModuleOrNamespace(decls = decls)) -> List.iter pending.Push decls
+        | _ -> ()
+
+    found
+
 /// Converts a syntax tree to occurrences.
 let private scanTree (path: string) (text: string) (tree: ParsedInput) : Occurrence list =
     let starts = lineStarts text
@@ -898,6 +939,12 @@ let private scanTree (path: string) (text: string) (tree: ParsedInput) : Occurre
         text.Substring(startOffset, max 0 (endOffset - startOffset))
 
     let roots, trivia = contents tree
+
+    let file =
+        {
+            InTests = isInTestProject path
+            Abbreviations = abbreviations roots
+        }
 
     let comments =
         [|
@@ -1000,7 +1047,7 @@ let private scanTree (path: string) (text: string) (tree: ParsedInput) : Occurre
 
     let occurrences =
         [
-            for f in walk (isInTestProject path) roots (fun a b -> slice (offset a) (offset b)) do
+            for f in walk file roots (fun a b -> slice (offset a) (offset b)) do
                 {
                     RuleId = f.RuleId
                     Location = locate path starts (offset f.Start) (offset f.End)
@@ -1018,7 +1065,7 @@ let private checker = lazy (FSharpChecker.Create())
 
 /// How one parse of a file went.
 type private Outcome =
-    | Parsed of Occurrence list
+    | Parsed of Occurrence list * ConditionalDirectiveTrivia list
     | Rejected
     | TimedOut
 
@@ -1044,28 +1091,122 @@ let private scanOnce (path: string) (text: string) (symbols: string list) : Outc
         if result.ParseHadErrors then
             Rejected
         else
-            Parsed(scanTree path text result.ParseTree))
+            let _, trivia = contents result.ParseTree
+            Parsed(scanTree path text result.ParseTree, trivia.ConditionalDirectives))
     |> Option.defaultValue TimedOut
 
-/// Every symbol tested by an `#if` or `#elif`, including nested ones in inactive code. May return
-/// more than that, for example from comments, which does no harm.
-let private conditionalSymbols (text: string) : string list =
-    if not (text.Contains '#') then
-        []
-    else
-        text.Split '\n'
-        |> Seq.map (fun line -> line.Trim())
-        |> Seq.collect (fun line ->
-            [ "#if"; "#elif" ]
-            |> List.tryFind (fun keyword -> line.StartsWith(keyword, StringComparison.Ordinal))
-            |> Option.map (fun keyword -> line.Substring keyword.Length)
-            |> Option.defaultValue ""
-            |> _.Split([| ' '; '\t'; '('; ')'; '!'; '&'; '|'; '/' |], StringSplitOptions.RemoveEmptyEntries))
-        |> Seq.distinct
-        |> List.ofSeq
+// ---- Conditional compilation ----
 
-/// Scans an F# source text for CG001, CG002 and CG020–CG025. Text behind `#if` is scanned twice,
-/// with none and with all of the tested symbols defined, so both sides of a simple condition are seen.
+/// Most `#if`, `#elif` and `#else` branches in a file.
+let private maxBranches = 1_000
+
+/// Most symbols that can decide about one branch; every combination of them may be tried.
+let private maxBranchSymbols = 12
+
+/// Most parses of one file.
+let private maxParses = 16
+
+/// What must hold for a branch to be compiled: conditions with their required values.
+type private Requirement = (IfDirectiveExpression * bool) list
+
+let rec private isTrue (symbols: Set<string>) (condition: IfDirectiveExpression) : bool =
+    match condition with
+    | IfDirectiveExpression.And(a, b) -> isTrue symbols a && isTrue symbols b
+    | IfDirectiveExpression.Or(a, b) -> isTrue symbols a || isTrue symbols b
+    | IfDirectiveExpression.Not a -> not (isTrue symbols a)
+    | IfDirectiveExpression.Ident name -> symbols.Contains name
+
+let private symbolsIn (requirement: Requirement) : Set<string> =
+    let rec collect found condition =
+        match condition with
+        | IfDirectiveExpression.And(a, b)
+        | IfDirectiveExpression.Or(a, b) -> collect (collect found a) b
+        | IfDirectiveExpression.Not a -> collect found a
+        | IfDirectiveExpression.Ident name -> Set.add name found
+
+    requirement
+    |> List.fold (fun found (condition, _) -> collect found condition) Set.empty
+
+/// Every branch of the directives. The parser lists all of them, also those in inactive code.
+let private branches (directives: ConditionalDirectiveTrivia list) : Requirement list =
+    /// `around` is what the enclosing branches require, `before` that earlier branches were not taken.
+    let rec next directives (groups: struct (Requirement * Requirement) list) found =
+        match directives, groups with
+        | ConditionalDirectiveTrivia.If(condition, _) :: rest, _ ->
+            let around =
+                match groups with
+                | struct (_, current) :: _ -> current
+                | [] -> []
+
+            let branch = (condition, true) :: around
+            // Until the next #elif or #else, the last element of the pair is the current branch.
+            next rest (struct ((condition, false) :: around, branch) :: groups) (branch :: found)
+        | ConditionalDirectiveTrivia.Elif(condition, _) :: rest, struct (before, _) :: outer ->
+            let branch = (condition, true) :: before
+            next rest (struct ((condition, false) :: before, branch) :: outer) (branch :: found)
+        | ConditionalDirectiveTrivia.Else _ :: rest, struct (before, _) :: outer ->
+            next rest (struct (before, before) :: outer) (before :: found)
+        | ConditionalDirectiveTrivia.EndIf _ :: rest, _ :: outer -> next rest outer found
+        // Unbalanced directives are a syntax error.
+        | _ :: rest, [] -> next rest [] found
+        | [], _ -> List.rev found
+
+    next directives [] []
+
+/// Which symbols to define in each parse, so that every branch that can be compiled is seen in at
+/// least one; None when that takes too much. `always` is defined in every parse.
+let private configurations (always: string) (directives: ConditionalDirectiveTrivia list) : Set<string> list option =
+    let all = branches directives
+    let plain = Set.singleton always
+
+    let isSeen (configuration: Set<string>) (requirement: Requirement) =
+        requirement
+        |> List.forall (fun (condition, value) -> isTrue configuration condition = value)
+
+    /// Adds a configuration for each branch that none reaches yet.
+    let rec cover chosen remaining =
+        match remaining with
+        | _ when List.length chosen > maxParses -> None
+        | [] -> Some(List.rev chosen)
+        | requirement :: rest when chosen |> List.exists (fun c -> isSeen c requirement) -> cover chosen rest
+        | requirement :: rest ->
+            let symbols = Set.remove always (symbolsIn requirement) |> Set.toArray
+
+            if symbols.Length > maxBranchSymbols then
+                None
+            else
+                seq { 0 .. (1 <<< symbols.Length) - 1 }
+                |> Seq.map (fun bits ->
+                    symbols
+                    |> Seq.indexed
+                    |> Seq.filter (fun (i, _) -> bits &&& (1 <<< i) <> 0)
+                    |> Seq.fold (fun defined (_, symbol) -> Set.add symbol defined) plain)
+                |> Seq.tryFind (fun configuration -> isSeen configuration requirement)
+                |> function
+                    | Some configuration -> cover (configuration :: chosen) rest
+                    // No project can compile this branch.
+                    | None -> cover chosen rest
+
+    if all.IsEmpty then
+        Some [ plain ]
+    elif all.Length > maxBranches then
+        None
+    else
+        let everything = all |> Seq.map symbolsIn |> Set.unionMany |> Set.add always
+        // With everything defined, one more parse usually covers the rest.
+        cover (List.distinct [ everything; plain ]) all
+
+/// The kind and place of every directive.
+let private outline (directives: ConditionalDirectiveTrivia list) : struct (int * int) list =
+    directives
+    |> List.map (function
+        | ConditionalDirectiveTrivia.If(_, range) -> struct (0, range.StartLine)
+        | ConditionalDirectiveTrivia.Elif(_, range) -> struct (1, range.StartLine)
+        | ConditionalDirectiveTrivia.Else range -> struct (2, range.StartLine)
+        | ConditionalDirectiveTrivia.EndIf range -> struct (3, range.StartLine))
+
+/// Scans an F# source text for CG001, CG002 and CG020–CG025. Text with `#if` is scanned several
+/// times with different symbols defined, so that every branch is seen.
 let scan: Scanner =
     fun path text ->
         // The compiler (or F# Interactive) always defines this one.
@@ -1089,24 +1230,33 @@ let scan: Scanner =
         let brokenBranch =
             "code could not be parsed with every side of #if; not scanned completely"
 
-        match scanOnce path text [ always ], List.except [ always ] (conditionalSymbols text) with
-        | TimedOut, _ -> skipped [] tooSlow true
-        | Parsed occurrences, [] ->
-            { emptyScan with
-                Occurrences = occurrences
-            }
-        | Rejected, [] ->
+        /// Scans with the remaining configurations, given the occurrences and directives so far.
+        let rec scanRest found directives configurations =
+            match configurations with
+            | [] -> { emptyScan with Occurrences = found }
+            | symbols :: rest ->
+                match scanOnce path text (Set.toList symbols) with
+                | TimedOut -> skipped found tooSlow true
+                | Rejected -> skipped found brokenBranch false
+                // A string or comment that starts in one branch hides directives, and with them code,
+                // from some parses only. Then the branches say nothing about what has been seen.
+                | Parsed(_, other) when outline other <> outline directives ->
+                    skipped found "a string or comment spans #if directives; not scanned completely" false
+                | Parsed(more, _) -> scanRest (merge found more) directives rest
+
+        match scanOnce path text [ always ] with
+        | TimedOut -> skipped [] tooSlow true
+        | Rejected when text.Contains "#if" -> skipped [] brokenBranch false
+        | Rejected ->
             { emptyScan with
                 Invalid = Some "could not parse, skipped: syntax error"
             }
-        | plain, symbols ->
-            match plain, scanOnce path text (always :: symbols) with
-            | Parsed first, Parsed second ->
-                { emptyScan with
-                    Occurrences = merge first second
-                }
-            | Parsed first, TimedOut -> skipped first tooSlow true
-            | _, TimedOut -> skipped [] tooSlow true
-            | Parsed occurrences, Rejected
-            | _, Parsed occurrences -> skipped occurrences brokenBranch false
-            | _, Rejected -> skipped [] brokenBranch false
+        | Parsed(found, directives) ->
+            // On the large stack, because conditions can nest deeply.
+            match onParserThread (fun () -> configurations always directives) with
+            | None -> skipped found tooSlow true
+            | Some None -> skipped found "too many combinations of #if symbols; not scanned completely" false
+            | Some(Some configurations) ->
+                configurations
+                |> List.filter ((<>) (Set.singleton always))
+                |> scanRest found directives
