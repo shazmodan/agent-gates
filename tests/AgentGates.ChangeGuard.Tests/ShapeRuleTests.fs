@@ -85,6 +85,7 @@ let commentTests =
                     "a block comment with stars", "/*\n * a();\n * b();\n * c();\n */", [ 4 ]
                     "empty lines between", "// a();\n//\n// b();\n//\n// c();", [ 3 ]
                     "documentation", "/// a();\n/// b();\n/// c();", []
+                    "documentation before two lines", "/// a();\n// b();\n// c();", []
                     "behind code", "int a; // a();\nint b; // b();\nint c; // c();", []
                     "separate comments", "// a();\nint a;\n// b();\nint b;\n// c();", []
                     "in a string", "string s = @\"\n// a();\n// b();\n// c();\n\";", []

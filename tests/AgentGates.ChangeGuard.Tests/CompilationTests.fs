@@ -115,7 +115,8 @@ let solutionTests =
                     Expect.stringContains (messages found) $"{archive} is in no solution" "says why"
 
                     // A solution of its own does not help.
-                    repo.Write("tests/Archive/Archive.sln", sln [ archive ])
+                    repo.Write("tests/Archive/Archive.sln", sln [ "Archive.csproj" ])
+                    repo.Write("All.slnx", slnx [ auth; archive ])
                     expect [ error "CG030"; error "CG030"; error "CG034" ] repo "decoy" |> ignore)
 
             testCase "a decoy copy in a project that is in no solution does not stand for a test"

@@ -515,6 +515,7 @@ let xmlTests =
                     "malformed", "<Project><PropertyGroup></Project>"
                     "empty", ""
                     "not MSBuild", "<html />"
+                    "a DTD that is not used", "<!DOCTYPE Project><Project />"
                     "a DTD", "<!DOCTYPE Project [<!ENTITY x \"CS1\">]><Project>&x;</Project>"
                     "an external entity",
                     "<!DOCTYPE Project [<!ENTITY x SYSTEM \"file:///c:/windows/win.ini\">]><Project>&x;</Project>"

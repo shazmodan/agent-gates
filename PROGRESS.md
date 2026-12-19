@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M5 — MSBuild, editorconfig, dependencies, change shape
-Status: not started
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -30,14 +30,18 @@ Status: not started
   - [x] T4.1 Test discovery for C# and F#
   - [x] T4.2 Rules CG030–CG036, search in unchanged files (ADR-012)
   - [x] T4.3 Assertion patterns and test project globs as typed settings (the file is M6)
-- [ ] M5 — MSBuild, editorconfig, dependencies, change shape
+- [ ] M5 — MSBuild, editorconfig, dependencies, change shape (in review)
+  - [x] T5.1 MsBuildScan: CG003, CG005, CG040–CG042
+  - [x] T5.2 EditorConfigScan: CG004
+  - [x] T5.3 CG050, CG051, CG060, CG061
+  - [x] T5.4 CG090–CG092, `--accept-config-change`
   - Required in M5 by the M4 reviews; the first two block any release:
-    - [ ] S8: tests moved (or a copy planted) below a project file that is new in the change, or in no solution, count as compiled and nothing is reported.
-    - [ ] S9: `Compile Remove`, or a removed `Compile Include`, in a project file switches off unchanged test files and nothing is reported.
-    - [ ] S10/N2: tests removed outside of the test projects give only a CG000 note, so the gate passes; make it a warning.
-    - [ ] S11: the error for a path that is too deep must name the path.
-    - [ ] N1: `*Test.csproj` and `*Test.fsproj` ignore case, so `Contest.csproj` and `Latest.csproj` count as test projects and CG023 is not reported there.
-    - [ ] Measure the search times in ADR-012 again; F# files outside of the test projects are now scanned for tests too.
+    - [x] S8: tests moved (or a copy planted) below a project file that is new in the change, or in no solution, count as compiled and nothing is reported.
+    - [x] S9: `Compile Remove`, or a removed `Compile Include`, in a project file switches off unchanged test files and nothing is reported.
+    - [x] S10/N2: tests removed outside of the test projects give only a CG000 note, so the gate passes; make it a warning.
+    - [x] S11: the error for a path that is too deep must name the path.
+    - [x] N1: `*Test.csproj` and `*Test.fsproj` ignore case, so `Contest.csproj` and `Latest.csproj` count as test projects and CG023 is not reported there.
+    - [x] Measure the search times in ADR-012 again; F# files outside of the test projects are now scanned for tests too.
 - [ ] M6 — Config, SARIF, polish, release prep
 
 ## Follow-ups (non-blocking review findings, ideas)
@@ -58,9 +62,11 @@ Status: not started
 
 - `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
 
-- M4: not seen are the removal of `[<Tests>]`, of a test from an Expecto list, of an `[InlineData]` line, and a class that becomes abstract or private (docs/rules/CG030.md). The project file part belongs to M5: `Compile Remove` and `Compile Include`, projects that are not in the solution, and a project that is deleted or moved away from unchanged test files.
+- M4: not seen are the removal of `[<Tests>]`, of a test from an Expecto list, of an `[InlineData]` line, and a class that becomes abstract or private (docs/rules/CG030.md).
 - M4 security (S12, for M6): equal test findings are numbered in source order, so an `allow` entry cannot tell two tests with the same identity apart.
 - M4: the CG000 note for tests outside of the test projects cannot be switched off until `allow` entries exist (M6).
+- M5 (for M6): `scope`, `maxFiles` and `maxChangedLines` are typed settings without a file yet.
+- M5: solution filters (`.slnf`), `.runsettings`, `packages.config`, `nuget.config` sources and `Directory.Build.rsp` are not read (docs/rules CG003, CG034, CG040).
 
 ## Notes for the next session
 - M6: fill `Settings.Settings` from `.changeguard.json`; reject bad globs there (`Globs.create` accepts anything).
