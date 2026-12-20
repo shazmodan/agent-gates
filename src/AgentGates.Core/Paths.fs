@@ -248,9 +248,10 @@ type Finder(root: string, maxWork: int) =
     let below (directory: string) (full: string) =
         repoPath (Path.GetRelativePath(directory, full)) |> Result.toOption
 
-    let rec look (full: string) (directory: string) =
-        // Where a known directory is, those above it are known too.
+    /// `passed` has the directories on the way up. They are outside only when nothing above them is the top.
+    let rec look (full: string) (passed: string list) (directory: string) =
         if String.IsNullOrEmpty directory || outside.Contains directory then
+            outside.UnionWith passed
             None
         else
             // Counted before it is done: one path can be all of the work.
@@ -263,8 +264,7 @@ type Finder(root: string, maxWork: int) =
                 top <- directory
                 below directory full
             else
-                outside.Add directory |> ignore
-                look full (Path.GetDirectoryName directory)
+                look full (directory :: passed) (Path.GetDirectoryName directory)
 
     /// Whether there was more to look at than allowed. What was found is not complete then.
     member _.Exceeded = exceeded
@@ -278,4 +278,4 @@ type Finder(root: string, maxWork: int) =
 
             if isWithin root full then below root full
             elif isWithin top full then below top full
-            else look full (Path.GetDirectoryName full)
+            else look full [] (Path.GetDirectoryName full)

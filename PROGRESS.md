@@ -84,6 +84,8 @@ Status: in review
 - Plan 05 M1 security: `since` in `gate.json` can be set to HEAD by the change itself. The change-guard step (M2) must use a base that `gate.json` does not choose, so that CG091 reports this.
 - Plan 05 M1 security: `--output` refuses `.git` by its name, not its short name on Windows (`GIT~1`). The person who runs the tool gives this path.
 - Plan 05 M1: CG030 reports the test "a valid configuration is still a tool error, because no step can run yet". Steps can run now, so a test for exit code 1 replaced it. The owner let the recommended option be taken (2026-12-20): merge with this one known error, without an exception.
+- Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
+- Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.
 - Plan 05 M1 security (round 3), for M4: fingerprints that a tool gives are redacted. Compare with the baseline before redaction, or they differ between environments.
 - Plan 05 M1 security (round 2): macOS can write a name with composed or decomposed letters (NFC, NFD); findings in such a file are only matched when the tool writes it as git does.
 - Plan 05 M0: a `$schema` in `.changeguard.json` that is no text is accepted, unlike in `gate.json`.

@@ -189,6 +189,25 @@ let tests =
                     deleteTree root
                     deleteTree parent
 
+            testCase "a Finder finds files by two other names of the repository in turn"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-finder")
+                let parent = canonicalRoot (tempDirectory "agent-gates-finder-link")
+                let links = [ "one"; "two" ] |> List.map (fun name -> Path.Combine(parent, name))
+
+                try
+                    links |> List.iter (fun link -> createDirectoryLink link root)
+                    let finder = Finder(root, 1_000)
+
+                    for file in [ "a.cs"; "b.cs" ] do
+                        for link in links do
+                            let found = finder.Find(Path.Combine(link, "src", file)) |> Option.map _.Value
+                            Expect.equal found (Some $"src/{file}") link
+                finally
+                    links |> List.iter deleteLink
+                    deleteTree root
+                    deleteTree parent
+
             testCase "a Finder stops at its limit"
             <| fun () ->
                 let root = canonicalRoot (tempDirectory "agent-gates-finder")
