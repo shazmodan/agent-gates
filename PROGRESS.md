@@ -60,6 +60,10 @@ Status: in progress
   - [x] T1.2 Command steps and their SARIF
   - [x] T1.3 Text and agent reports, classified by changed lines (ADR-016)
 - [ ] M2 — Builtins: build, format, change-guard
+  - [x] T2.1 Spike: reading binary logs (ADR-017)
+  - [x] T2.2 Build step
+  - [ ] T2.3 Format step
+  - [ ] T2.4 Change-guard step
 - [ ] M3 — Tests and diff coverage
 - [ ] M4 — Baseline and ratchet
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown

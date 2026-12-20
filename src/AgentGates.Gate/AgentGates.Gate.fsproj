@@ -20,12 +20,14 @@
     <Compile Include="OutputDirectory.fs" />
     <Compile Include="SarifInput.fs" />
     <Compile Include="CommandStep.fs" />
+    <Compile Include="BuildStep.fs" />
     <Compile Include="Classify.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Argu" />
+    <PackageReference Include="MSBuild.StructuredLogger" />
     <PackageReference Include="MinVer" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>

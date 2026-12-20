@@ -119,9 +119,10 @@ let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string *
                         baseSha, Classify.changesOf ignoreCase diff (untracked |> List.map _.Value))
     }
 
-let private runStep (root: string) (step: Step) : Async<StepResult> =
+let private runStep (root: string) (solution: string option) (step: Step) : Async<StepResult> =
     match step.Work with
     | Command command -> CommandStep.run root step command
+    | Builtin Build -> BuildStep.run root solution step
     | Builtin builtin ->
         let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
         async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
@@ -131,6 +132,7 @@ type private Plan =
     {
         Root: string
         Mode: Mode
+        Solution: string option
         Steps: Step list
         BaseSha: string
         Changes: Classify.Changes
@@ -181,6 +183,7 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                             {
                                 Root = root
                                 Mode = mode
+                                Solution = config.Solution
                                 Steps = steps
                                 BaseSha = baseSha
                                 Changes = changes
@@ -192,7 +195,7 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
 /// Runs the steps and writes the reports; gives the exit code.
 let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
     async {
-        let! results = plan.Steps |> Runner.run (runStep plan.Root)
+        let! results = plan.Steps |> Runner.run (runStep plan.Root plan.Solution)
         let redact = Redact.forThisProcess ()
 
         // The message of an unexpected error did not go through the step.

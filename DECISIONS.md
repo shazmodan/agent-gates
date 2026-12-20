@@ -1,5 +1,16 @@
 # Decisions
 
+## ADR-017 — How the build step reads a build (2026-12-20)
+Context: spike T2.1. MSBuild.StructuredLogger 2.3.269 read the logs of the SDKs 8.0.112 and 10.0.405, for C# and F#, with code, file, line, column and project.
+Decision:
+- `BinLogReader.Replay` with its warning and error events. A log of about 400 KB takes about 30 ms. A file that is no log throws one of many exceptions, so all of them are caught.
+- **Always `--no-incremental`.** The second build of an unchanged project had no warnings in its log, because nothing was compiled: the gate would have passed when it was run twice. This costs a full build each time.
+- A project with several target frameworks says everything once for each. Equal findings count once.
+- **A build that fails always fails the step,** whatever its errors are about: a change can break a file that it does not touch, and that error is on no added line. The step lists up to 20 errors. `GATE001` is the reason when the log has no error or there is no log; it has the last lines of the output. It is the reason of a failed step and not a finding, because a finding without a place counts as old.
+- No build servers (`-nodeReuse:false`, no shared compilation): they outlive the build and keep its output open.
+- The log is in `.gate/run/<id>/` and is deleted after reading.
+Consequences: deviation from plan: yes (`GATE001` is no finding).
+
 ## ADR-016 — How the gate runs steps and classifies without a baseline (2026-12-20)
 Context: plan 05 M1 leaves open when a command step has failed, what a SARIF path may name, and what §7.3 means for findings about a whole file and for notes.
 Decision:

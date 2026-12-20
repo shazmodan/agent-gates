@@ -63,7 +63,7 @@ let tests =
 
             testCase "a valid configuration with a step that cannot run yet is never a success"
             <| fun () ->
-                withFile "{ \"steps\": [ { \"id\": \"a\", \"builtin\": \"build\" } ] }" (fun file ->
+                withFile "{ \"steps\": [ { \"id\": \"a\", \"builtin\": \"nuget-audit\" } ] }" (fun file ->
                     use repo = FixtureRepo.CreateFrom [ "a", "a" ]
                     use out = new StringWriter()
                     use err = new StringWriter()
@@ -72,7 +72,7 @@ let tests =
                         Cli.runIn repo.Root System.Threading.CancellationToken.None out err [| "--config"; file |]
 
                     Expect.equal code 1 "never a success for what did not run"
-                    Expect.stringContains (out.ToString()) "cannot run the builtin 'build'" "why")
+                    Expect.stringContains (out.ToString()) "cannot run the builtin 'nuget-audit'" "why")
 
             testCase "a file that is too large is a tool error"
             <| fun () ->

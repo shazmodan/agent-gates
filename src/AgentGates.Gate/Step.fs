@@ -60,3 +60,36 @@ let lastLines (redact: string -> string) (result: Process.ProcessResult) : strin
     |> Seq.map (shorten maxOutputLineLength)
     |> List.ofSeq
     |> List.rev
+
+/// Tools can repeat what they were given, so values of the environment are removed from every text of theirs.
+/// Not from paths: those are still compared with the changed files (`Report.redactPlace` does it after that).
+let redactResult (redact: string -> string) (result: StepResult) : StepResult =
+    let redactFinding (finding: Finding) : Finding =
+        { finding with
+            Tool = redact finding.Tool
+            RuleId = redact finding.RuleId
+            Message = redact finding.Message
+            Fingerprint = redact finding.Fingerprint
+            Properties =
+                finding.Properties
+                |> Map.toList
+                |> List.map (fun (name, value) -> redact name, redact value)
+                |> Map.ofList
+        }
+
+    let redactRule (rule: Sarif.ReadRule) : Sarif.ReadRule =
+        {
+            Id = redact rule.Id
+            ShortDescription = rule.ShortDescription |> Option.map redact
+            HelpText = rule.HelpText |> Option.map redact
+        }
+
+    { result with
+        Findings = result.Findings |> List.map redactFinding
+        Rules = result.Rules |> List.map redactRule
+        Outcome =
+            match result.Outcome with
+            | Failed(reason, output) -> Failed(redact reason, output)
+            | Finished
+            | Skipped _ -> result.Outcome
+    }

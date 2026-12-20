@@ -12,6 +12,7 @@
     <Compile Include="RunnerTests.fs" />
     <Compile Include="ClassifyTests.fs" />
     <Compile Include="ReportTests.fs" />
+    <Compile Include="BuildTests.fs" />
     <Compile Include="GateTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>

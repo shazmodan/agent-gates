@@ -56,7 +56,7 @@ let private withFingerprint (finding: Finding) : Finding =
         }
 
 /// Places the findings in the repository.
-let private toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, string> =
+let toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, string> =
     // Looking at links takes time, and many findings are in the same file.
     let known = Dictionary<string, string option>()
 
