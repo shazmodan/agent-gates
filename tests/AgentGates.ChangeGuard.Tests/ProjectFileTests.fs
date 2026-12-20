@@ -269,6 +269,21 @@ let suppressionTests =
 
                 Expect.equal (ids found) [ "CG003" ] "not every project imported it"
 
+            testCase "a suppression that moves into a file which others may import is new"
+            <| fun () ->
+                let import = project "<Import Project=\"../build/x.props\" />"
+
+                Expect.equal
+                    (ids (
+                        evaluate
+                            [
+                                "src/A.csproj", Some(noWarn "CS1"), Some import
+                                "build/x.props", Some(project ""), Some(noWarn "CS1")
+                            ]
+                    ))
+                    [ "CG003" ]
+                    "existing file"
+
             testCase "splitting a file through an import is silent"
             <| fun () ->
                 let full = noWarn "CS1"

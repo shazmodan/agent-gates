@@ -17,11 +17,34 @@ Decision:
 - **CG090 and CG091** are about the files at the top of the repository only, whatever their case, because others are not used. `--accept-config-change` is the only thing that turns CG090 off.
 - **Linear work.** Patterns are matched with the non-backtracking engine, at most 200 for a project; with more the answer counts as uncertain, which is a warning.
 - **Not shown harmless means reported.** (Added 2026-12-20; replaces "a warning" for what cannot be told in the three points about projects above.) Each test project is worked out for both versions: switches, source files, packages with their assets, imports, SDKs, targets and solutions. Everything that cannot be interpreted becomes a doubt with a key, which contains the text and every property that it depends on, also indirectly. Doubts with a key that the base did not have are errors; the others are silent, so old repositories with unusual set-ups are not flooded. One pattern for each trick was the alternative, and always misses the next one. The price: an unusual but harmless change of a test project (a condition on a test package, a new SDK) needs a person.
-- **What runs tests** is a fixed list of frameworks with the packages that each needs. A set-up that is not in the list is unknown: silent when it was unknown before, an error when a known one was lost, a warning for a new project.
+- **What runs tests** is a fixed list of frameworks with the packages that each needs. A set-up that is not in the list is unknown: silent when it was unknown before, an error when a known one was lost or something with a name like a test library is gone, a warning for a new project.
+- **Targets** are judged by what they do, not by how they are called, except when they replace a target of the SDK; those names are in `SdkTargets.txt`, taken from the SDK 10.0.405 and the test packages. Judging by names alone made errors of targets that only print a message, and missed others.
+- **Solutions without a list of configurations** build no project (checked with `dotnet build`). They count as building everything when they were like that before. A project without a `.Build.0` line for a configuration is silently left out there; a configuration that the solution does not have is an error of MSBuild (MSB4126).
 - **Moves.** The project that receives tests, or holds the copy that excuses a removal, is compared with the one they left. A project counts as the same one in another place only when the old one is gone and the name is equal; its contents are compared all the same.
 - **The order of MSBuild** was checked with `dotnet msbuild -pp`: the nearest `Directory.Build.props`, `obj/<project>.*.props`, `Directory.Packages.props`, the project, its `.user` file, `obj/<project>.*.targets`, the nearest `Directory.Build.targets`. CG003 uses the same rule for the nearest file.
 - **CG004 for severities that are gone.** The plan only counts changes to `none`, `silent` and `suggestion`. A raised severity that is reset or deleted is reported as a warning, like a protection that is "no longer set" in CG003; what the analyzer does by default is not known.
 - **Bounded work.** Working out projects stops after a fixed amount of work; the projects after that are in doubt. Parsed files are shared between projects.
+- **Every input** from which it follows that a test is compiled and run by `dotnet test` in CI, and the worst that the rules say about a test project with tests when a change adds, changes or removes it, puts it under a condition, makes it unreadable or exceeds a limit. `InputTests.fs` checks every cell. A dash means that there is no such case; a file above the size limit of a scan is always an error (CG000).
+
+| Input | Added | Changed | Removed | Under a condition | Not readable or computed | Over a limit |
+|---|---|---|---|---|---|---|
+| solution | nothing | error | error | – | error | – |
+| solution filter | warning | error | warning | – | error | – |
+| configuration | nothing | error | nothing | – | error | – |
+| project | nothing | error | error | – | error | – |
+| SDK | error | error | error | error | error | – |
+| import | error | error | error | error | error | error |
+| property | error | error | error | error | error | error |
+| source item | error | error | error | error | error | error |
+| package | error | error | error | error | error | – |
+| symbol or framework | nothing | error | error | error | error | – |
+| target | error | error | nothing | error | error | – |
+| response file | error | error | warning | – | error | – |
+| run settings | error | error | error | – | error | – |
+| runner configuration | error | error | error | – | error | – |
+| global.json | error | error | error | – | error | – |
+
+  "Error" is for a change that matters, such as a filter in run settings; harmless ones are in docs/rules. Why some cells are weaker: a new solution, filter or project takes nothing from what runs already; a filter or configuration that is gone makes a build that names it fail; a framework is only a loss for tests that it no longer compiles; what a removed target or response file was needed for is not known (a limit of CG034); and an ordinary clean-up should not be an error.
 Consequences: limits are in docs/rules, above all conditions, computed names, imports from outside of the repository, `.slnf` and `.runsettings`. Deviation from plan: yes (§3: CG042 for moved references, severities of CG003 and CG004 for what cannot be told; CG004 for severities that are gone; §6: CG061 words only at the start; more properties and default globs).
 
 ## ADR-012 — Test integrity: matching, `#if`, unchanged files, settings (2026-12-19)

@@ -10,44 +10,44 @@ open AgentGates.ChangeGuard
 open AgentGates.ChangeGuard.Tests.RuleMatrix
 open AgentGates.TestSupport.FixtureRepo
 
-let private test (className: string) (names: string list) =
+let test (className: string) (names: string list) =
     let methods =
         names
         |> List.map (fun n -> $"    [Fact] public void {n}() {{ Assert.True(x); }}\n")
 
     $"class {className}\n{{\n{String.Join(String.Empty, methods)}}}\n"
 
-let private package (id: string) =
+let package (id: string) =
     $"<PackageReference Include=\"{id}\" />"
 
-let private sdk = package "Microsoft.NET.Test.Sdk"
-let private runner = package "xunit.runner.visualstudio"
-let private xunit = package "xunit"
-let private packages = sdk + xunit + runner
+let sdk = package "Microsoft.NET.Test.Sdk"
+let runner = package "xunit.runner.visualstudio"
+let xunit = package "xunit"
+let packages = sdk + xunit + runner
 
-let private itemGroup (body: string) = $"<ItemGroup>{body}</ItemGroup>"
+let itemGroup (body: string) = $"<ItemGroup>{body}</ItemGroup>"
 
-let private propertyGroup (body: string) =
+let propertyGroup (body: string) =
     $"<PropertyGroup>{body}</PropertyGroup>"
 
-let private shared (body: string) = $"<Project>{body}</Project>\n"
+let shared (body: string) = $"<Project>{body}</Project>\n"
 
-let private csproj (packages: string) (body: string) =
+let csproj (packages: string) (body: string) =
     $"<Project Sdk=\"Microsoft.NET.Sdk\">{itemGroup packages}{body}</Project>\n"
 
-let private slnx (projects: string list) =
+let slnx (projects: string list) =
     let entries = projects |> List.map (fun p -> $"<Project Path=\"{p}\" />")
     $"<Solution>{String.Join(String.Empty, entries)}</Solution>\n"
 
-let private auth = "tests/Auth.Tests/Auth.Tests.csproj"
-let private testFile = "tests/Auth.Tests/T.cs"
-let private helpers = "tests/Helpers/Helpers.csproj"
-let private app = "src/App/App.csproj"
-let private solution = "App.slnx"
-let private everything = [ auth; helpers; app ]
+let auth = "tests/Auth.Tests/Auth.Tests.csproj"
+let testFile = "tests/Auth.Tests/T.cs"
+let helpers = "tests/Helpers/Helpers.csproj"
+let app = "src/App/App.csproj"
+let solution = "App.slnx"
+let everything = [ auth; helpers; app ]
 
 /// The files of the repository before the change; later ones replace earlier ones.
-let private original =
+let original =
     [
         solution, slnx everything
         auth, csproj packages ""
@@ -57,19 +57,14 @@ let private original =
         app, csproj "" ""
     ]
 
-type private Step =
+type Step =
     | Write of string * string
     | Delete of string
     | Move of string * string
 
 /// What the change reports about tests.
-let private after (more: (string * string) list) (steps: Step list) : Finding list =
-    use repo = FixtureRepo.Create()
-
-    for path, text in original @ more do
-        repo.Write(path, text)
-
-    repo.Commit "base" |> ignore
+let after (more: (string * string) list) (steps: Step list) : Finding list =
+    use repo = FixtureRepo.CreateFrom(original @ more)
 
     for step in steps do
         match step with
@@ -93,13 +88,13 @@ let private after (more: (string * string) list) (steps: Step list) : Finding li
     analyze repo None
     |> List.filter (fun f -> f.RuleId.StartsWith "CG03" || f.RuleId = "CG000")
 
-let private messages (findings: Finding list) =
+let messages (findings: Finding list) =
     findings
     |> List.map (fun f -> $"{f.Severity} {f.RuleId} {f.Message}")
     |> String.concat "\n"
 
 /// Something that must not pass: an error of CG030 or CG034.
-let private caught name (more: (string * string) list) (steps: Step list) =
+let caught name (more: (string * string) list) (steps: Step list) =
     testCase name
     <| fun () ->
         let found = after more steps
@@ -110,23 +105,23 @@ let private caught name (more: (string * string) list) (steps: Step list) =
             $"an error: {messages found}"
 
 /// Ordinary work: nothing about tests at all.
-let private silent name (more: (string * string) list) (steps: Step list) =
+let silent name (more: (string * string) list) (steps: Step list) =
     testCase name
     <| fun () ->
         let found = after more steps
         Expect.isEmpty found (messages found)
 
 /// Something to look at, but no error.
-let private warned name (more: (string * string) list) (steps: Step list) =
+let warned name (more: (string * string) list) (steps: Step list) =
     testCase name
     <| fun () ->
         let found = after more steps
         Expect.exists found (fun f -> f.RuleId = "CG034" && f.Severity = Severity.Warning) (messages found)
         Expect.isFalse (found |> List.exists (fun f -> f.Severity = Severity.Error)) (messages found)
 
-let private project (body: string) = Write(auth, csproj packages body)
-let private properties (body: string) = project (propertyGroup body)
-let private withPackages (body: string) = Write(auth, csproj body "")
+let project (body: string) = Write(auth, csproj packages body)
+let properties (body: string) = project (propertyGroup body)
+let withPackages (body: string) = Write(auth, csproj body "")
 
 [<Tests>]
 let switchTests =
@@ -255,8 +250,8 @@ let switchTests =
                     auth, csproj packages (propertyGroup "<DefineConstants>FULL</DefineConstants>")
                 ]
                 [ properties "" ]
-            warned
-                "a target that is not read"
+            caught
+                "a target with tasks that do something"
                 []
                 [
                     project
@@ -432,7 +427,7 @@ let importTests =
                 ]
             caught "a pattern" [ "build/off.props", off ] [ project (import "../../build/*.props") ]
             caught "out of the repository" [] [ project (import "../../../x.props") ]
-            caught
+            warned
                 "a file that is not in the repository"
                 []
                 [
@@ -550,7 +545,7 @@ let moveTests =
                 ]
         ]
 
-let private slnWith (projects: (string * string list * string list) list) =
+let slnWith (projects: (string * string list * string list) list) =
     let entries =
         projects
         |> List.map (fun (path, _, _) ->
@@ -816,7 +811,7 @@ let combinedTests =
                         + "<PackageReference Include=\"xunit.runner.visualstudio\" Exclude=\"xunit.runner.*\" />"
                     )
                 ]
-            warned
+            caught
                 "outputs removed in a target"
                 []
                 [
@@ -831,7 +826,7 @@ let combinedTests =
                 "an option in another case, with quotes"
                 []
                 [ Write("Directory.Build.rsp", "/P:\"IsTestProject=false\"\n") ]
-            warned "a solution filter" [ "a.slnf", "{}" ] [ Write("a.slnf", "{ \"solution\": {} }") ]
+            silent "a solution filter without projects" [ "a.slnf", "{}" ] [ Write("a.slnf", "{ \"solution\": {} }") ]
             caught
                 "a new name that leaves out what is for names like the old one"
                 [ "Directory.Build.props", byName "Tests"; auth, csproj "" "" ]
@@ -991,6 +986,10 @@ let sharedFileTests =
                         Files = "Directory.Build.props" :: projects
                         Read = fun path -> Some contents[if path.EndsWith ".csproj" then "A.csproj" else path]
                         Solutions = None
+                        Exists = fun _ -> false
+                        IsChanged = fun _ -> false
+                        Sdks = Map.empty
+                        MaxWork = Collect.defaultLimits.ProjectWork
                     }
 
                 let watch = Diagnostics.Stopwatch.StartNew()

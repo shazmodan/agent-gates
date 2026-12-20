@@ -19,6 +19,14 @@ type Version =
         Read: string -> FileContents option
         /// The projects in the solutions that count. None when there are no such solutions.
         Solutions: HashSet<string> option
+        /// Whether there is a file with this path, of any kind.
+        Exists: string -> bool
+        /// Whether the change touches a file, so that its contents are not those of the other version.
+        IsChanged: string -> bool
+        /// The versions of SDKs in `global.json`, by name in lower case.
+        Sdks: Map<string, string>
+        /// Most elements that are looked at for all projects together.
+        MaxWork: int
     }
 
 let private isExtension (path: string) (extensions: string list) =
@@ -42,15 +50,34 @@ let directoriesAbove (path: string) : string list =
 
 // ---- What a project consists of ----
 
+/// What a property is looked at for, found out once for each file.
+[<Struct>]
+type private Use = { IsSetting: bool; IsDecisive: bool }
+
 type private Element =
-    | Property of MsBuildProperty
+    | Property of MsBuildProperty * Use
     | Item of MsBuildItem
     | Import of MsBuildImport
     | Target of MsBuildTarget
 
 let private elementsOf (scan: ProjectScan) : Element list =
     [
-        for p in scan.Properties -> p.Order, Property p
+        for p in scan.Properties ->
+            let isSetting =
+                interpreted.Contains p.Name
+                || p.Name = "targetframework"
+                || p.Name = "targetframeworks"
+                || p.Name = "defineconstants"
+                || isNeeded p.Name
+
+            p.Order,
+            Property(
+                p,
+                {
+                    IsSetting = isSetting
+                    IsDecisive = isDecisive p.Name p.Value
+                }
+            )
         for i in scan.Items -> i.Order, Item i
         for i in scan.Imports -> i.Order, Import i
         for t in scan.Targets -> t.Order, Target t
@@ -137,28 +164,42 @@ type internal Presence =
     | Perhaps = 1
     | Present = 2
 
+/// The symbols for `#if` with which a project is compiled for one framework.
+type internal Framework =
+    {
+        /// As written, or `?` and a key when it is computed.
+        Name: string
+        Symbols: Set<string>
+    }
+
 /// What the files that apply to a project say about its tests.
 type internal Evaluation =
     {
         Files: HashSet<string>
         Doubts: Doubt list
-        /// Names and values of the decisive properties.
-        Switches: Map<string, string>
-        /// The packages, with whether they can be used and everything that this depends on.
+        /// Like doubts, but less likely to matter.
+        Remarks: Doubt list
+        /// The values of properties without which tests may not run. None for one that is not certain,
+        /// with everything that it depends on.
+        Needed: Map<string, string option * string>
+        /// The packages, projects, SDKs and files that it refers to, with whether they can be used and
+        /// everything that this depends on.
         Packages: Map<string, Presence * string>
+        /// The paths of imports that were not found, as far as they are known.
+        Unresolved: string list
         IsExecutable: Presence
         IsSwitchedOff: bool
         IsInSolution: bool
-        /// The symbols for `#if` that the project defines.
-        Symbols: Set<string>
+        Frameworks: Framework list
+        /// Symbols that are only defined under a condition, with everything that this depends on.
+        ConditionalSymbols: Map<string, string>
+        /// Symbols in other properties.
+        OtherSymbols: string
         Compiles: string -> Membership
     }
 
 /// Deepest chain of imports that is followed.
 let private maxImports = 10
-
-/// Most elements that are looked at for all projects of a version together.
-let private maxWork = 4_000_000
 
 /// Most patterns that are tried for a project.
 let private maxPatterns = 200
@@ -277,7 +318,7 @@ let private both (outer: string) (inner: string) =
     | "", condition
     | condition, "" -> condition
     | _ when outer = inner -> outer
-    | _ -> Scanning.prefix 400 $"{outer} and {inner}"
+    | _ -> boundCondition $"{outer} and {inner}"
 
 /// The parts of a package that a runner needs. Without them, the package does nothing.
 let private hasAssets (includes: string) (excludes: string) =
@@ -319,6 +360,22 @@ let private aboutProject =
         ||| RegexOptions.IgnoreCase
     )
 
+let private frameworkComparison =
+    Regex(
+        @"'\$\(TargetFramework\)'\s*(==|!=)\s*'([^'$@%]*)'",
+        RegexOptions.NonBacktracking
+        ||| RegexOptions.CultureInvariant
+        ||| RegexOptions.IgnoreCase
+    )
+
+let private existence =
+    Regex(
+        @"Exists\(\s*['""`]([^'""`]*)['""`]\s*\)",
+        RegexOptions.NonBacktracking
+        ||| RegexOptions.CultureInvariant
+        ||| RegexOptions.IgnoreCase
+    )
+
 /// The answers to what a text asks about the name of the project; the project itself when it asks something
 /// else. So a new name only makes a difference when an answer is another one.
 let private answersAbout (project: string) (text: string) : string list =
@@ -345,6 +402,78 @@ let private answersAbout (project: string) (text: string) : string list =
 
             if aboutProject.IsMatch rest then
                 project
+        ]
+
+/// The symbols that the SDK defines for a framework.
+let private symbolsOf (framework: string) : Set<string> =
+    let name, platform =
+        match framework.IndexOf '-' with
+        | -1 -> framework, ""
+        | i -> framework.Substring(0, i), framework.Substring(i + 1)
+
+    let symbol (name: string) =
+        name.Replace('.', '_').Replace('-', '_').ToUpperInvariant()
+
+    /// All versions up to this one, with the same start.
+    let orGreater (start: string) (versions: string list) (last: string) =
+        match List.tryFindIndex ((=) last) versions with
+        | Some i ->
+            versions
+            |> List.truncate (i + 1)
+            |> List.map (fun version -> symbol $"{start}{version}_or_greater")
+        | None -> []
+
+    let core = [ "1.0"; "1.1"; "2.0"; "2.1"; "2.2"; "3.0"; "3.1" ]
+
+    let full =
+        [
+            "20"
+            "35"
+            "40"
+            "45"
+            "451"
+            "452"
+            "46"
+            "461"
+            "462"
+            "47"
+            "471"
+            "472"
+            "48"
+            "481"
+        ]
+
+    let standard = [ "1.0"; "1.1"; "1.2"; "1.3"; "1.4"; "1.5"; "1.6"; "2.0"; "2.1" ]
+
+    let platform = platform.TrimEnd(Array.append [| '.' |] [| '0' .. '9' |])
+
+    set
+        [
+            if name <> "" && not (isUnknown name) then
+                symbol name
+
+            if platform <> "" then
+                symbol platform
+
+            if name.StartsWith("netcoreapp", StringComparison.Ordinal) then
+                "NETCOREAPP"
+                yield! orGreater "netcoreapp" core (name.Substring 10)
+            elif name.StartsWith("netstandard", StringComparison.Ordinal) then
+                "NETSTANDARD"
+                yield! orGreater "netstandard" standard (name.Substring 11)
+            elif name.StartsWith("net", StringComparison.Ordinal) && name.Contains '.' then
+                "NET"
+                "NETCOREAPP"
+                yield! orGreater "netcoreapp" core "3.1"
+
+                match Int32.TryParse(name.Substring(3, name.IndexOf '.' - 3)) with
+                | true, major when major < 100 ->
+                    for version in 5..major do
+                        $"NET{version}_0_OR_GREATER"
+                | _ -> ()
+            elif name.StartsWith("net", StringComparison.Ordinal) then
+                "NETFRAMEWORK"
+                yield! orGreater "net" full (name.Substring 3)
         ]
 
 /// Answers questions about one version. Keeps what it worked out, so make a new one when more files have
@@ -426,6 +555,20 @@ type Projects(version: Version, isLenient: string -> bool) =
 
     /// The files that projects include although they are elsewhere, by project.
     let outside = Dictionary<string, HashSet<string>> StringComparer.OrdinalIgnoreCase
+    let outsidePatterns = List<struct (string * Regex)>()
+
+    /// The projects that include a file from another directory.
+    let includers (path: string) : string list =
+        [
+            match outside.TryGetValue path with
+            | true, projects -> yield! projects
+            | _ -> ()
+
+            for struct (project, regex) in outsidePatterns do
+                if regex.IsMatch path then
+                    project
+        ]
+        |> List.distinct
 
     /// Puts in the properties whose values are known. A path that starts with a directory of the repository
     /// is written from its top, after `topMark`.
@@ -499,12 +642,15 @@ type Projects(version: Version, isLenient: string -> bool) =
         // Every value that properties get, as written, and the values that are certain so far.
         let assigned = Dictionary<string, List<string>>()
         let known = Dictionary<string, string option>()
+        /// For the paths in `Exists`, as written: whether there is such a file.
+        let exists = Dictionary<string, string>()
+        let mutable frameworks: string list = []
         let mutable isTooMuch = false
 
         let spend (amount: int) =
             work <- work + amount
 
-            if work > maxWork then
+            if work > version.MaxWork then
                 isTooMuch <- true
 
         /// A text with the values of all properties and items that it depends on.
@@ -520,6 +666,26 @@ type Projects(version: Version, isLenient: string -> bool) =
                 // What depends on the name of the project can change when it is renamed.
                 for answer in answersAbout project text do
                     sb.Append('\002').Append answer |> ignore
+
+                for m in existence.Matches text do
+                    match exists.TryGetValue m.Groups[1].Value with
+                    | true, answer -> sb.Append('\003').Append answer |> ignore
+                    | _ -> ()
+
+                // So that another framework only matters when it changes an answer.
+                for m in frameworkComparison.Matches text do
+                    let isNamed (framework: string) =
+                        framework.Equals(m.Groups[2].Value, StringComparison.OrdinalIgnoreCase)
+
+                    let answer =
+                        if m.Groups[1].Value = "==" then
+                            List.exists isNamed frameworks
+                        else
+                            List.exists (isNamed >> not) frameworks
+
+                    sb.Append('\004').Append answer |> ignore
+
+                let text = frameworkComparison.Replace(text, "")
 
                 let names =
                     Seq.append
@@ -550,6 +716,9 @@ type Projects(version: Version, isLenient: string -> bool) =
         let doubts = List<struct (string * string)>()
         let doubt (key: string) (text: string) = doubts.Add(struct (key, text))
 
+        let remarks = List<Doubt>()
+        let targets = List<MsBuildTarget>()
+        let unresolvedPaths = List<string>()
         let switches = Dictionary<string, List<string>>()
         // The values of the interpreted properties: condition, value.
         let settings = Dictionary<string, List<struct (string * string)>>()
@@ -564,7 +733,30 @@ type Projects(version: Version, isLenient: string -> bool) =
             | true, known -> known.Add item
             | _ -> lists[key] <- List [ item ]
 
-        let onProperty file condition (p: MsBuildProperty) =
+        /// Finds out about the files that a condition asks for.
+        let learn file (condition: string) =
+            if
+                condition <> ""
+                && condition.Contains("Exists", StringComparison.OrdinalIgnoreCase)
+            then
+                for m in existence.Matches condition do
+                    let path = m.Groups[1].Value
+                    let text = unescape (substitute known file project path)
+
+                    let answer =
+                        if isUnknown text then
+                            text
+                        else
+                            match locate (directoryOf file) text with
+                            | Some path -> string (version.Exists path)
+                            | None -> "?"
+
+                    exists[path] <-
+                        match exists.TryGetValue path with
+                        | true, other when other <> answer -> $"{other} {answer}"
+                        | _ -> answer
+
+        let onProperty file condition (p: MsBuildProperty) (isUsed: Use) =
             let condition = both condition p.Condition
 
             let written =
@@ -585,20 +777,13 @@ type Projects(version: Version, isLenient: string -> bool) =
 
             known[p.Name] <- value
 
-            if
-                interpreted.Contains p.Name
-                || p.Name.StartsWith("targetframework", StringComparison.Ordinal)
-            then
+            if isUsed.IsSetting then
                 addTo settings p.Name (struct (condition, Option.defaultValue p.Value value))
-            elif p.Name.StartsWith("defaultitemexcludes", StringComparison.Ordinal) then
-                excluded.Add(struct (file, condition, p.Value))
-            elif isDecisive p.Name p.Value then
-                addTo switches p.Name written
 
-        let onTarget (target: MsBuildTarget) =
-            if isDecisiveTarget target then
-                // Its elements are looked at too, but also by what they do to other targets.
-                doubt $"target {target.Name} {target.Hooks} {target.Digest}" $"has the target {show target.Name}"
+            if p.Name.StartsWith("defaultitemexcludes", StringComparison.Ordinal) then
+                excluded.Add(struct (file, condition, p.Value))
+            elif isUsed.IsDecisive then
+                addTo switches p.Name written
 
         /// Whether a condition only asks for a file that is there; then it always holds.
         let isExistence file (condition: string) (path: string) =
@@ -613,10 +798,16 @@ type Projects(version: Version, isLenient: string -> bool) =
                 if not isTooMuch then
                     for element in contents do
                         match element with
-                        | Property p -> onProperty file condition p
-                        | Item i -> items.Add(struct (file, condition, i))
-                        | Target t -> onTarget t
-                        | Import i when i.Project <> "" -> import depth (both condition i.Condition) file i
+                        | Property(p, isUsed) ->
+                            learn file p.Condition
+                            onProperty file condition p isUsed
+                        | Item i ->
+                            learn file i.Condition
+                            items.Add(struct (file, condition, i))
+                        | Target t -> targets.Add t
+                        | Import i when i.Project <> "" ->
+                            learn file i.Condition
+                            import depth (both condition i.Condition) file i
                         | Import i ->
                             hasSdk <- hasSdk || file = project
                             let sdk = i.Sdk.ToLowerInvariant()
@@ -632,17 +823,38 @@ type Projects(version: Version, isLenient: string -> bool) =
                                         Presence.Perhaps
 
                             if not (knownSdks.Contains sdk) then
-                                doubt $"sdk {sdk} {condition}" $"uses the SDK {show i.Sdk}"
+                                // What it does can change with its version.
+                                let version =
+                                    if i.SdkVersion <> "" then
+                                        i.SdkVersion
+                                    else
+                                        version.Sdks.TryFind sdk |> Option.defaultValue ""
+
+                                doubt $"sdk {sdk} {version} {condition}" $"uses the SDK {show i.Sdk}"
 
         and import depth condition file i =
             for spec in splitList i.Project do
                 let text = unescape (substitute known file project spec)
 
-                let unresolved why =
+                let unresolvedFor key why =
                     let text = $"imports {show spec}, which {why}"
                     addTo packageTexts $"import {spec}" ""
                     packages[$"import {spec}"] <- Presence.Present
-                    doubt ($"import {why} " + closure $"{spec} if {condition}") text
+                    unresolvedPaths.Add spec
+                    doubt ($"import {why} {key}" + closure $"{spec} if {condition}") text
+
+                let unresolved = unresolvedFor ""
+
+                /// A file that is not there. Files that only exist on some machines are imported like this.
+                let missing () =
+                    if isExistence file i.Condition i.Project then
+                        remarks.Add
+                            {
+                                Key = "import " + closure $"{spec} if {condition}"
+                                Text = $"imports {show spec} when it is there, and it is not in the repository"
+                            }
+                    else
+                        unresolved "is not in the repository"
 
                 let follow condition path =
                     if depth >= maxImports then
@@ -657,7 +869,7 @@ type Projects(version: Version, isLenient: string -> bool) =
                     unresolved "is a computed path"
                 else
                     match locate (directoryOf file) text with
-                    | None -> unresolved "is not in the repository"
+                    | None -> missing ()
                     | Some path when isPattern path ->
                         match toRegex path with
                         | Some regex ->
@@ -676,7 +888,10 @@ type Projects(version: Version, isLenient: string -> bool) =
                                     condition
 
                             follow condition found
-                        | None -> unresolved "is not in the repository"
+                        | None when version.Exists path ->
+                            files.Add path |> ignore
+                            unresolvedFor (if version.IsChanged path then "now " else "") "is not read"
+                        | None -> missing ()
 
         /// Follows a file that MSBuild finds by its name.
         let visitNearest (name: string) =
@@ -740,20 +955,51 @@ type Projects(version: Version, isLenient: string -> bool) =
             | Some _ -> Presence.Absent
             | None -> Presence.Perhaps
 
-        let targets =
-            [
-                for name in [ "targetframework"; "targetframeworks" ] do
-                    match settings.TryGetValue name with
-                    | true, values ->
-                        for struct (_, value) in values do
-                            yield! splitList (value.ToLowerInvariant())
-                    | _ -> ()
-            ]
-            |> List.distinct
+        /// Puts values together: one without a condition replaces those before, unless it has them in it.
+        let collected (name: string) : struct (string * string) list =
+            match settings.TryGetValue name with
+            | true, values ->
+                ([], values)
+                ||> Seq.fold (fun state (struct (condition, value) as next) ->
+                    let keeps = value.Contains($"$({name})", StringComparison.OrdinalIgnoreCase)
 
-        for target in targets do
+                    if condition = "" && not keeps then
+                        [ next ]
+                    else
+                        next :: state)
+                |> List.rev
+            | _ -> []
+
+        frameworks <-
+            (let several = collected "targetframeworks"
+             let isSet = several |> List.exists (fun (struct (_, value)) -> value.Trim() <> "")
+
+             (if isSet then several else collected "targetframework")
+             |> List.collect (fun (struct (_, value)) -> splitList (value.ToLowerInvariant()))
+             |> List.filter (fun name -> name <> "$(targetframeworks)" && name <> "$(targetframework)")
+             |> List.distinct)
+
+        for target in frameworks do
             if target.StartsWith("netstandard", StringComparison.Ordinal) then
                 doubt $"framework {target}" $"targets {show target}, for which no tests are run"
+
+        for target in
+            actingTargets
+                (List.ofSeq targets)
+                [
+                    for KeyValue(name, values) in assigned do
+                        if
+                            name.EndsWith("dependson", StringComparison.Ordinal)
+                            || name.EndsWith("targets", StringComparison.Ordinal)
+                        then
+                            for value in values do
+                                yield! splitList (value.ToLowerInvariant())
+                ] do
+            let hooks = String.Join(';', target.Hooks)
+
+            doubt
+                (closure $"target {target.Name} {hooks} {target.Text} if {target.Condition}")
+                $"has the target {show target.Name}, which can change what is compiled or run"
 
         for KeyValue(name, values) in switches do
             doubt $"{name} {closure (String.Join('\001', values))}" $"sets {name} to {show values[values.Count - 1]}"
@@ -784,7 +1030,7 @@ type Projects(version: Version, isLenient: string -> bool) =
                             [ name ]
 
                     for id in matching do
-                        if packages.ContainsKey id && not (id.StartsWith "import " || id.StartsWith "sdk ") then
+                        if packages.ContainsKey id && not (id.Contains ' ') then
                             packages[id] <- min packages[id] presence
                             addTo packageTexts id describe
 
@@ -800,16 +1046,21 @@ type Projects(version: Version, isLenient: string -> bool) =
                             doubt ("package " + closure describe) $"refers to packages by the computed name {show name}"
                         elif i.Kind = "globalpackagereference" && not isUsable then
                             // The project can refer to it too, with other assets.
-                            doubt ("package " + closure describe) $"leaves out parts of {show name} for every project"
+                            if bringsTests name then
+                                doubt
+                                    ("package " + closure describe)
+                                    $"leaves out parts of {show name} for every project"
                         else
                             let now =
                                 if not isUsable then Presence.Absent
                                 elif condition <> "" then Presence.Perhaps
                                 else Presence.Present
 
-                            match packages.TryGetValue name with
-                            | true, before when before > now && condition <> "" -> ()
-                            | _ -> packages[name] <- now
+                            // Which of two references counts depends on the version of NuGet.
+                            packages[name] <-
+                                match packages.TryGetValue name with
+                                | true, before when before <> now -> Presence.Perhaps
+                                | _ -> now
 
                             addTo packageTexts name describe
 
@@ -825,6 +1076,26 @@ type Projects(version: Version, isLenient: string -> bool) =
                     if not isUsable then
                         for name in names i.Update do
                             change name (if condition = "" then Presence.Absent else Presence.Perhaps)
+
+            elif i.Kind = "projectreference" && not i.IsDefinition then
+                let condition = both outer i.Condition
+
+                for spec in splitList i.Include do
+                    let text = unescape (substitute known file project spec)
+
+                    let path =
+                        (if isUnknown text then None else locate directory text)
+                        |> Option.defaultValue spec
+
+                    let key = "project " + path.ToLowerInvariant()
+
+                    packages[key] <-
+                        if condition = "" then
+                            Presence.Present
+                        else
+                            Presence.Perhaps
+
+                    addTo packageTexts key condition
 
         // ---- Source files ----
 
@@ -900,7 +1171,14 @@ type Projects(version: Version, isLenient: string -> bool) =
                         | None -> giveUp ()
                         | Some path when isPattern path ->
                             match patternOf path with
-                            | Some regex -> patterns.Add(struct (index, regex))
+                            | Some regex ->
+                                patterns.Add(struct (index, regex))
+
+                                if
+                                    isInclude
+                                    && not (path.StartsWith(directory, StringComparison.OrdinalIgnoreCase))
+                                then
+                                    outsidePatterns.Add(struct (project, regex))
                             | None -> giveUp ()
                         | Some path ->
                             match exact.TryGetValue path with
@@ -1033,14 +1311,14 @@ type Projects(version: Version, isLenient: string -> bool) =
                             | _ when condition = "" -> Some ""
                             | None -> Some condition
                             | Some other when other = condition -> compiled
-                            | Some other -> Some(Scanning.prefix 400 $"{other} or {condition}")
+                            | Some other -> Some(boundCondition $"{other} or {condition}")
                 else
                     compiled <-
                         match compiled with
                         | None -> None
                         | _ when condition = "" -> None
                         | Some "" -> Some $"not ({condition})"
-                        | Some other -> Some(Scanning.prefix 400 $"{other} and not ({condition})")
+                        | Some other -> Some(boundCondition $"{other} and not ({condition})")
 
                     removedBy <- " (Compile Remove)"
 
@@ -1063,34 +1341,28 @@ type Projects(version: Version, isLenient: string -> bool) =
                                     Key =
                                         $"{condition} "
                                         + String.Join("\001", used |> Seq.sort |> Seq.map (fun c -> conditionKeys[c]))
-                                    Text = $"compiles it only under a condition: {condition}"
+                                    Text = $"compiles it only under a condition: {show condition}"
                                 }
                         ]
                 }
 
-        let symbols =
-            let names = List<string>()
+        let constants =
+            collected "defineconstants"
+            |> List.collect (fun (struct (condition, value)) ->
+                value.Split([| ';'; ','; ' ' |], StringSplitOptions.RemoveEmptyEntries)
+                |> Array.filter (fun name ->
+                    not (name.Equals("$(DefineConstants)", StringComparison.OrdinalIgnoreCase)))
+                |> Array.map (fun name -> struct (condition, name))
+                |> List.ofArray)
 
-            match assigned.TryGetValue "defineconstants" with
-            | true, values ->
-                for value in values do
-                    names.AddRange(
-                        value.Split([| ';'; ','; ' ' |], StringSplitOptions.RemoveEmptyEntries)
-                        |> Array.filter (isUnknown >> not)
-                    )
-            | _ -> ()
+        let constantsWhere (predicate: string -> string -> bool) =
+            constants
+            |> List.filter (fun (struct (condition, name)) -> predicate condition name)
 
-            for target in targets do
-                let isNumber = target.Length > 3 && Char.IsAsciiDigit target[3]
-
-                if target.StartsWith("net", StringComparison.Ordinal) && isNumber then
-                    let framework = target.Split('-')[0]
-                    names.Add(framework.Replace('.', '_').ToUpperInvariant())
-
-                    if not (target.Contains '.') then
-                        names.Add "NETFRAMEWORK"
-
-            Set.ofSeq names
+        let always =
+            constantsWhere (fun condition name -> condition = "" && not (isUnknown name))
+            |> List.map (fun (struct (_, name)) -> name)
+            |> set
 
         // Whatever is left is told apart by one key for all of it.
         let doubts =
@@ -1118,7 +1390,13 @@ type Projects(version: Version, isLenient: string -> bool) =
         {
             Files = files
             Doubts = doubts
-            Switches = switches |> Seq.map (fun s -> s.Key, String.Join("\001", s.Value)) |> Map.ofSeq
+            Remarks = List.ofSeq remarks
+            Needed =
+                settings.Keys
+                |> Seq.filter isNeeded
+                |> Seq.map (fun name -> name, (settled name "", written name))
+                |> Map.ofSeq
+            Unresolved = List.ofSeq unresolvedPaths
             Packages =
                 packages
                 |> Seq.map (fun p -> p.Key, (p.Value, closure (String.Join("\001", packageTexts[p.Key]))))
@@ -1126,7 +1404,21 @@ type Projects(version: Version, isLenient: string -> bool) =
             IsExecutable = isExecutable
             IsSwitchedOff = isSwitchedOff
             IsInSolution = isInSolution
-            Symbols = symbols
+            Frameworks =
+                (if frameworks.IsEmpty then [ "" ] else frameworks)
+                |> List.map (fun name ->
+                    {
+                        Name = if isUnknown name then "?" + closure name else name
+                        Symbols = always + symbolsOf name
+                    })
+            ConditionalSymbols =
+                constantsWhere (fun condition name -> condition <> "" && not (isUnknown name))
+                |> List.map (fun (struct (condition, name)) -> name, closure condition)
+                |> Map.ofList
+            OtherSymbols =
+                constantsWhere (fun _ name -> isUnknown name)
+                |> List.map (fun (struct (condition, name)) -> closure $"{name} if {condition}")
+                |> String.concat "\001"
             Compiles =
                 if isExtension project [ ".shproj" ] then
                     (fun _ -> state)
@@ -1163,37 +1455,29 @@ type Projects(version: Version, isLenient: string -> bool) =
     /// The files that apply to a project.
     member _.FilesOf(project: string) : HashSet<string> = (evaluationOf project).Files
 
-    /// Whether a project imports files that were not found.
-    member _.HasUnknownImports(project: string) : bool =
-        (evaluationOf project).Packages
-        |> Map.exists (fun name _ -> name.StartsWith("import ", StringComparison.Ordinal))
+    /// Whether a project may import this file by a path that could not be followed.
+    member _.MayImport(project: string, path: string) : bool =
+        let name = fileName path
+
+        (evaluationOf project).Unresolved
+        |> List.exists (fun spec ->
+            let last = fileName (spec.Replace('\\', '/'))
+
+            isUnknown last
+            || isPattern last
+            || last.Equals(name, StringComparison.OrdinalIgnoreCase))
 
     member internal _.Evaluation(project: string) : Evaluation = evaluationOf project
 
     /// Whether the files of a version say too much to look at all of it.
-    member _.HasTooMuch: bool = work > maxWork
+    member _.HasTooMuch: bool = work > version.MaxWork
 
-    /// The symbols for `#if` that a project defines.
-    member _.SymbolsOf(project: string) : Set<string> = (evaluationOf project).Symbols
-
-    /// The files elsewhere that a project includes by path.
-    member _.IncludedFrom(project: string) : string list =
-        evaluationOf project |> ignore
-
-        [
-            for KeyValue(path, projects) in outside do
-                if projects.Contains project then
-                    path
-        ]
+    /// The projects that include a file from another directory, of those that were asked about.
+    member _.Includers(path: string) : string list = includers path
 
     /// The best place that a source file has.
     member this.Of(path: string) : Membership =
-        let elsewhere =
-            match outside.TryGetValue path with
-            | true, projects -> List.ofSeq projects
-            | _ -> []
-
-        match this.Above path @ elsewhere |> List.distinct with
+        match this.Above path @ includers path |> List.distinct with
         | [] -> nowhere
         | projects ->
             projects
@@ -1234,37 +1518,80 @@ let private runs (project: Evaluation) (framework: TestFramework) : Presence * s
 let private newDoubts (isMove: bool) (was: Evaluation) (is: Evaluation) : string list =
     let before = was.Doubts |> List.map (fun d -> d.Key) |> HashSet
 
+    /// Whether `dotnet test` runs its tests without the properties for executables.
+    let runsByPackages (project: Evaluation) =
+        let present (id: string) =
+            match project.Packages.TryFind id with
+            | Some(presence, _) -> presence = Presence.Present
+            | None -> false
+
+        frameworks
+        |> List.exists (fun f -> f.Runners |> List.exists (List.forall (List.exists present)))
+
     let added =
         is.Doubts
-        |> List.filter (fun d -> not (before.Contains d.Key))
+        |> List.filter (fun d ->
+            not (before.Contains d.Key)
+            // It only matters for tests that the program itself runs.
+            && not (
+                d.Key.StartsWith("startupobject ", StringComparison.Ordinal)
+                && runsByPackages is
+            ))
         |> List.map (fun d -> d.Text)
-
-    let switches =
-        [
-            if not isMove then
-                for KeyValue(name, _) in was.Switches do
-                    if isNeeded name && not (is.Switches.ContainsKey name) then
-                        $"no longer sets {name}"
-        ]
 
     let hasRunner (project: Evaluation) =
         frameworks |> List.exists (fun f -> fst (runs project f) = Presence.Present)
 
+    let switches =
+        [
+            if not (isMove && runsByPackages is) then
+                for KeyValue(name, (value, text)) in was.Needed do
+                    if value <> Some "" && value <> Some "false" then
+                        match is.Needed.TryFind name with
+                        | None
+                        | Some(Some "", _) -> $"no longer sets {name}"
+                        | Some(None, now) when now <> text -> $"sets {name} in a way that depends on something else"
+                        | Some _ -> ()
+        ]
+
+    /// What a project of which it is not known how it ran tests had, and does not have any more. The
+    /// packages with names like those of test runners count, or all others when there are none.
+    let missing () =
+        let isLost name (presence, text) =
+            match is.Packages.TryFind name with
+            | Some(now, textNow) -> not (now >= presence && (now = Presence.Present || textNow = text))
+            | None -> true
+
+        let brings (name: string) =
+            name.StartsWith("sdk ", StringComparison.Ordinal)
+            || name.StartsWith("import ", StringComparison.Ordinal)
+            || bringsTests name
+
+        let isSource (name: string) =
+            not (name.StartsWith("sdk ", StringComparison.Ordinal)) && brings name
+
+        let counts =
+            if was.Packages |> Map.exists (fun name _ -> isSource name) then
+                brings
+            else
+                fun name -> brings name || not (isHarmlessPackage name)
+
+        [
+            for KeyValue(name, known) in was.Packages do
+                if counts name && isLost name known then
+                    let shown =
+                        name
+                            .Replace("sdk ", "the SDK ")
+                            .Replace("import ", "the file ")
+                            .Replace("project ", "the project ")
+
+                    $"does not refer to {show shown} as before, and to no test runner that is known"
+        ]
+
     let runners =
         match frameworks |> List.filter (fun f -> fst (runs was f) <> Presence.Absent) with
         | [] when hasRunner is -> []
-        | [] when isMove -> []
-        | [] ->
-            // How it ran tests is not known, so nothing may be missing.
-            [
-                for KeyValue(name, (presence, text)) in was.Packages do
-                    let shown = name.Replace("sdk ", "the SDK ").Replace("import ", "the file ")
-
-                    match is.Packages.TryFind name with
-                    | Some(now, textNow) when now >= presence && (now = Presence.Present || textNow = text) -> ()
-                    | Some _ -> $"refers to {show shown} in another way, and to no test runner that is known"
-                    | None -> $"no longer refers to {show shown}, and to no test runner that is known"
-            ]
+        | [] -> missing ()
         | had ->
             [
                 for framework in had do
@@ -1291,6 +1618,157 @@ let private newDoubts (isMove: bool) (was: Evaluation) (is: Evaluation) : string
 
     added @ switches @ runners |> List.distinct
 
+// ---- Tests behind `#if` ----
+
+type private Token =
+    | Name of string
+    | Sign of string
+
+let private tokens =
+    Regex(@"\w+|&&|\|\||==|[!()]|\S", RegexOptions.NonBacktracking ||| RegexOptions.CultureInvariant)
+
+/// Most different symbols in a condition for which all combinations are tried.
+let private maxNames = 6
+
+/// A condition as the scanners write it, as a function of its symbols, and these. None when it was cut, or
+/// has too many of them.
+let private readCondition (condition: string) : (string list * ((string -> bool) -> bool)) option =
+    let mutable rest =
+        [
+            for m in tokens.Matches condition do
+                if Char.IsLetterOrDigit m.Value[0] || m.Value[0] = '_' then
+                    Name m.Value
+                else
+                    Sign m.Value
+        ]
+
+    let names =
+        rest
+        |> List.choose (fun t ->
+            match t with
+            | Name n when n <> "true" && n <> "false" -> Some n
+            | _ -> None)
+        |> List.distinct
+
+    let mutable isRead = names.Length <= maxNames && rest.Length <= 200
+
+    let accept sign =
+        match rest with
+        | Sign s :: others when s = sign ->
+            rest <- others
+            true
+        | _ -> false
+
+    let rec any () =
+        let mutable left = every ()
+
+        while isRead && accept "||" do
+            let a, b = left, every ()
+            left <- fun values -> a values || b values
+
+        left
+
+    and every () =
+        let mutable left = equal ()
+
+        while isRead && accept "&&" do
+            let a, b = left, equal ()
+            left <- fun values -> a values && b values
+
+        left
+
+    and equal () =
+        let mutable left = single ()
+
+        while isRead && accept "==" do
+            let a, b = left, single ()
+            left <- fun values -> a values = b values
+
+        left
+
+    and single () : (string -> bool) -> bool =
+        match rest with
+        | _ when not isRead -> fun _ -> false
+        | Name "true" :: others ->
+            rest <- others
+            fun _ -> true
+        | Name "false" :: others ->
+            rest <- others
+            fun _ -> false
+        | Name name :: others ->
+            rest <- others
+            fun values -> values name
+        | Sign "!" :: others ->
+            rest <- others
+            let inner = single ()
+            fun values -> not (inner values)
+        | Sign "(" :: others ->
+            rest <- others
+            let inner = any ()
+            isRead <- isRead && accept ")"
+            inner
+        | _ ->
+            isRead <- false
+            fun _ -> false
+
+    let found = if isRead then any () else (fun _ -> false)
+    if isRead && rest.IsEmpty then Some(names, found) else None
+
+/// Symbols that depend on how the build is started.
+let private buildSymbols = set [ "DEBUG"; "RELEASE"; "TRACE" ]
+
+/// Whether a project may no longer compile a test with this condition: for a framework that it still has,
+/// or for none when the framework is gone.
+let private losesCondition (was: Evaluation) (is: Evaluation) (condition: string) : bool =
+    match readCondition condition with
+    | _ when was.OtherSymbols <> is.OtherSymbols -> true
+    | None -> true
+    | Some(names, compiles) ->
+        /// What a symbol can be; None when only that it is not known.
+        let optionsFor (project: Evaluation) (framework: Framework) (name: string) : Result<bool, string> =
+            if framework.Symbols.Contains name then
+                Ok true
+            elif buildSymbols.Contains name then
+                Error name
+            elif project.ConditionalSymbols.ContainsKey name then
+                Error project.ConditionalSymbols[name]
+            elif
+                framework.Name.StartsWith '?'
+                && name.StartsWith("NET", StringComparison.Ordinal)
+            then
+                Error framework.Name
+            else
+                Ok false
+
+        let isLostIn (old: Framework) (now: Framework) =
+            // Every combination of what the symbols can be before and after.
+            let pairs =
+                names
+                |> List.map (fun name ->
+                    match optionsFor was old name, optionsFor is now name with
+                    | Ok a, Ok b -> name, [ a, b ]
+                    | Error a, Error b when a = b -> name, [ true, true; false, false ]
+                    | a, b ->
+                        let values option =
+                            match option with
+                            | Ok value -> [ value ]
+                            | Error _ -> [ true; false ]
+
+                        name, List.allPairs (values a) (values b))
+
+            let rec fails (chosen: Map<string, bool * bool>) pairs =
+                match pairs with
+                | [] -> compiles (fun n -> fst chosen[n]) && not (compiles (fun n -> snd chosen[n]))
+                | (name, options) :: rest -> options |> List.exists (fun o -> fails (chosen.Add(name, o)) rest)
+
+            fails Map.empty pairs
+
+        was.Frameworks
+        |> List.exists (fun old ->
+            match is.Frameworks |> List.filter (fun now -> now.Name = old.Name) with
+            | [] -> is.Frameworks |> List.forall (isLostIn old)
+            | same -> same |> List.exists (isLostIn old))
+
 /// What became worse for a file that runs in the base.
 type Change =
     {
@@ -1302,6 +1780,9 @@ type Change =
 /// Compares the places of files in both versions.
 type Comparer(before: Projects, after: Projects, newPath: string -> string) =
     let known = Dictionary<struct (string * string), string list>()
+
+    let losing =
+        Dictionary<struct (string * string), ((string -> bool) * string list) option>()
 
     let doubtsBetween (was: string) (is: string) : string list =
         if was = "" || is = "" then
@@ -1318,6 +1799,42 @@ type Comparer(before: Projects, after: Projects, newPath: string -> string) =
 
     /// What is not certain about the tests of a project when they come from this one.
     member _.Doubts(was: string, is: string) : string list = doubtsBetween was is
+
+    /// What to look at about a project, although it is no reason for doubt.
+    member _.Remarks(was: string, is: string) : string list =
+        let before = (before.Evaluation was).Remarks |> List.map (fun d -> d.Key) |> set
+
+        (after.Evaluation is).Remarks
+        |> List.filter (fun d -> not (before.Contains d.Key))
+        |> List.map (fun d -> d.Text)
+        |> List.distinct
+
+    /// Whether the change can keep a test with a condition (`#if`) from being compiled, by that condition,
+    /// and the symbols that are gone. None when nothing about symbols changed.
+    member _.Loses(was: string, is: string) : ((string -> bool) * string list) option =
+        if was = "" || is = "" then
+            None
+        else
+            match losing.TryGetValue(struct (was, is)) with
+            | true, known -> known
+            | _ ->
+                let old, now = before.Evaluation was, after.Evaluation is
+
+                let found =
+                    if
+                        old.Frameworks = now.Frameworks
+                        && old.ConditionalSymbols = now.ConditionalSymbols
+                        && old.OtherSymbols = now.OtherSymbols
+                    then
+                        None
+                    else
+                        let all (project: Evaluation) =
+                            project.Frameworks |> List.map _.Symbols |> Set.unionMany
+
+                        Some(losesCondition old now, Set.toList (all old - all now))
+
+                losing[struct (was, is)] <- found
+                found
 
     /// Whether nothing is known about how a project of the head runs tests.
     member _.HasRunner(is: string) : bool =
@@ -1341,7 +1858,7 @@ type Comparer(before: Projects, after: Projects, newPath: string -> string) =
         elif is.Condition <> was.Condition && is.Condition <> "" then
             Some
                 {
-                    Reason = $"{is.Project} compiles it only under a condition: {is.Condition}"
+                    Reason = $"{is.Project} compiles it only under a condition: {show is.Condition}"
                     IsCertain = true
                 }
         else

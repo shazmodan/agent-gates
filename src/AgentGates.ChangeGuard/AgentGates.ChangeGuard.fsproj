@@ -36,6 +36,9 @@
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="SdkTargets.txt" LogicalName="SdkTargets.txt" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Argu" />
     <PackageReference Include="FSharp.Compiler.Service" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />

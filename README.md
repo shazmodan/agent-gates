@@ -33,7 +33,7 @@ Project files (`*.*proj`, `.props`, `.targets`), solutions and analyzer configur
 By default only errors fail a run. These findings are **warnings or notes, so the exit code is 0** unless `--fail-on warning` is given (notes never fail):
 
 - changed workflows (CG092), which can switch this gate itself off;
-- changed `.runsettings`, `testconfig.json`, `.slnf` and MSBuild option files whose effect is not known, new targets with tasks, and shared project files that no test project is seen to import (CG034);
+- settings for running tests that nothing in the repository uses, or that are known to be harmless, new and deleted solution filters, MSBuild option files whose effect is not known, imports of files that only exist on some machines, and shared project files that no test project is seen to import (CG034);
 - tests that move to a project in no solution, or to a new one without a known test runner (CG030), and tests removed or weakened outside of the test projects (CG000);
 - build settings whose value is another property, rule sets, and files that keep settings above them from applying (CG003), `generated_code = true`, `root = true` and raised severities that are gone (CG004), and `NoWarn` on a package (CG005);
 - packages and references (CG040–CG042), weaker assertions (CG036), scope and size (CG050, CG051).

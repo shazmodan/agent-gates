@@ -481,6 +481,10 @@ let excludedTests =
                         Files = [ "A.csproj" ]
                         Read = fun path -> Some (MsBuildScan.scan path (compile project)).Contents
                         Solutions = None
+                        Exists = fun _ -> false
+                        IsChanged = fun _ -> false
+                        Sdks = Map.empty
+                        MaxWork = Collect.defaultLimits.ProjectWork
                     }
 
                 let watch = Diagnostics.Stopwatch.StartNew()

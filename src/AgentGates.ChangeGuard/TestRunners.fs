@@ -3,6 +3,7 @@
 module AgentGates.ChangeGuard.TestRunners
 
 open System
+open System.Collections.Generic
 open AgentGates.ChangeGuard.Model
 open AgentGates.ChangeGuard.MsBuildScan
 
@@ -33,7 +34,18 @@ let internal frameworks: TestFramework list =
             "xunit.v3.core.mtp-off"
         ]
 
-    let xunit = [ "xunit"; "xunit.core" ] @ xunit3
+    // The last ones bring xunit with them.
+    let xunit =
+        [
+            "xunit"
+            "xunit.core"
+            "xunit.extensibility.execution"
+            "fscheck.xunit"
+            "xunit.skippablefact"
+            "verify.xunit"
+            "autofixture.xunit2"
+        ]
+        @ xunit3
 
     [
         {
@@ -109,13 +121,13 @@ let private decisiveStarts =
         "designtimebuild"
         "buildingproject"
         "startupobject"
+        "runcommand"
+        "runarguments"
+        "runworkingdirectory"
         "initialtargets"
         "defaulttargets"
         "treataslocalproperty"
     ]
-
-/// Tasks of the SDK that compile, copy or call targets.
-let private decisiveTasks = [ "csc"; "fsc"; "copy"; "calltarget"; "msbuild" ]
 
 let private hasDecisiveName (name: string) =
     let startsWith (start: string) =
@@ -124,13 +136,11 @@ let private hasDecisiveName (name: string) =
     let endsWith (ending: string) =
         name.EndsWith(ending, StringComparison.Ordinal)
 
-    if startsWith "usingtask " then
-        let task = name.Substring(name.LastIndexOfAny [| ' '; '.' |] + 1)
-        name.Contains "test" || List.contains task decisiveTasks
-    else
-        List.exists startsWith decisiveStarts
-        || endsWith "dependson"
-        || (startsWith "enable" && endsWith "runner")
+    // Another task can have the name of one of the SDK, or run anything.
+    startsWith "usingtask "
+    || List.exists startsWith decisiveStarts
+    || endsWith "dependson"
+    || (startsWith "enable" && endsWith "runner")
 
 /// Options of MSBuild that only concern its output or how much it does at once.
 let private harmlessOptions =
@@ -184,10 +194,11 @@ let isDecisive (name: string) (value: string) : bool =
 
 /// Whether taking a property away can keep tests from running.
 let internal isNeeded (name: string) =
-    name.StartsWith("testingplatform", StringComparison.Ordinal)
-    || name.StartsWith("istestingplatform", StringComparison.Ordinal)
-    || name.StartsWith("usemicrosoft", StringComparison.Ordinal)
-    || name.StartsWith("enable", StringComparison.Ordinal)
+    hasDecisiveName name
+    && (name.StartsWith("testingplatform", StringComparison.Ordinal)
+        || name.StartsWith("istestingplatform", StringComparison.Ordinal)
+        || name.StartsWith("usemicrosoft", StringComparison.Ordinal)
+        || name.StartsWith("enable", StringComparison.Ordinal))
 
 /// Properties that are interpreted, and that decide whether tests are compiled and run.
 let internal interpreted =
@@ -207,24 +218,217 @@ let isFoundByDirectory (path: string) : bool =
     | "directory.packages.props" -> true
     | _ -> false
 
-/// Whether a target replaces or comes between the ones that compile and run tests.
-let isDecisiveTarget (target: MsBuildTarget) : bool =
-    let own =
-        target.Name.Split([| ';'; ' ' |], StringSplitOptions.RemoveEmptyEntries)
-        |> Array.exists (fun name ->
-            // These are there to be defined by projects.
-            name <> "beforecompile"
-            && name <> "aftercompile"
-            && (name.Contains "test"
-                || name.Contains "compile"
-                || name.StartsWith '_'
-                || name.StartsWith("resolve", StringComparison.Ordinal)
-                || List.contains name [ "build"; "corebuild"; "rebuild"; "restore"; "copyfilestooutputdirectory" ]))
+// ---- Packages of unknown set-ups ----
 
-    // The properties and items in it are read, but not its tasks.
-    own
-    || (target.HasTasks
-        && (target.Hooks.Contains "test" || target.Hooks.Contains "compile"))
+/// Parts of names of packages and projects that can bring a test runner.
+let private testWords =
+    [
+        "test"
+        "xunit"
+        "nunit"
+        "expecto"
+        "fscheck"
+        "specflow"
+        "reqnroll"
+        "machine.specifications"
+        "fixie"
+        "hedgehog"
+    ]
+
+/// Starts of the names of packages that tests use and that run nothing.
+let private harmlessPackages =
+    [
+        "moq"
+        "nsubstitute"
+        "fakeiteasy"
+        "fluentassertions"
+        "awesomeassertions"
+        "shouldly"
+        "autofixture"
+        "bogus"
+        "coverlet."
+        "fsharp.core"
+        "microsoft.aspnetcore."
+        "microsoft.codeanalysis"
+        "microsoft.entityframeworkcore"
+        "microsoft.extensions."
+        "newtonsoft."
+        "serilog"
+        "system."
+        "unquote"
+    ]
+
+/// Whether a package or project can bring a test runner, going by its name.
+let internal bringsTests (name: string) : bool =
+    not (name.EndsWith(".analyzers", StringComparison.Ordinal))
+    && testWords
+       |> List.exists (fun word -> name.Contains(word, StringComparison.Ordinal))
+
+/// Whether a package is known to run nothing.
+let internal isHarmlessPackage (name: string) : bool =
+    harmlessPackages
+    |> List.exists (fun start -> name.StartsWith(start, StringComparison.Ordinal))
+
+// ---- Targets ----
+
+/// Targets of the SDK and the test packages. One with the same name replaces it.
+let private sdkTargets =
+    lazy
+        (use stream =
+            Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream "SdkTargets.txt"
+
+         use reader = new IO.StreamReader(stream)
+
+         reader.ReadToEnd().Split([| '\n'; '\r' |], StringSplitOptions.RemoveEmptyEntries)
+         |> Array.filter (fun line -> line[0] <> '#')
+         |> HashSet)
+
+/// Tasks that only say or look up something, or fail.
+let private harmlessTasks =
+    set
+        [
+            "message"
+            "warning"
+            "error"
+            "makedir"
+            "readlinesfromfile"
+            "findunderpath"
+            "getfilehash"
+            "getassemblyidentity"
+            "converttoabsolutepath"
+            "combinepath"
+            "removeduplicates"
+            "assigntargetpath"
+            "xmlpeek"
+        ]
+
+/// Parts of the names of targets that do not run in a build or test.
+let private otherWork = [ "publish"; "pack"; "nuspec"; "clean" ]
+
+let private isOtherWork (target: string) =
+    not (target.Contains "$(")
+    && otherWork
+       |> List.exists (fun word -> target.Contains(word, StringComparison.Ordinal))
+    && not (target.Contains("resolvepackage", StringComparison.Ordinal))
+
+/// Properties and items with which a target can change where the output goes or what runs. Those that are
+/// interpreted wherever they are, also in targets, are not here.
+let private isRelevantChange (name: string) =
+    (name[0] = '@' && not (keptItems.Contains(name.Substring 1)))
+    || [
+        "target"
+        "outdir"
+        "outputpath"
+        "outdirectory"
+        "intermediate"
+        "assemblyname"
+        "testassembl"
+        "compile"
+        "skip"
+       ]
+       |> List.exists (fun start -> name.StartsWith(start, StringComparison.Ordinal))
+
+/// Whether a target does something that can keep tests from being compiled or run.
+let private isActing (target: MsBuildTarget) =
+    target.Tasks |> List.exists (harmlessTasks.Contains >> not)
+    || target.Changes |> List.exists isRelevantChange
+    || target.Calls
+       |> List.exists (fun name -> name.Contains("clean", StringComparison.Ordinal))
+
+/// The targets that can keep tests from being compiled or run: those that replace one of the SDK, and
+/// those that do something in a build or test. `called` are names in properties such as `BuildDependsOn`.
+let actingTargets (targets: MsBuildTarget list) (called: string list) : MsBuildTarget list =
+    let replaces (target: MsBuildTarget) =
+        splitList target.Name |> List.exists sdkTargets.Value.Contains
+
+    let byName = Dictionary<string, List<MsBuildTarget>>()
+
+    for target in targets do
+        match byName.TryGetValue target.Name with
+        | true, known -> known.Add target
+        | _ -> byName[target.Name] <- List [ target ]
+
+    // Whatever runs in a build, and what that calls in turn.
+    let running = HashSet<string>()
+    let waiting = Queue<string>(called)
+
+    for target in targets do
+        if replaces target || target.Hooks |> List.exists (isOtherWork >> not) then
+            waiting.Enqueue target.Name
+
+    while waiting.Count > 0 do
+        let name = waiting.Dequeue()
+
+        if running.Add name then
+            match byName.TryGetValue name with
+            | true, known ->
+                for target in known do
+                    target.Calls |> List.iter waiting.Enqueue
+            | _ -> ()
+
+    targets
+    |> List.filter (fun target -> replaces target || (running.Contains target.Name && isActing target))
+
+// ---- Settings for running tests ----
+
+/// Settings that only say how fast tests run, what is written down, and what is measured.
+let private harmlessSettings =
+    [
+        "runconfiguration/maxcpucount"
+        "runconfiguration/resultsdirectory"
+        "runconfiguration/batchsize"
+        "runconfiguration/disableparallelization"
+        "runconfiguration/collectsourceinformation"
+        "runconfiguration/testsessiontimeout"
+        "datacollectionrunsettings/"
+        "loggerrunsettings/"
+        "nunit/numberoftestworkers"
+        "nunit/verbosity"
+        "nunit/internaltracelevel"
+        "mstest/parallelize"
+        "xunit/parallel"
+        "xunit/maxparallelthreads"
+        "xunit/diagnosticmessages"
+        "xunit/internaldiagnosticmessages"
+        "xunit/longrunningtestseconds"
+        "xunit/methoddisplay"
+        "$schema"
+        "appdomain"
+        "culture"
+        "diagnosticmessages"
+        "internaldiagnosticmessages"
+        "longrunningtestseconds"
+        "maxparallelthreads"
+        "methoddisplay"
+        "parallel"
+        "preenumeratetheories"
+        "printmax"
+        "seed"
+        "shadowcopy"
+        "showliveoutput"
+        "stoponfail"
+        "mstest/parallelism/"
+        "platformoptions/resultdirectory"
+    ]
+
+/// The settings that differ between two versions and that can change which tests run.
+let changedSettings (before: FileContents) (after: FileContents) : string list =
+    let settings contents =
+        match contents with
+        | RunSettings settings -> settings
+        | _ -> Map.empty
+
+    let before, after = settings before, settings after
+
+    Seq.append before.Keys after.Keys
+    |> Seq.distinct
+    |> Seq.filter (fun key ->
+        before.TryFind key <> after.TryFind key
+        && not (
+            harmlessSettings
+            |> List.exists (fun start -> key.StartsWith(start, StringComparison.Ordinal))
+        ))
+    |> List.ofSeq
 
 // ---- Files that apply to no project that is known ----
 
@@ -250,9 +454,15 @@ let private decisions (contents: FileContents) : string list =
                 elif i.Kind = "packagereference" && i.Remove + i.ExcludeAssets <> "" then
                     $"{i.Kind} {i.Include}|{i.Update}|{i.Remove}|{i.ExcludeAssets} if {i.Condition}"
 
-            for t in scan.Targets do
-                if isDecisiveTarget t then
-                    $"target {t.Name} {t.Hooks} {t.Digest}"
+            let called =
+                [
+                    for p in scan.Properties do
+                        if hasDecisiveName p.Name then
+                            yield! splitList (p.Value.ToLowerInvariant())
+                ]
+
+            for t in actingTargets scan.Targets called do
+                $"target {t.Name} {t.Hooks} {t.Text} if {t.Condition}"
         ]
     | Options lines ->
         [
@@ -290,19 +500,4 @@ let private decisions (contents: FileContents) : string list =
 let newDecisions (file: ChangedFile) : string list =
     decisions file.Head.Contents
     |> List.except (decisions file.Base.Contents)
-    |> List.distinct
-
-/// Targets that a change of a file adds or changes and that are not decisive by their name.
-let newTargets (file: ChangedFile) : string list =
-    let targets contents =
-        match contents with
-        | MsBuild scan ->
-            scan.Targets
-            |> List.filter (fun t -> t.HasTasks && not (isDecisiveTarget t))
-            |> List.map (fun t -> t.Name, (t.Hooks, t.Digest))
-        | _ -> []
-
-    targets file.Head.Contents
-    |> List.except (targets file.Base.Contents)
-    |> List.map fst
     |> List.distinct

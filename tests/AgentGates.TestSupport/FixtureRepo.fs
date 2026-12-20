@@ -54,6 +54,27 @@ let allowBlockingTests () =
 let private settings =
     "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tsafecrlf = false\n"
 
+/// All files and directories below a directory, with relative paths.
+let private contentsOf (root: string) : (string * byte array) list * string list =
+    let all = SearchOption.AllDirectories
+
+    [
+        for file in Directory.GetFiles(root, "*", all) do
+            // Examples of hooks are not needed.
+            if not (file.EndsWith(".sample", StringComparison.Ordinal)) then
+                Path.GetRelativePath(root, file), File.ReadAllBytes file
+    ],
+    [
+        for directory in Directory.GetDirectories(root, "*", all) -> Path.GetRelativePath(root, directory)
+    ]
+
+let private writeContents (root: string) (files: (string * byte array) list, directories: string list) =
+    for directory in directories do
+        Directory.CreateDirectory(Path.Combine(root, directory)) |> ignore
+
+    for file, contents in files do
+        File.WriteAllBytes(Path.Combine(root, file), contents)
+
 /// The files of an empty repository, made by git once. A copy of them saves a git process for each test.
 let private emptyRepository: Lazy<(string * byte array) list * string list> =
     lazy
@@ -67,19 +88,13 @@ let private emptyRepository: Lazy<(string * byte array) list * string list> =
 
              // Written directly, to save a git process per setting.
              File.AppendAllText(Path.Combine(root, ".git", "config"), settings)
-             let all = SearchOption.AllDirectories
-
-             [
-                 for file in Directory.GetFiles(root, "*", all) do
-                     // Examples of hooks are not needed.
-                     if not (file.EndsWith(".sample", StringComparison.Ordinal)) then
-                         Path.GetRelativePath(root, file), File.ReadAllBytes file
-             ],
-             [
-                 for directory in Directory.GetDirectories(root, "*", all) -> Path.GetRelativePath(root, directory)
-             ]
+             contentsOf root
          finally
              deleteTreeWithRetry root)
+
+/// Repositories with one commit, by the files in it.
+let private committed =
+    Collections.Concurrent.ConcurrentDictionary<string, Lazy<(string * byte array) list * string list>>()
 
 /// A temporary git repository with `main` as the initial branch. Dispose to delete it.
 type FixtureRepo private (root: string) =
@@ -87,14 +102,31 @@ type FixtureRepo private (root: string) =
     static member Create() =
         let root = tempDirectory "agent-gates-fixture"
 
-        let files, directories = emptyRepository.Value
+        writeContents root emptyRepository.Value
+        new FixtureRepo(Paths.canonicalRoot root)
 
-        for directory in directories do
-            Directory.CreateDirectory(Path.Combine(root, directory)) |> ignore
+    /// A repository with one commit of these files, of which later ones replace earlier ones. Git makes it
+    /// once for each set of files; after that it is copied, which saves two processes for each test.
+    static member CreateFrom(files: (string * string) list) =
+        let files = files |> List.rev |> List.distinctBy fst |> List.sortBy fst
 
-        for file, contents in files do
-            File.WriteAllBytes(Path.Combine(root, file), contents)
+        let key =
+            files
+            |> List.collect (fun (path, text) -> [ path; string text.Length; text ])
+            |> String.concat "\000"
 
+        let make () =
+            use repo = FixtureRepo.Create()
+
+            for path, text in files do
+                repo.Write(path, text)
+
+            repo.Commit "base" |> ignore
+            contentsOf repo.Root
+
+        let copy = committed.GetOrAdd(key, (fun _ -> lazy (make ()))).Value
+        let root = tempDirectory "agent-gates-fixture"
+        writeContents root copy
         new FixtureRepo(Paths.canonicalRoot root)
 
     /// The repository root (canonical).

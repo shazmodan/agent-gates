@@ -242,6 +242,7 @@ let mergeBase (repo: Repo) (since: string) (head: string) : Async<Result<string,
         | Ok a ->
             match! resolveCommit repo head with
             | Error e -> return Error e
+            | Ok b when a = b -> return Ok a
             | Ok b ->
                 match! exec repo [ "merge-base"; a; b ] with
                 | Error e -> return Error e

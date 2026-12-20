@@ -180,6 +180,10 @@ let scannerFor (options: ScanOptions) (path: string) : Scanner option =
         Some MsBuildScan.scanSolution
     elif MsBuildScan.isOptions path then
         Some MsBuildScan.scanOptions
+    elif MsBuildScan.isFilter path then
+        Some MsBuildScan.scanFilter
+    elif MsBuildScan.isRunSettings path then
+        Some MsBuildScan.scanRunSettings
     elif MsBuildScan.isGlobalJson path then
         Some MsBuildScan.scanGlobalJson
     elif EditorConfigScan.isConfig path then

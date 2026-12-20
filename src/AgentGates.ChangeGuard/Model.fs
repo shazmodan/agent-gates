@@ -123,17 +123,20 @@ type MsBuildImport =
         Order: int
     }
 
-/// A target of a project file. What its tasks do is not known.
+/// A target of a project file. All names are in lower case.
 type MsBuildTarget =
     {
-        /// In lower case.
         Name: string
-        /// The targets before or after which it runs, in lower case.
-        Hooks: string
-        /// Whether it does more than to set properties and to add items.
-        HasTasks: bool
-        /// A hash of everything in it.
-        Digest: string
+        /// The targets before or after which it runs.
+        Hooks: string list
+        /// The targets that it runs or calls.
+        Calls: string list
+        Tasks: string list
+        /// The properties that it sets, and `@name` for items that it removes or changes but did not add.
+        Changes: string list
+        /// Everything in it.
+        Text: string
+        Condition: string
         Location: Location
         Order: int
     }
@@ -176,8 +179,12 @@ type FileContents =
     | Solution of SolutionProject list
     /// The options in a response file of MSBuild, one for each line.
     | Options of string list
-    /// The settings for `dotnet test` in `global.json`; "" when there are none.
-    | TestSettings of string
+    /// What `global.json` says about `dotnet test`, "" for nothing, and the versions of SDKs by name.
+    | TestSettings of test: string * sdks: Map<string, string>
+    /// The projects of a solution filter, as paths in the repository.
+    | Filter of string list
+    /// Settings for running tests, by their path in lower case.
+    | RunSettings of Map<string, string>
     | EditorConfig of ConfigEntry list
 
 /// The result of scanning one version of a file.

@@ -427,14 +427,17 @@ let private analysis
         |> List.map (fun (key, found) -> key, List(Seq.map snd found))
         |> dict
 
-    /// Whether something was only moved into a file that the old ones import now, and nobody else.
+    /// Whether something was only moved into a new file that the old ones import, and nobody else. Who else
+    /// imports a file that was there before is not known.
     let wasSplit path (token: Token) (from: List<string * bool>) =
         let importers =
             sides
             |> List.map (fun (file, _, _) -> file)
             |> List.filter (fun file -> importsFile file path)
 
-        not importers.IsEmpty
+        sides
+        |> List.exists (fun (file, _, _) -> file.Change.Path = path && file.Change.Status = Diff.Added)
+        && not importers.IsEmpty
         && importers
            |> List.forall (fun file ->
                from.Exists(fun (old, always) -> old = oldPath file.Change && (always || token.Condition <> "")))

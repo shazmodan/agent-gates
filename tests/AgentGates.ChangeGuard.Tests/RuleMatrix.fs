@@ -21,9 +21,7 @@ let startLine (f: Finding) = (Option.get f.Location).StartLine
 
 /// Findings for one file with the given base and head content.
 let change (path: string) (baseText: string) (headText: string) : Finding list =
-    use repo = FixtureRepo.Create()
-    repo.Write(path, baseText)
-    repo.Commit "base" |> ignore
+    use repo = FixtureRepo.CreateFrom [ path, baseText ]
     repo.Write(path, headText)
     analyze repo None
 
