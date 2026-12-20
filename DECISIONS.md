@@ -11,6 +11,7 @@ Decision:
 - **Strict reading** is in `Config.fs` of Core, so that the gate runner can use it. All errors are collected, at most 20. Globs that cannot match anything are errors, also for `--scope`.
 - **`--output` does not go through a link in the repository,** nor into `.git`: the change could point the link anywhere. The summary goes to the standard error, so that a log says why a run failed.
 - **The gate on this repository** runs in CI for every branch but main, with the tool built from that branch, and without a configuration file: adding one would itself be an error. The 17 CG025 errors in the code of M5 are in main already and are not reported again. New code has to name its cases, or say what is ignored. A branch could weaken the tool that checks it; its own tests and the review are what guards against that.
+- **The speed test** has the limit of the plan (10 s) on Linux and 30 s elsewhere. Measured in CI: under 1 s on Linux, 8 to 12 s on Windows, where each git process costs about 0.1 s.
 Consequences: a repository that adopts the tool needs one run with `--accept-config-change` when it adds the file. Deviation from plan: yes (CG000; `allowed` in the reports; a summary line with `--output`).
 
 ## ADR-013 — Project files, solutions, analyzer configuration and change shape (2026-12-19)

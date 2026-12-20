@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M6 — Config, SARIF, polish, release prep
-Status: in review
+Status: merged; the tags `core-v0.1.0` and `change-guard-v0.1.0` complete plan 01
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -42,13 +42,13 @@ Status: in review
     - [x] S11: the error for a path that is too deep must name the path.
     - [x] N1: `*Test.csproj` and `*Test.fsproj` ignore case, so `Contest.csproj` and `Latest.csproj` count as test projects and CG023 is not reported there.
     - [x] Measure the search times in ADR-012 again; F# files outside of the test projects are now scanned for tests too.
-- [ ] M6 — Config, SARIF, polish, release prep (in review)
+- [x] M6 — Config, SARIF, polish, release prep (merged 2026-12-20; reviewer approved in round 3, security in round 2)
   - [x] T6.1 `.changeguard.json`, `allow`, severities, JSON schema (ADR-014)
   - [x] T6.2 `--format sarif`, `--output`, `--list-rules`, `--explain`, `--config`
   - [x] T6.3 README and docs/configuration.md
   - [x] T6.4 The gate runs on this repository in CI and in the fast checks
   - [x] T6.5 Speed test
-  - [ ] T6.6 Tags, after the merge
+  - [x] T6.6 Tags `core-v0.1.0` and `change-guard-v0.1.0`
 
 ## Follow-ups (non-blocking review findings, ideas)
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
