@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 05 M1 — Step runner, command steps, SARIF ingestion, basic report (branch feature/gate-m1-step-runner)
-Status: in progress
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -56,6 +56,9 @@ Status: in progress
   - [x] T0.2 `gate.json`: strict reading, validation, schema
   - [x] T0.3 Plan 05 in docs/plan.md
 - [ ] M1 — Step runner, command steps, SARIF ingestion, basic report
+  - [x] T1.1 Runner: modes, `dependsOn`, timeout, timing
+  - [x] T1.2 Command steps and their SARIF
+  - [x] T1.3 Text and agent reports, classified by changed lines (ADR-016)
 - [ ] M2 — Builtins: build, format, change-guard
 - [ ] M3 — Tests and diff coverage
 - [ ] M4 — Baseline and ratchet
@@ -77,7 +80,14 @@ Status: in progress
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M6: on Windows a run with 50 changed files takes 6 to 12 s (Linux: under 1 s), because every file costs a git process. `git cat-file --batch` would need one.
-- Plan 05 M0: what `since` names must be resolved with `Git.resolveCommit` (M1); `gate.json` is reported by CG091, also when it sets a weaker `since` or `threshold`.
+- Plan 05 M0: `gate.json` is reported by CG091, also when it sets a weaker `since` or `threshold`.
+- Plan 05 M1 security: `since` in `gate.json` can be set to HEAD by the change itself. The change-guard step (M2) must use a base that `gate.json` does not choose, so that CG091 reports this.
+- Plan 05 M1 security: `--output` refuses `.git` by its name, not its short name on Windows (`GIT~1`). The person who runs the tool gives this path.
+- Plan 05 M1: CG030 reports the test "a valid configuration is still a tool error, because no step can run yet". Steps can run now, so a test for exit code 1 replaced it. The owner let the recommended option be taken (2026-12-20): merge with this one known error, without an exception.
+- Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
+- Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.
+- Plan 05 M1 security (round 3), for M4: fingerprints that a tool gives are redacted. Compare with the baseline before redaction, or they differ between environments.
+- Plan 05 M1 security (round 2): macOS can write a name with composed or decomposed letters (NFC, NFD); findings in such a file are only matched when the tool writes it as git does.
 - Plan 05 M0: a `$schema` in `.changeguard.json` that is no text is accepted, unlike in `gate.json`.
 - Plan 05 M0: the project with the package tests is named after change-guard but tests gate too.
 - M6: a sparse checkout can only be checked with `--head` (ADR-014).

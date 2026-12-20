@@ -133,6 +133,44 @@ let tests =
                 finally
                     deleteTreeWithRetry dir
 
+            testCase "cancelling kills the whole process tree"
+            <| fun () ->
+                let dir = tempDirectory "agent-gates-process"
+
+                try
+                    let pidFile = Path.Combine(dir, "grandchild.pid")
+                    let exe, args = sleeperWithGrandchild pidFile
+                    use cancellation = new CancellationTokenSource()
+
+                    let run =
+                        Async.StartAsTask(
+                            Process.run (Process.spec exe args dir),
+                            cancellationToken = cancellation.Token
+                        )
+
+                    let grandchild () =
+                        try
+                            match Int32.TryParse(File.ReadAllText(pidFile).Trim()) with
+                            | true, pid -> Some pid
+                            | _ -> None
+                        with :? IOException ->
+                            None
+
+                    let waitFor (condition: unit -> bool) =
+                        let deadline = DateTime.UtcNow.AddSeconds 30.0
+
+                        while not (condition ()) && DateTime.UtcNow < deadline do
+                            Thread.Sleep 100
+
+                    waitFor (fun () -> (grandchild ()).IsSome)
+                    let pid = Expect.wantSome (grandchild ()) "the grandchild started"
+                    cancellation.Cancel()
+                    waitFor (fun () -> run.IsCompleted && not (isRunning pid))
+                    Expect.isTrue run.IsCompleted "the run ended"
+                    Expect.isFalse (isRunning pid) "grandchild is gone"
+                finally
+                    deleteTreeWithRetry dir
+
             testCase "output above the cap is OutputLimitExceeded"
             <| fun () ->
                 let spec =

@@ -2,6 +2,7 @@
 module AgentGates.Core.Paths
 
 open System
+open System.Collections.Generic
 open System.IO
 
 /// Why a path was rejected.
@@ -230,3 +231,51 @@ let findInRepository (root: string) (path: string) : RepoPath option =
             look (Path.GetDirectoryName directory)
 
     look (Path.GetDirectoryName full)
+
+/// Longest path that a `Finder` looks at. Git and Linux have no longer ones.
+let maxFindLength = 4096
+
+/// `findInRepository` for many paths that a program gave. It remembers directories, and does not look at more
+/// parts of paths on the disk than `maxWork`. `root` comes from `canonicalRoot`.
+type Finder(root: string, maxWork: int) =
+    /// The directories that were looked at. None of them is in the repository.
+    let outside = HashSet<string>(StringComparer.Ordinal)
+    /// The name of the top directory that was last used: a program can have another one than git.
+    let mutable top = root
+    let mutable work = 0
+    let mutable exceeded = false
+
+    let below (directory: string) (full: string) =
+        repoPath (Path.GetRelativePath(directory, full)) |> Result.toOption
+
+    /// `passed` has the directories on the way up. They are outside only when nothing above them is the top.
+    let rec look (full: string) (passed: string list) (directory: string) =
+        if String.IsNullOrEmpty directory || outside.Contains directory then
+            outside.UnionWith passed
+            None
+        else
+            // Counted before it is done: one path can be all of the work.
+            work <- work + (splitSegments directory).Length + 1
+
+            if work > maxWork then
+                exceeded <- true
+                None
+            elif String.Equals(canonicalRoot directory, root, pathComparison) then
+                top <- directory
+                below directory full
+            else
+                look full (directory :: passed) (Path.GetDirectoryName directory)
+
+    /// Whether there was more to look at than allowed. What was found is not complete then.
+    member _.Exceeded = exceeded
+
+    /// None when the path is not in the repository, or longer than a path can be.
+    member _.Find(path: string) : RepoPath option =
+        if exceeded || path.Length > maxFindLength then
+            None
+        else
+            let full = Path.GetFullPath(path, root)
+
+            if isWithin root full then below root full
+            elif isWithin top full then below top full
+            else look full [] (Path.GetDirectoryName full)

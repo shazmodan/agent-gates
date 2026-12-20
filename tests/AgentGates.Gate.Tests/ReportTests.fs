@@ -1,0 +1,186 @@
+module AgentGates.Gate.Tests.ReportTests
+
+open System
+open System.IO
+open System.Text.Json
+open Expecto
+open AgentGates.Core
+open AgentGates.Core.Findings
+open AgentGates.Gate
+open AgentGates.Gate.Step
+open AgentGates.Gate.Classify
+open AgentGates.Gate.Report
+
+let private finding rule severity path line message : Finding =
+    {
+        Tool = "arch-rules"
+        RuleId = rule
+        Severity = severity
+        Message = message
+        Location =
+            Some
+                { fileLocation path with
+                    StartLine = line
+                    StartColumn = min line 5
+                    EndLine = line
+                }
+        Fingerprint = rule + path
+        Properties = Map.empty
+    }
+
+let private steps: StepResult list =
+    [
+        {
+            Id = "arch"
+            Outcome = Finished
+            Findings =
+                [
+                    finding "A2" Severity.Warning "src/B.cs" 9 "a new warning"
+                    finding "A1" Severity.Error "src/Å.cs" 12 "a \"quoted\" <new> error\u0007\nnext"
+                    finding "A1" Severity.Error "src/A.cs" 0 "about the file"
+                    finding "A3" Severity.Note "src/A.cs" 3 "for information"
+                    finding "A1" Severity.Error "src/Old.cs" 1 "an old error"
+                    { finding "A1" Severity.Error "" 0 "without a place" with
+                        Location = None
+                    }
+                ]
+            Rules =
+                [
+                    {
+                        Id = "A1"
+                        ShortDescription = Some "Layers"
+                        HelpText = Some("Move the type\nto the domain layer. " + String('x', 400))
+                    }
+                    {
+                        Id = "A2"
+                        ShortDescription = None
+                        HelpText = Some " "
+                    }
+                ]
+            Unplaced = 1
+            Duration = TimeSpan.FromSeconds 1.25
+        }
+        { failed "licenses" "'x' ended with exit code 3" [ "first line"; "second line" ] with
+            Duration = TimeSpan.FromSeconds 12.5
+        }
+        { failed "later" "" [] with
+            Outcome = Skipped "'licenses' failed"
+        }
+    ]
+
+let private reportOf steps maxFindings : GateReport =
+    let changes = changesOf false [] [ "src/A.cs"; "src/B.cs"; "src/Å.cs" ]
+
+    {
+        Mode = Config.Fast
+        BaseSha = "4f2a91c0000000000000000000000000000000ab"
+        Steps = steps
+        Findings = classify (byLines changes) steps
+        MaxFindings = maxFindings
+    }
+
+let private passing =
+    [
+        { failed "arch" "" [] with
+            Outcome = Finished
+            Findings = [ finding "A3" Severity.Note "src/A.cs" 3 "for information" ]
+        }
+    ]
+
+/// Compares with a file in golden/; what the tool gave is next to the tests, for replacing the file by hand.
+let private golden (name: string) (actual: string) =
+    let rec find (directory: string) =
+        let file = Path.Combine(directory, "tests", "AgentGates.Gate.Tests", "golden", name)
+
+        if File.Exists file then
+            file
+        else
+            match Path.GetDirectoryName directory with
+            | null -> failtest $"there is no golden/{name}"
+            | parent -> find parent
+
+    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, name + ".actual"), actual)
+    (File.ReadAllText(find AppContext.BaseDirectory)).ReplaceLineEndings "\n"
+
+[<Tests>]
+let tests =
+    testList
+        "Reports"
+        [
+            for name, actual in
+                [
+                    "fail.agent.json", agent (reportOf steps 2)
+                    "fail.txt", text (reportOf steps 2)
+                    "pass.agent.json", agent (reportOf passing 50)
+                    "pass.txt", text (reportOf passing 50)
+                ] do
+                testCase $"golden file {name}"
+                <| fun () -> Expect.equal actual (golden name actual) name
+
+            testCase "a failed step fails the gate without a finding"
+            <| fun () ->
+                let report = reportOf [ failed "a" "broken" [] ] 50
+                Expect.isFalse (passes report) "fails"
+                use json = JsonDocument.Parse(agent report)
+                Expect.equal (json.RootElement.GetProperty("result").GetString()) "fail" "result"
+
+            testCase "a hint has at most 300 characters, and no half of one"
+            <| fun () ->
+                let withHint (help: string) =
+                    let arch = steps[0]
+
+                    let report =
+                        reportOf
+                            [
+                                { arch with
+                                    Rules =
+                                        [
+                                            {
+                                                Id = "A1"
+                                                ShortDescription = None
+                                                HelpText = Some help
+                                            }
+                                        ]
+                                }
+                            ]
+                            50
+
+                    (report.Findings |> List.find (fun c -> c.Finding.RuleId = "A1")).Fix
+
+                let a = String('a', 300)
+                Expect.equal (withHint a) (Some a) "300"
+                Expect.equal (withHint (a + "b")) (Some(String('a', 299) + "…")) "301"
+                let pair = String('a', 298) + "\U0001F600" + "bc"
+                Expect.equal (withHint pair) (Some(String('a', 298) + "…")) "a pair of surrogates"
+
+            testCase "a very long message is cut"
+            <| fun () ->
+                let long = finding "A1" Severity.Error "src/A.cs" 1 (String('m', 5000))
+
+                let report = reportOf [ { steps[0] with Findings = [ long ] } ] 50
+
+                for text in [ text report; agent report ] do
+                    Expect.stringContains text (String('m', 1999) + "…") "cut"
+                    Expect.isFalse (text.Contains(String('m', 2000))) "not more"
+
+            testCase "SARIF has every finding with its class and step"
+            <| fun () ->
+                let runs = Expect.wantOk (Sarif.read (sarif (reportOf steps 0))) "readable"
+
+                let found =
+                    runs
+                    |> List.collect _.Findings
+                    |> List.map (fun f -> f.RuleId, f.Properties["gateClass"], f.Properties["gateStep"])
+                    |> List.countBy id
+                    |> List.sort
+
+                Expect.equal
+                    found
+                    [
+                        ("A1", "legacy", "arch"), 2
+                        ("A1", "new", "arch"), 2
+                        ("A2", "new", "arch"), 1
+                        ("A3", "new", "arch"), 1
+                    ]
+                    "findings"
+        ]

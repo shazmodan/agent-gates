@@ -14,6 +14,14 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Config.fs" />
+    <Compile Include="Redact.fs" />
+    <Compile Include="Step.fs" />
+    <Compile Include="Runner.fs" />
+    <Compile Include="OutputDirectory.fs" />
+    <Compile Include="SarifInput.fs" />
+    <Compile Include="CommandStep.fs" />
+    <Compile Include="Classify.fs" />
+    <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>

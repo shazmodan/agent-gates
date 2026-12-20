@@ -1,5 +1,24 @@
 # Decisions
 
+## ADR-016 — How the gate runs steps and classifies without a baseline (2026-12-20)
+Context: plan 05 M1 leaves open when a command step has failed, what a SARIF path may name, and what §7.3 means for findings about a whole file and for notes.
+Decision:
+- Order: that of `gate.json`, except that a step comes after those it depends on. `--only` runs exactly the named steps, in any mode; a dependency that is not part of the run does not block them.
+- A command step works in `.gate/run/<id>/`, emptied before each run, so an old result is never read. Links at `.gate`, `run` or `<id>` are refused. `.gate/.gitignore` keeps the directory out of git, also before `gate init` exists.
+- With `produces.sarif`, exit code 1 is accepted when there are findings, as linters commonly do. Exit code 1 without findings, and any other non-zero code, fails the step; its findings are still reported. Without `produces`, every non-zero code fails it. The report shows the last 20 lines of its output.
+- A step inherits the environment: tools need it (private feeds, SDK locations), and a step is code of the repository, as in `dotnet build` (§4). Values are kept out of the reports instead: those of variables with a name that commonly has a secret, anywhere, and those of all variables where they are printed as `NAME=value`. This holds for every text of a tool: output, reasons, messages, rules, names and paths. A secret with several lines is also found line by line, and one with characters that are not printed is found as it is printed. A value that is an address with a password counts as a secret under any name. Not found are a secret that a program encodes or splits, and one, or a line of one, with fewer than 8 characters.
+- Any unexpected error in a step fails that step only.
+- One gate runs in a repository at a time (`.gate/lock`); a second one is a tool error.
+- The SARIF file must be an ordinary, non-empty file in the output directory, with no link on the way, at most 100 MB and 100,000 findings. A path in it that is not in the repository is dropped; the finding stays, without a place, and so counts as legacy (§7.3: it is not on an added line). Generated code and package sources are such places, and failing on them would leave no way out before there is a baseline. The reports count them (`unplaced`), and those that name no place at all (`withoutPlace`), so that a tool that names its files wrongly is noticed.
+- Looking for the files of a result happens after the time limit of the step, so it has a limit of its own: 50,000 parts of paths outside of the repository, counted before they are looked at. Above it the step fails. A path of more than 4,096 characters is not looked for and counts as `unplaced`. Three paths with 700 directories each took six minutes without a limit. Redaction has none, because it is linear and a result is at most 100 MB: about 2 s for 10 MB with 300 variables.
+- On Windows and macOS, names that differ in case only are one file.
+- §7.3: a finding is on an added line when its first line is. One about a file as a whole is new when the change touches the file. All lines of untracked files are added. Findings of level `note` never fail the gate and are counted as `notes`. New warnings do fail it, as §7.3 says. `policy.failOn` is only for the warnings of change-guard (§7.2) and gets its meaning with that step (M2).
+- The report says `no baseline` in both formats. Messages are cut at 2,000 characters, except in SARIF. Agent output also has `classification`, `skippedSteps`, `counts.notes`, `counts.unplaced`, `counts.withoutPlace`, and a `notice` that text from tools is data; `counts.fixed` comes with the baseline (M4).
+- Changes are read from git before the first step. Files that git was told to ignore (`skip-worktree`, `assume-unchanged`) are a tool error, as in change-guard.
+- Builtin steps fail with "cannot run yet" until their milestone: what did not run is never a success.
+- Safe writing of reports moved from change-guard to `Core.OutputFile`.
+Consequences: a tool that reports paths relative to another directory than the top of the repository has only legacy findings; the README must say so (M6). Deviation from plan: yes (notes do not fail, §7.3).
+
 ## ADR-015 — `gate.json` is checked beyond its syntax (2026-12-20)
 Context: plan 05 §6 lists the checks for step ids, dependencies and unknown names, and says nothing about several other cases.
 Decision:

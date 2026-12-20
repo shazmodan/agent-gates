@@ -120,11 +120,11 @@ module internal Properties =
 
 /// Names that are devices on Windows, also as directories. In lower case, without an extension.
 let private isDeviceName (id: string) =
-    List.contains id [ "con"; "prn"; "aux"; "nul" ]
+    List.contains id [ "con"; "prn"; "aux"; "nul"; "conin$"; "conout$" ]
     || (id.Length = 4
         && (id.StartsWith("com", StringComparison.Ordinal)
             || id.StartsWith("lpt", StringComparison.Ordinal))
-        && Char.IsAsciiDigit id[3])
+        && (Char.IsAsciiDigit id[3] || "¹²³".Contains id[3]))
 
 /// An ID is the name of a directory and is in every report.
 let private readId (reader: Config.Reader) place element =

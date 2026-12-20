@@ -1,0 +1,62 @@
+/// What comes out of a step.
+module AgentGates.Gate.Step
+
+open System
+open AgentGates.Core
+open AgentGates.Core.Findings
+
+/// How a step ended. That it found something does not matter here.
+type Outcome =
+    | Finished
+    /// The step could not do its work. `output` has the last lines that its program wrote.
+    | Failed of reason: string * output: string list
+    | Skipped of reason: string
+
+/// The result of a step.
+type StepResult =
+    {
+        Id: string
+        Outcome: Outcome
+        Findings: Finding list
+        /// The rules that the tool described, for hints.
+        Rules: Sarif.ReadRule list
+        /// How many findings named a place that is not in the repository.
+        Unplaced: int
+        Duration: TimeSpan
+    }
+
+/// The result of a step that could not do its work.
+let failed (id: string) (reason: string) (output: string list) : StepResult =
+    {
+        Id = id
+        Outcome = Failed(reason, output)
+        Findings = []
+        Rules = []
+        Unplaced = 0
+        Duration = TimeSpan.Zero
+    }
+
+/// At most so many characters, with a sign that something is missing. Never half of a surrogate pair.
+let shorten (length: int) (text: string) : string =
+    if text.Length <= length then
+        text
+    else
+        let cut = length - 1
+        let cut = if Char.IsHighSurrogate text[cut - 1] then cut - 1 else cut
+        text.Substring(0, cut) + "…"
+
+let private maxOutputLines = 20
+let private maxOutputLineLength = 300
+
+/// The last lines that a program wrote, safe to print. Its errors come after its other output. `redact` sees
+/// whole lines, because a part of a secret would not be found.
+let lastLines (redact: string -> string) (result: Process.ProcessResult) : string list =
+    // From the end, so that nothing is done for the lines that are not shown.
+    Text.splitLines result.StdOut @ Text.splitLines result.StdErr
+    |> List.rev
+    |> Seq.map (redact >> Text.sanitizeForTerminal >> _.TrimEnd())
+    |> Seq.filter ((<>) "")
+    |> Seq.truncate maxOutputLines
+    |> Seq.map (shorten maxOutputLineLength)
+    |> List.ofSeq
+    |> List.rev
