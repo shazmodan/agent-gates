@@ -514,6 +514,25 @@ let closerLookTests =
                     )
                 ]
             caught
+                "moved from a project that gets its framework from a package, to one with a known runner"
+                [ auth, transitively; helpers, csproj packages "" ]
+                [ Move(testFile, "tests/Helpers/T.cs") ]
+            silent
+                "moved from a project that has nothing to do with tests"
+                [ auth, csproj (package "Dapper") ""; helpers, csproj packages "" ]
+                [ Move(testFile, "tests/Helpers/T.cs") ]
+            caught
+                "more settings than are looked up"
+                [ for i in 1..21 -> $"x{i}.runsettings", runSettings "" ]
+                [ for i in 1..21 -> Write($"x{i}.runsettings", runSettings filter) ]
+            caught
+                "settings that a file names in another case"
+                [
+                    "build.sh", "dotnet test --settings CI.runsettings\n"
+                    "ci.runsettings", runSettings ""
+                ]
+                [ Write("ci.runsettings", runSettings filter) ]
+            caught
                 "a target for packing, when every build packs"
                 []
                 [
@@ -652,6 +671,110 @@ let closerLookTests =
                 ]
         ]
 
+[<Tests>]
+let detailTests =
+    testList
+        "Still run: details"
+        [
+            testCase "every package that runs tests is known by its name"
+            <| fun () ->
+                for framework in TestRunners.frameworks do
+                    for name in
+                        framework.Library
+                        @ List.concat (List.concat (framework.Runners @ framework.Executable)) do
+                        Expect.isTrue (TestRunners.bringsTests name) name
+
+            testCase "a condition notices that a file has a name in another case"
+            <| fun () ->
+                let text =
+                    csproj
+                        packages
+                        (propertyGroup "<IsTestProject Condition=\"!Exists('on.txt')\">false</IsTestProject>")
+
+                let projects (file: string) =
+                    let version: Compilation.Version =
+                        {
+                            Files = [ "A.csproj" ]
+                            Read = fun path -> Some (MsBuildScan.scan path text).Contents
+                            Solutions = None
+                            Exists = fun path -> path.Equals(file, StringComparison.OrdinalIgnoreCase)
+                            ExistsExactly = fun path -> path = file
+                            IsChanged = fun _ -> false
+                            Sdks = Map.empty
+                            MaxWork = Collect.defaultLimits.ProjectWork
+                        }
+
+                    Compilation.Projects(version, (fun _ -> false))
+
+                let doubts before after =
+                    Compilation.Comparer(projects before, projects after, id).Doubts("A.csproj", "A.csproj")
+
+                Expect.isEmpty (doubts "on.txt" "on.txt") "the same name"
+                Expect.isNonEmpty (doubts "on.txt" "On.txt") "another case"
+
+            testCase "conditions with many symbols and frameworks take bounded time"
+            <| fun () ->
+                let body (condition: string) =
+                    let names = [ for i in 1..90 -> $"net8.0-x{i}" ] |> String.concat ";"
+
+                    frameworks names
+                    + propertyGroup
+                        $"<DefineConstants Condition=\"'$(X)' == '{condition}'\">A;B;C;D;E</DefineConstants>"
+
+                let projects (condition: string) =
+                    let version: Compilation.Version =
+                        {
+                            Files = [ "A.csproj" ]
+                            Read = fun path -> Some (MsBuildScan.scan path (csproj packages (body condition))).Contents
+                            Solutions = None
+                            Exists = fun _ -> false
+                            ExistsExactly = fun _ -> false
+                            IsChanged = fun _ -> false
+                            Sdks = Map.empty
+                            MaxWork = Collect.defaultLimits.ProjectWork
+                        }
+
+                    Compilation.Projects(version, (fun _ -> false))
+
+                let isLost, _ =
+                    Compilation.Comparer(projects "1", projects "2", id).Loses("A.csproj", "A.csproj")
+                    |> Option.get
+
+                let watch = Diagnostics.Stopwatch.StartNew()
+
+                // Never true, so all combinations have to be tried.
+                let lost = [ for i in 1..200 -> isLost $"A && B && C && D && E && !A && !N{i}" ]
+
+                Expect.isFalse lost.Head "not lost"
+                Expect.isTrue (List.last lost) "too many to tell"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 30.0) "time"
+
+            testCase "a project with very many frameworks is in doubt"
+            <| fun () ->
+                let names = [ for i in 1..3_000 -> $"net8.0-x{i}" ] |> String.concat ";"
+                let found = after [] [ project (frameworks names) ]
+                Expect.exists found (fun f -> f.Severity = Severity.Error) (messages found)
+
+            testCase "a test that moves while a limit is exceeded is an error"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom(original @ [ helpers, csproj packages "" ])
+                repo.Git [ "mv"; testFile; "tests/Helpers/T.cs" ] |> ignore
+
+                let limits =
+                    { Collect.defaultLimits with
+                        ProjectWork = 3
+                    }
+
+                match
+                    Collect.runWith limits Settings.defaults Rules.scannerFor (repo.Open()) "main" None
+                    |> Async.RunSynchronously
+                with
+                | Error e -> failtest (Collect.describe e)
+                | Ok changes ->
+                    let found = Rules.evaluate changes
+                    Expect.exists found (fun f -> f.Severity = Severity.Error) (messages found)
+        ]
+
 /// With limits that the repository exceeds, a change of a project is an error and one of a test is not.
 let private limited name (limits: Collect.SearchLimits) =
     testCase name
@@ -660,6 +783,7 @@ let private limited name (limits: Collect.SearchLimits) =
             [
                 auth, csproj packages (propertyGroup "<A>1</A>"), Severity.Error
                 testFile, test "T" [ "A"; "B"; "C" ], Severity.Warning
+                testFile, test "T" [ "A" ], Severity.Error
             ] do
             use repo = FixtureRepo.CreateFrom original
             repo.Write(path, text)

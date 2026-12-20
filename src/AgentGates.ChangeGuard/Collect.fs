@@ -390,6 +390,10 @@ let private versions (listed: string list) (files: (Diff.FileChange * bool) list
     let isAdded = HashSet added
     (listed |> List.filter (isAdded.Contains >> not)) @ gone, listed @ added
 
+/// Most files with settings for running tests of which it is looked up whether something uses them. The
+/// others count as used.
+let private maxSettingsSearches = 20
+
 /// What the project files and solutions mean for the tests of the change.
 type private Placed =
     {
@@ -444,19 +448,31 @@ let private placeTests
         if existsInHead file.Change then
             changedHead[file.Change.Path] <- file.Head.Contents
 
-    /// The first changed file that decides which tests run, if there is one.
-    let firstProjectFile =
+    /// Whether a file has fewer tests than before, or has them elsewhere. Without its project nothing else
+    /// tells whether that matters.
+    let losesTests (file: ChangedFile) =
+        let tests (scan: FileScan) =
+            scan.Tests @ scan.UncheckedTests
+            |> List.map (fun t -> t.Identity, t.Condition, t.Skipped.IsSome)
+
+        match file.Change.Status, tests file.Base with
+        | _, [] -> false
+        | (Diff.Deleted | Diff.Renamed _), _ -> true
+        | _, before -> not (List.except (tests file.Head) before).IsEmpty
+
+    /// The first changed file that decides which tests run, or that loses some, if there is one.
+    let firstRelevant =
         files
         |> List.tryPick (fun f ->
             let path = f.Change.Path
 
-            if MsBuildScan.isMsBuild path || MsBuildScan.isSolution path then
+            if MsBuildScan.isMsBuild path || MsBuildScan.isSolution path || losesTests f then
                 Some path
             else
                 None)
         |> Option.defaultValue ""
 
-    let concernsProjects = firstProjectFile <> ""
+    let isRelevant = firstRelevant <> ""
 
     let unchanged = Collections.Concurrent.ConcurrentDictionary<string, FileContents>()
     let hasTooMany = ref false
@@ -484,7 +500,7 @@ let private placeTests
             if wanted.Length > room && not hasTooMany.Value then
                 hasTooMany.Value <- true
 
-                (if concernsProjects then fail else warn)
+                (if isRelevant then fail else warn)
                     wanted[room]
                     "too many project files to find out which tests they compile; not all were read"
 
@@ -586,7 +602,7 @@ let private placeTests
                         then
                             names
                         else
-                            [ "Exists"; "Import " ]
+                            [ "Exists"; "<Import" ]
 
                     match! Git.filesContaining repo headSha false texts with
                     | Ok paths -> return paths |> List.filter MsBuildScan.isMsBuild
@@ -672,10 +688,10 @@ let private placeTests
             let sdksBefore = sdksIn changedBase allBefore
             let sdksAfter = sdksIn changedHead allAfter
 
-            let hasAny (paths: string list) =
+            let hasAny (comparer: StringComparer) (paths: string list) =
                 let all =
                     lazy
-                        (let all = HashSet(paths, StringComparer.OrdinalIgnoreCase)
+                        (let all = HashSet(paths, comparer)
 
                          for path in paths do
                              let mutable slash = path.LastIndexOf '/'
@@ -693,7 +709,8 @@ let private placeTests
                     Files = baseFiles |> List.filter MsBuildScan.isMsBuild
                     Read = contentsIn changedBase
                     Solutions = inBase
-                    Exists = hasAny allBefore
+                    Exists = hasAny StringComparer.OrdinalIgnoreCase allBefore
+                    ExistsExactly = hasAny StringComparer.Ordinal allBefore
                     IsChanged = fun _ -> false
                     Sdks = sdksBefore
                     MaxWork = limits.ProjectWork
@@ -704,7 +721,8 @@ let private placeTests
                     Files = headProjects
                     Read = contentsIn changedHead
                     Solutions = inHead
-                    Exists = hasAny allAfter
+                    Exists = hasAny StringComparer.OrdinalIgnoreCase allAfter
+                    ExistsExactly = hasAny StringComparer.Ordinal allAfter
                     IsChanged = changedHead.ContainsKey
                     Sdks = sdksAfter
                     MaxWork = limits.ProjectWork
@@ -869,11 +887,8 @@ let private placeTests
             let! before, after, comparer = load wantedBefore wantedAfter
 
             if after.HasTooMuch && not wantedAfter.IsEmpty then
-                (if concernsProjects then fail else warn)
-                    (if concernsProjects then
-                         firstProjectFile
-                     else
-                         wantedAfter.Head)
+                (if isRelevant then fail else warn)
+                    (if isRelevant then firstRelevant else wantedAfter.Head)
                     "the project files say too much to look at all of it, so it is not known which tests run"
 
             for project in affected do
@@ -1068,10 +1083,15 @@ let private placeTests
 
             if hasTestProject.Value then
                 /// Whether settings are used: by where they are, or because a file that is not text names them.
+                let searches = ref 0
+
                 let isUsed (path: string) =
                     async {
+                        searches.Value <- searches.Value + 1
+
                         if
-                            isTestFile path
+                            searches.Value > maxSettingsSearches
+                            || isTestFile path
                             || path.Equals(".runsettings", StringComparison.OrdinalIgnoreCase)
                         then
                             return true
@@ -1246,13 +1266,21 @@ let private placeTests
                     Moves =
                         fun pairs ->
                             async {
-                                let! _, _, comparer =
+                                let! _, after, comparer =
                                     load (wantedBefore @ List.map fst pairs) (wantedAfter @ List.map snd pairs)
 
                                 return
                                     pairs
                                     |> List.choose (fun (was, is) ->
-                                        remark comparer was is |> Option.map (fun r -> (was, is), r))
+                                        match remark comparer was is with
+                                        | Some(Findings.Severity.Error, _) as found -> found
+                                        | _ when after.HasTooMuch && newPath was <> is ->
+                                            Some(
+                                                Findings.Severity.Error,
+                                                "which is not shown to run them, because the project files say too much to look at all of it"
+                                            )
+                                        | found -> found
+                                        |> Option.map (fun r -> (was, is), r))
                                     |> Map.ofList
                             }
                 }

@@ -21,6 +21,8 @@ type Version =
         Solutions: HashSet<string> option
         /// Whether there is a file with this path, of any kind.
         Exists: string -> bool
+        /// The same, when the case of names matters, as it does on Linux.
+        ExistsExactly: string -> bool
         /// Whether the change touches a file, so that its contents are not those of the other version.
         IsChanged: string -> bool
         /// The versions of SDKs in `global.json`, by name in lower case.
@@ -200,6 +202,12 @@ type internal Evaluation =
 
 /// Deepest chain of imports that is followed.
 let private maxImports = 10
+
+/// Most target frameworks of a project that are looked at.
+let private maxFrameworks = 100
+
+/// Most combinations of symbols that are tried for all conditions of a change together.
+let private maxCombinations = 2_000_000
 
 /// Most patterns that are tried for a project.
 let private maxPatterns = 200
@@ -748,7 +756,7 @@ type Projects(version: Version, isLenient: string -> bool) =
                             text
                         else
                             match locate (directoryOf file) text with
-                            | Some path -> string (version.Exists path)
+                            | Some path -> $"{version.Exists path} {version.ExistsExactly path}"
                             | None -> "?"
 
                     exists[path] <-
@@ -978,6 +986,10 @@ type Projects(version: Version, isLenient: string -> bool) =
              |> List.collect (fun (struct (_, value)) -> splitList (value.ToLowerInvariant()))
              |> List.filter (fun name -> name <> "$(targetframeworks)" && name <> "$(targetframework)")
              |> List.distinct)
+
+        if frameworks.Length > maxFrameworks then
+            doubt (closure $"frameworks {String.Join(';', frameworks)}") "targets too many frameworks to look at"
+            frameworks <- List.truncate maxFrameworks frameworks
 
         for target in frameworks do
             if target.StartsWith("netstandard", StringComparison.Ordinal) then
@@ -1550,6 +1562,11 @@ let private newDoubts (isMove: bool) (was: Evaluation) (is: Evaluation) : string
                         | Some _ -> ()
         ]
 
+    /// Whether something has a name like those of test runners, or may be a file that refers to one.
+    let isSource (name: string) =
+        name.StartsWith("import ", StringComparison.Ordinal)
+        || (not (name.StartsWith("sdk ", StringComparison.Ordinal)) && bringsTests name)
+
     /// What a project of which it is not known how it ran tests had, and does not have any more. The
     /// packages with names like those of test runners count, or all others when there are none.
     let missing () =
@@ -1559,15 +1576,12 @@ let private newDoubts (isMove: bool) (was: Evaluation) (is: Evaluation) : string
             | None -> true
 
         let brings (name: string) =
-            name.StartsWith("sdk ", StringComparison.Ordinal)
-            || name.StartsWith("import ", StringComparison.Ordinal)
-            || bringsTests name
-
-        let isSource (name: string) =
-            not (name.StartsWith("sdk ", StringComparison.Ordinal)) && brings name
+            name.StartsWith("sdk ", StringComparison.Ordinal) || isSource name
 
         let counts =
-            if was.Packages |> Map.exists (fun name _ -> isSource name) then
+            if isMove && hasRunner is then
+                isSource
+            elif was.Packages |> Map.exists (fun name _ -> isSource name) then
                 brings
             else
                 fun name -> brings name || not (isHarmlessPackage name)
@@ -1586,7 +1600,9 @@ let private newDoubts (isMove: bool) (was: Evaluation) (is: Evaluation) : string
 
     let runners =
         match frameworks |> List.filter (fun f -> fst (runs was f) <> Presence.Absent) with
-        | [] when hasRunner is -> []
+        | [] when hasRunner is && not isMove -> []
+        // Tests that move need what ran them, if that has a name like a test library.
+        | [] when hasRunner is && not (was.Packages |> Map.exists (fun name _ -> isSource name)) -> []
         | [] -> missing ()
         | had ->
             [
@@ -1714,8 +1730,9 @@ let private readCondition (condition: string) : (string list * ((string -> bool)
 let private buildSymbols = set [ "DEBUG"; "RELEASE"; "TRACE" ]
 
 /// Whether a project may no longer compile a test with this condition: for a framework that it still has,
-/// or for none when the framework is gone.
-let private losesCondition (was: Evaluation) (is: Evaluation) (condition: string) : bool =
+/// or for none when the framework is gone. `spend` is false when there were too many combinations; then it
+/// may be lost.
+let private losesCondition (spend: unit -> bool) (was: Evaluation) (is: Evaluation) (condition: string) : bool =
     match readCondition condition with
     | _ when was.OtherSymbols <> is.OtherSymbols -> true
     | None -> true
@@ -1754,6 +1771,7 @@ let private losesCondition (was: Evaluation) (is: Evaluation) (condition: string
 
             let rec fails (chosen: Map<string, bool * bool>) pairs =
                 match pairs with
+                | [] when not (spend ()) -> true
                 | [] -> compiles (fun n -> fst chosen[n]) && not (compiles (fun n -> snd chosen[n]))
                 | (name, options) :: rest -> options |> List.exists (fun o -> fails (chosen.Add(name, o)) rest)
 
@@ -1779,6 +1797,12 @@ type Comparer(before: Projects, after: Projects, newPath: string -> string) =
 
     let losing =
         Dictionary<struct (string * string), ((string -> bool) * string list) option>()
+
+    let mutable combinations = 0
+
+    let spend () =
+        combinations <- combinations + 1
+        combinations <= maxCombinations
 
     let doubtsBetween (was: string) (is: string) : string list =
         if was = "" || is = "" then
@@ -1827,7 +1851,7 @@ type Comparer(before: Projects, after: Projects, newPath: string -> string) =
                         let all (project: Evaluation) =
                             project.Frameworks |> List.map _.Symbols |> Set.unionMany
 
-                        Some(losesCondition old now, Set.toList (all old - all now))
+                        Some(losesCondition spend old now, Set.toList (all old - all now))
 
                 losing[struct (was, is)] <- found
                 found

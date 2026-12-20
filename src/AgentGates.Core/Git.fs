@@ -410,7 +410,7 @@ let listFiles (repo: Repo) (headSha: string option) : Async<Result<string list, 
                 |> Result.map (fun out -> out.Split('\000', StringSplitOptions.RemoveEmptyEntries) |> List.ofArray)
     }
 
-/// The tracked files that contain one of the texts, or one of them as a whole word, in a commit or in the
+/// The tracked files that contain one of the texts in any case, or one of them as a whole word, in a commit or in the
 /// working tree when None. Reads the files without filters and textconv. The paths are as git reports them.
 let filesContaining
     (repo: Repo)
@@ -432,8 +432,7 @@ let filesContaining
                     "--text"
                     "--fixed-strings"
                     "-z"
-                    if wholeWords then
-                        "--word-regexp"
+                    if wholeWords then "--word-regexp" else "--ignore-case"
                 ]
 
             let patterns = texts |> List.collect (fun text -> [ "-e"; text ])

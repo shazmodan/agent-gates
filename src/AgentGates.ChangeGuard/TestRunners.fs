@@ -227,6 +227,7 @@ let private testWords =
         "xunit"
         "nunit"
         "expecto"
+        "tunit"
         "fscheck"
         "specflow"
         "reqnroll"

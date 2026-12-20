@@ -987,6 +987,7 @@ let sharedFileTests =
                         Read = fun path -> Some contents[if path.EndsWith ".csproj" then "A.csproj" else path]
                         Solutions = None
                         Exists = fun _ -> false
+                        ExistsExactly = fun _ -> false
                         IsChanged = fun _ -> false
                         Sdks = Map.empty
                         MaxWork = Collect.defaultLimits.ProjectWork
