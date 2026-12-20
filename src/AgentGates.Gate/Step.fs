@@ -22,6 +22,9 @@ type StepResult =
         Rules: Sarif.ReadRule list
         /// How many findings named a place that is not in the repository.
         Unplaced: int
+        /// For a step that only looks at the change itself: all of its findings are new, and those of this severity
+        /// or above fail the gate. None when the changed lines tell what is new.
+        FailOn: Severity option
         Duration: TimeSpan
     }
 
@@ -33,6 +36,7 @@ let failed (id: string) (reason: string) (output: string list) : StepResult =
         Findings = []
         Rules = []
         Unplaced = 0
+        FailOn = None
         Duration = TimeSpan.Zero
     }
 

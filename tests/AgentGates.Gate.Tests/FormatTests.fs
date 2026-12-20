@@ -1,0 +1,121 @@
+/// The format step with the real formatters.
+module AgentGates.Gate.Tests.FormatTests
+
+open System
+open System.IO
+open Expecto
+open AgentGates.Core
+open AgentGates.Gate
+open AgentGates.Gate.Config
+open AgentGates.Gate.Step
+open AgentGates.TestSupport.FixtureRepo
+
+let private step: Step =
+    {
+        Id = "format"
+        Work = Builtin Format
+        Args = []
+        Modes = set [ Fast ]
+        DependsOn = []
+        Timeout = TimeSpan.FromMinutes 5.0
+        Threshold = None
+    }
+
+let private format (repo: FixtureRepo) =
+    async {
+        let! opened = Git.openRepo repo.Root
+        return! FormatStep.run (Expect.wantOk opened "the repository") (Some "cs/Cs.csproj") step
+    }
+    |> Async.RunSynchronously
+
+let private csproj =
+    $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net{Environment.Version.Major}.0</TargetFramework></PropertyGroup></Project>"
+
+/// The manifest with Fantomas of this repository, whose tools are restored before the tests.
+let private manifest =
+    let rec find (directory: string) =
+        let file = Path.Combine(directory, "dotnet-tools.json")
+
+        if File.Exists file then
+            File.ReadAllText file
+        else
+            find (Path.GetDirectoryName directory)
+
+    find AppContext.BaseDirectory
+
+let private both (csharp: string) (fsharp: string) =
+    FixtureRepo.CreateFrom
+        [
+            ".config/dotnet-tools.json", manifest
+            ".gitignore", "obj/\nbin/\nignored/\n"
+            ".editorconfig", "root = true\n"
+            "cs/Cs.csproj", csproj
+            "cs/src/A.cs", csharp.ReplaceLineEndings()
+            "fs/B.fs", fsharp
+        ]
+
+let private goodCSharp = "public class A\n{\n    public int F() { return 1; }\n}\n"
+let private goodFSharp = "module B\n\nlet f x = x\n"
+
+let private places (result: StepResult) =
+    result.Findings
+    |> List.map (fun f -> f.RuleId, f.Location |> Option.map (fun l -> l.Path, l.StartLine))
+
+[<Tests>]
+let tests =
+    testList
+        "Format step"
+        [
+            testCase "files of both languages that are not formatted"
+            <| fun () ->
+                use repo =
+                    both (goodCSharp.Replace("int F", "int    F")) "module B\n\nlet   f x =   x\n"
+
+                repo.Write("ignored/C.fs", "module C\nlet   (((\n")
+                let result = format repo
+                Expect.equal result.Outcome Finished "outcome"
+
+                Expect.equal
+                    (places result)
+                    [ "GATE010", Some("cs/src/A.cs", 0); "GATE010", Some("fs/B.fs", 0) ]
+                    "findings"
+
+            testCase "formatted files"
+            <| fun () ->
+                use repo = both goodCSharp goodFSharp
+                let result = format repo
+                Expect.equal result.Outcome Finished "outcome"
+                Expect.isEmpty result.Findings "findings"
+
+            testCase "a file that Fantomas cannot read fails the step"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom [ ".config/dotnet-tools.json", manifest; "B.fs", "module B\nlet (((\n" ]
+
+                match (format repo).Outcome with
+                | Failed(reason, _) -> Expect.stringContains reason "could not read 1 files" "reason"
+                | other -> failtest $"{other}"
+
+            testCase "without Fantomas the step fails and says how to install it"
+            <| fun () ->
+                let empty = "{ \"version\": 1, \"isRoot\": true, \"tools\": {} }"
+
+                use repo =
+                    FixtureRepo.CreateFrom [ ".config/dotnet-tools.json", empty; "B.fs", goodFSharp ]
+
+                match (format repo).Outcome with
+                | Failed(reason, _) ->
+                    Expect.stringStarts reason "GATE002" "reason"
+                    Expect.stringContains reason "dotnet tool install fantomas" "how"
+                | other -> failtest $"{other}"
+
+            testCase "nothing runs without files of a language"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "README.md", "x" ]
+                Expect.equal (format repo).Outcome Finished "outcome"
+
+            testCase "a report that is not understood is an error"
+            <| fun () ->
+                for text in [ ""; "{}"; "[{}]"; "[1]" ] do
+                    Expect.isError (FormatStep.readReport text) text
+        ]

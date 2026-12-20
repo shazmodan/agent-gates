@@ -119,26 +119,33 @@ let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string *
                         baseSha, Classify.changesOf ignoreCase diff (untracked |> List.map _.Value))
     }
 
-let private runStep (root: string) (solution: string option) (step: Step) : Async<StepResult> =
-    match step.Work with
-    | Command command -> CommandStep.run root step command
-    | Builtin Build -> BuildStep.run root solution step
-    | Builtin builtin ->
-        let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
-        async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
-
 /// What a run needs, when everything that the person gave can be used.
 type private Plan =
     {
-        Root: string
+        Repo: Git.Repo
         Mode: Mode
-        Solution: string option
+        Config: GateConfig
         Steps: Step list
+        /// The base that the person gave.
+        Since: string option
         BaseSha: string
         Changes: Classify.Changes
         MaxFindings: int
         Output: string option
     }
+
+    member plan.Root = Git.repoRoot plan.Repo
+
+let private runStep (plan: Plan) (step: Step) : Async<StepResult> =
+    match step.Work with
+    | Command command -> CommandStep.run plan.Root step command
+    | Builtin Build -> BuildStep.run plan.Root plan.Config.Solution step
+    | Builtin Builtin.Format -> FormatStep.run plan.Repo plan.Config.Solution step
+    | Builtin ChangeGuard ->
+        ChangeGuardStep.run ChangeGuardStep.installed plan.Repo plan.Since plan.Config.Policy.FailOn step
+    | Builtin builtin ->
+        let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
+        async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
 
 let private resolveOutput root path =
     OutputFile.resolve root path
@@ -181,9 +188,10 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                         changes
                         |> Result.map (fun (baseSha, changes) ->
                             {
-                                Root = root
+                                Repo = repo
                                 Mode = mode
-                                Solution = config.Solution
+                                Config = config
+                                Since = args.TryGetResult Since
                                 Steps = steps
                                 BaseSha = baseSha
                                 Changes = changes
@@ -195,7 +203,7 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
 /// Runs the steps and writes the reports; gives the exit code.
 let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
     async {
-        let! results = plan.Steps |> Runner.run (runStep plan.Root plan.Solution)
+        let! results = plan.Steps |> Runner.run (runStep plan)
         let redact = Redact.forThisProcess ()
 
         // The message of an unexpected error did not go through the step.

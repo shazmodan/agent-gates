@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 05 M2 — Builtins: build, format, change-guard (branch feature/gate-m2-builtins)
-Status: in progress
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -62,8 +62,8 @@ Status: in progress
 - [ ] M2 — Builtins: build, format, change-guard
   - [x] T2.1 Spike: reading binary logs (ADR-017)
   - [x] T2.2 Build step
-  - [ ] T2.3 Format step
-  - [ ] T2.4 Change-guard step
+  - [x] T2.3 Format step (ADR-018)
+  - [x] T2.4 Change-guard step (ADR-018)
 - [ ] M3 — Tests and diff coverage
 - [ ] M4 — Baseline and ratchet
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown

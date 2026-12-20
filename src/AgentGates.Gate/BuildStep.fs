@@ -207,6 +207,7 @@ let run (root: string) (solution: string option) (step: Step) : Async<StepResult
                             Findings = found.Findings
                             Rules = []
                             Unplaced = found.Unplaced
+                            FailOn = None
                             Duration = result.Duration
                         }
                         |> redactResult redact

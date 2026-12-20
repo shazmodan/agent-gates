@@ -1,5 +1,15 @@
 # Decisions
 
+## ADR-018 — How the format and change-guard steps work (2026-12-20)
+Context: plan 05 M2 names the tools. Their behaviour was tried with SDK 10.0.405 and Fantomas 8.1.3.
+Decision:
+- `dotnet format --verify-no-changes --report` ends with 2 when files would change, and the report has their full paths. One `GATE010` error for each file, without a line, so that it is new when the change touches the file.
+- `dotnet fantomas --check .` has no report for programs: lines that start with `!` are files to format, with `x` files that it cannot read. It also looks at files that git ignores, so only files that git knows count. A known file that it cannot read fails the step.
+- Change-guard runs as the installed tool and writes SARIF. All of its findings are new (§7.2): its errors fail the gate, its warnings only with `policy.failOn: warning`. Those that do not fail are in the count of notes.
+- **Its base is `--since` of the person, or else the main branch** (`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists), never `since` of `gate.json`: a change that sets that to HEAD would hide itself.
+- `GATE002` is the reason of a failed step when a tool is not installed, and not a finding, as `GATE001` in ADR-017.
+Consequences: a repository whose changes start from another branch than its main one gets more findings from change-guard, unless `--since` is given. Deviation from plan: yes (base; `GATE002` is no finding).
+
 ## ADR-017 — How the build step reads a build (2026-12-20)
 Context: spike T2.1. MSBuild.StructuredLogger 2.3.269 read the logs of the SDKs 8.0.112 and 10.0.405, for C# and F#, with code, file, line, column and project.
 Decision:

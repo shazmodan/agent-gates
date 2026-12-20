@@ -21,6 +21,8 @@
     <Compile Include="SarifInput.fs" />
     <Compile Include="CommandStep.fs" />
     <Compile Include="BuildStep.fs" />
+    <Compile Include="FormatStep.fs" />
+    <Compile Include="ChangeGuardStep.fs" />
     <Compile Include="Classify.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />

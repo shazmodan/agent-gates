@@ -68,6 +68,7 @@ let run (root: string) (step: Step) (command: Command) : Async<StepResult> =
                             Findings = found.Findings
                             Rules = found.Rules
                             Unplaced = found.Unplaced
+                            FailOn = None
                             Duration = result.Duration
                         }
                         |> redactResult redact

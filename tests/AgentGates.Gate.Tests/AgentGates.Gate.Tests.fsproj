@@ -13,6 +13,8 @@
     <Compile Include="ClassifyTests.fs" />
     <Compile Include="ReportTests.fs" />
     <Compile Include="BuildTests.fs" />
+    <Compile Include="FormatTests.fs" />
+    <Compile Include="ChangeGuardTests.fs" />
     <Compile Include="GateTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
@@ -26,6 +28,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\AgentGates.ChangeGuard\AgentGates.ChangeGuard.fsproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\AgentGates.Gate\AgentGates.Gate.fsproj" />
     <ProjectReference Include="..\AgentGates.TestSupport\AgentGates.TestSupport.fsproj" />
   </ItemGroup>
