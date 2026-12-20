@@ -22,6 +22,7 @@ Decision:
 - A project with several target frameworks says everything once for each. Equal findings count once.
 - **A build that fails always fails the step,** whatever its errors are about: a change can break a file that it does not touch, and that error is on no added line. The step lists up to 20 errors. `GATE001` is the reason when the log has no error or there is no log; it has the last lines of the output. It is the reason of a failed step and not a finding, because a finding without a place counts as old.
 - No build servers (`-nodeReuse:false`, no shared compilation): they outlive the build and keep its output open.
+- The library that reads the log is told to use its English texts: for a neutral language, as on many Linux systems, it has none and reads nothing.
 - The library that reads the log goes on after an error, without the part that it could not read. The step fails then, and also when the log has no end: warnings could be missing.
 - The log is in `.gate/run/<id>/` and is deleted after reading. It may have 200 MB, which is compressed: one that is made to grow when it is read can still use up the memory. The build runs code of the repository, which can do that anyway.
 Consequences: deviation from plan: yes (`GATE001` is no finding).

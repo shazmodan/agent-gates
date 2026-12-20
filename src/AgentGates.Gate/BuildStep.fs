@@ -37,6 +37,11 @@ let private maxLog = 200L * 1024L * 1024L
 /// Longest message that is kept.
 let private maxMessage = 10_000
 
+/// The library has its own texts for messages in a log, for some languages only. Without this it takes the language
+/// of the system, finds no text for a neutral one (as on many Linux systems) and cannot read the log.
+let private useEnglishTexts =
+    lazy (Microsoft.Build.Logging.StructuredLogger.Strings.Initialize "en-US")
+
 /// The warnings and errors in a binary log, in the order of the build. An error when a part of it was not read:
 /// the library goes on without that part, and what was in it would look like a build without warnings.
 let readLog (path: string) : Result<Diagnostic list, string> =
@@ -60,6 +65,7 @@ let readLog (path: string) : Result<Diagnostic list, string> =
         if FileInfo(path).Length > maxLog then
             failwith $"it is larger than {maxLog / 1024L / 1024L} MB"
 
+        useEnglishTexts.Force()
         let reader = Microsoft.Build.Logging.StructuredLogger.BinLogReader()
 
         reader.add_WarningRaised (fun _ e ->
