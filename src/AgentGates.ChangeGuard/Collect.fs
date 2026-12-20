@@ -604,7 +604,7 @@ let private placeTests
                         else
                             [ "Exists"; "<Import" ]
 
-                    match! Git.filesContaining repo headSha false texts with
+                    match! Git.filesContainingAnyCase repo headSha texts with
                     | Ok paths -> return paths |> List.filter MsBuildScan.isMsBuild
                     | Error e ->
                         fail (List.head files).Change.Path $"cannot search the project files: {Git.describe e}"
@@ -1096,7 +1096,7 @@ let private placeTests
                         then
                             return true
                         else
-                            match! Git.filesContaining repo headSha false [ nameOf path ] with
+                            match! Git.filesContainingAnyCase repo headSha [ nameOf path ] with
                             | Error _ -> return true
                             | Ok paths ->
                                 return

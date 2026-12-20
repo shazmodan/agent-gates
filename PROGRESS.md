@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M5 — MSBuild, editorconfig, dependencies, change shape
-Status: in review
+Milestone: plan 01 M6 — Config, SARIF, polish, release prep
+Status: not started
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -30,7 +30,7 @@ Status: in review
   - [x] T4.1 Test discovery for C# and F#
   - [x] T4.2 Rules CG030–CG036, search in unchanged files (ADR-012)
   - [x] T4.3 Assertion patterns and test project globs as typed settings (the file is M6)
-- [ ] M5 — MSBuild, editorconfig, dependencies, change shape (in review)
+- [x] M5 — MSBuild, editorconfig, dependencies, change shape (merged 2026-12-20; reviewer and security approved in round 3, their minor findings fixed after it and covered by tests)
   - [x] T5.1 MsBuildScan: CG003, CG005, CG040–CG042
   - [x] T5.2 EditorConfigScan: CG004
   - [x] T5.3 CG050, CG051, CG060, CG061
@@ -66,6 +66,7 @@ Status: in review
 - M4 security (S12, for M6): equal test findings are numbered in source order, so an `allow` entry cannot tell two tests with the same identity apart.
 - M4: the CG000 note for tests outside of the test projects cannot be switched off until `allow` entries exist (M6).
 - M5 (for M6): `scope`, `maxFiles` and `maxChangedLines` are typed settings without a file yet.
+- M5 (for M6): decide about the 17 CG025 errors (wildcard match cases) of the gate on its own code before it runs on this repository.
 - M5: `packages.config` and `nuget.config` sources are not read; see docs/rules CG034 and CG040.
 - M5: run the tests on net8.0 too before a push: its `RegexOptions.NonBacktracking` refuses larger patterns than net10.0 does.
 
