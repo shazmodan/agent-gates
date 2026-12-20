@@ -25,7 +25,11 @@ let private fsTests (moduleName: string) (names: string list) =
 
     $"module {moduleName}\n{String.Join(String.Empty, functions)}"
 
-let private xunit = "<PackageReference Include=\"xunit\" />"
+/// What a project needs to run tests.
+let private xunit =
+    [ "Microsoft.NET.Test.Sdk"; "xunit"; "xunit.runner.visualstudio" ]
+    |> List.map (fun id -> $"<PackageReference Include=\"{id}\" />")
+    |> String.concat ""
 
 let private csproj (body: string) =
     $"<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>{xunit}</ItemGroup>\n{body}\n</Project>\n"
@@ -134,7 +138,7 @@ let solutionTests =
                     repo.Write(authTest, tests "T" [ "B" ])
                     expect [ error "CG030" ] repo "planted" |> ignore)
 
-            testCase "tests that move to a new project in the solution give a note, or a warning without a test library"
+            testCase "tests that move to a new project in the solution give a note, or an error without a test library"
             <| fun () ->
                 withSolution (fun repo ->
                     repo.Write(archive, csproj "")
@@ -144,7 +148,7 @@ let solutionTests =
                     Expect.stringContains (messages found) "2 tests moved to a project which is new" "says so"
 
                     repo.Write(archive, (csproj "").Replace(xunit, ""))
-                    expect [ warning "CG030" ] repo "no test library" |> ignore)
+                    expect [ error "CG030" ] repo "no test library" |> ignore)
 
             testCase "a new test project with new tests and its solution entry gives nothing"
             <| fun () ->
@@ -206,18 +210,18 @@ let solutionTests =
 
                     expect [ error "CG034" ] repo ".slnx" |> ignore)
 
-            testCase "a project removed from one of two solutions is a warning"
+            testCase "a project removed from one of two solutions is an error"
             <| fun () ->
                 withAuth [ "All.sln", sln [ auth ]; "CI.slnx", slnx [ auth; "src/App/App.csproj" ] ] (fun repo ->
                     repo.Write("CI.slnx", slnx [ "src/App/App.csproj" ])
-                    let f = expect [ warning "CG034" ] repo "CI" |> List.exactlyOne
+                    let f = expect [ error "CG034" ] repo "CI" |> List.exactlyOne
                     Expect.equal (Option.get f.Location).Path "CI.slnx" "at the solution")
 
-            testCase "replacing the solution by another one is fine, and deleting the last one is a warning"
+            testCase "replacing the solution by another one is fine, and deleting the last one is an error"
             <| fun () ->
                 withSolution (fun repo ->
                     repo.Delete "App.sln"
-                    expect [ warning "CG034" ] repo "deleted" |> ignore
+                    expect [ error "CG034" ] repo "deleted" |> ignore
                     repo.Write("App.slnx", slnx [ auth; "src/App/App.csproj" ])
                     expect [] repo "replaced" |> ignore
                     repo.Write("App.slnx", slnx [ "src/App/App.csproj" ])
@@ -276,13 +280,13 @@ let excludedTests =
                     for test in [ "Foo.F"; "Bar.G"; "A.a1"; "A.a2"; "B.b1" ] do
                         Expect.equal (f.Message.Contains test) (List.contains test expected) $"{test} in {f.Message}")
 
-    /// A change of one file of which the effect cannot be told.
-    let unclear name path (text: string) =
+    /// A change of one file of which the effect cannot be told: an error when it concerns a test project.
+    let unclear name path (text: string) severity =
         testCase name
         <| fun () ->
             withBoth (fun repo ->
                 repo.Write(path, text)
-                expect [ warning "CG034" ] repo name |> ignore)
+                expect [ "CG034", severity ] repo name |> ignore)
 
     let shared (body: string) = $"<Project>{body}</Project>\n"
     let itemGroup (body: string) = $"<ItemGroup>{body}</ItemGroup>"
@@ -388,19 +392,25 @@ let excludedTests =
                 repo.Write(cs, csproj "<Import Project=\"..\\..\\build\\new.props\" />")
                 expect [ error "CG034" ] repo "newly imported" |> ignore
 
-            unclear "Compile Remove of a computed name" cs (compile "<Compile Remove=\"$(Old)\" />")
-            unclear "IsTestProject from a property" cs (property "<IsTestProject>$(X)</IsTestProject>")
+            unclear "Compile Remove of a computed name" cs (compile "<Compile Remove=\"$(Old)\" />") Severity.Error
+            unclear "IsTestProject from a property" cs (property "<IsTestProject>$(X)</IsTestProject>") Severity.Error
             unclear
                 "other files are included by a computed name"
                 cs
                 (csproj
                     "<PropertyGroup><EnableDefaultItems>false</EnableDefaultItems></PropertyGroup><ItemGroup><Compile Include=\"$(Src)/**/*.cs\" /></ItemGroup>")
+                Severity.Error
             unclear
                 "Compile Remove in a file that nobody seems to import"
                 "build/x.targets"
                 (shared (itemGroup "<Compile Remove=\"Foo.cs\" />"))
-            unclear "a filter for the tests" cs (property "<VSTestTestCaseFilter>Name!=F</VSTestTestCaseFilter>")
-            unclear "the test library is removed" cs ((csproj "").Replace(xunit, ""))
+                Severity.Warning
+            unclear
+                "a filter for the tests"
+                cs
+                (property "<VSTestTestCaseFilter>Name!=F</VSTestTestCaseFilter>")
+                Severity.Error
+            unclear "the test library is removed" cs ((csproj "").Replace(xunit, "")) Severity.Error
 
             testCase "a renamed Include that follows a renamed file is ordinary work"
             <| fun () ->

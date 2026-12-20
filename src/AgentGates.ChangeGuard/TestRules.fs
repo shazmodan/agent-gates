@@ -360,28 +360,35 @@ let private stopped (changes: ChangeSet) (comparison: Comparison) : TestFinding 
                     if isCertain then
                         "tests in unchanged files do not run as before"
                     else
-                        "cannot tell whether tests in unchanged files still run"
+                        "nothing shows that tests in unchanged files still run"
 
-                { finding "CG034" (fileLocation project) reason $"{title}: {reason}; {tests}: {names}" with
-                    Severity = if isCertain then None else Some Severity.Warning
-                }
+                finding "CG034" (fileLocation project) reason $"{title}: {reason}; {tests}: {names}"
     ]
 
-/// CG030, as a warning or note, for tests that moved to a project of which it is not known that it runs.
-let private movedToNew (changes: ChangeSet) (comparison: Comparison) : TestFinding list =
-    let copyOf = copyOf changes.Unchanged
+/// The tests that are in another project than before, also those for which a copy stands there.
+let private moved (unchanged: UnchangedSearch) (comparison: Comparison) : (TestInfo * TestInfo) list =
+    let copyOf = copyOf unchanged
 
-    let moves =
-        comparison.Pairs
-        @ (comparison.Removed
-           |> List.choose (fun (test, _) -> copyOf test |> Option.map (fun copy -> test, copy)))
+    comparison.Pairs
+    @ (comparison.Removed
+       |> List.choose (fun (test, _) -> copyOf test |> Option.map (fun copy -> test, copy)))
+    |> List.filter (fun (before, after) ->
+        before.Project <> "" && after.Project <> "" && before.Project <> after.Project)
 
+/// The projects between which tests moved.
+let projectsOfMoves (files: ChangedFile list) (unchanged: UnchangedSearch) : (string * string) list =
+    moved unchanged (compare files)
+    |> List.map (fun (before, after) -> before.Project, after.Project)
+    |> List.distinct
+
+/// CG030 for tests that moved to a project of which something must be said.
+let private movedElsewhere (changes: ChangeSet) (comparison: Comparison) : TestFinding list =
     [
-        for project, tests in
-            moves
-            |> List.filter (fun (before, after) -> before.Project <> "" && before.Project <> after.Project)
-            |> List.groupBy (fun (_, after) -> after.Project) do
-            match changes.Projects.NewProjects.TryFind project with
+        for (project, remark), tests in
+            moved changes.Unchanged comparison
+            |> List.groupBy (fun (before, after) ->
+                after.Project, changes.Projects.Moves.TryFind(before.Project, after.Project)) do
+            match remark with
             | Some(severity, remark) ->
                 let names = tests |> List.map (fst >> nameOf) |> summarize 10
 
@@ -467,7 +474,7 @@ let evaluate (isCode: string -> bool) (changes: ChangeSet) : TestFinding list =
     @ assertions ofChanged
     @ deletions isCode changes.Files
     @ stopped changes comparison
-    @ movedToNew changes comparison
+    @ movedElsewhere changes comparison
     @ (changes.Projects.Notes
        |> List.map (fun note ->
            { finding "CG034" (fileLocation note.Path) note.Message note.Message with

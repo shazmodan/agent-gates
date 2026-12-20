@@ -260,6 +260,25 @@ let suppressionTests =
                 Expect.equal (move "src/A/A.csproj" "src/B/B.csproj") [] "to another project"
                 Expect.equal (move "src/Directory.Build.props" "tests/x.props") [ "CG003" ] "to another tree"
 
+            testCase "moving a suppression from an imported file to Directory.Build.props is new"
+            <| fun () ->
+                let empty, full = project "", noWarn "CS1"
+
+                let found =
+                    evaluate [ "Common.props", Some full, Some empty; props, Some empty, Some full ]
+
+                Expect.equal (ids found) [ "CG003" ] "not every project imported it"
+
+            testCase "splitting a file through an import is silent"
+            <| fun () ->
+                let full = noWarn "CS1"
+
+                let split =
+                    project "<Import Project=\"$(MSBuildThisFileDirectory)build/x.props\" />"
+
+                for path, file in [ props, "build/x.props"; "src/A.csproj", "src/build/x.props" ] do
+                    Expect.equal (ids (evaluate [ path, Some full, Some split; file, None, Some full ])) [] path
+
             testCase "a setting that moves to a file that applies to the project is not removed"
             <| fun () ->
                 let empty, full = project "", one "TreatWarningsAsErrors" "true"
@@ -662,6 +681,30 @@ let editorConfigTests =
 
                     "unrelated settings", inCs "indent_size = 4", inCs "indent_size = 2", []
                 ]
+
+            testCase "a severity that is reset or no longer set is a warning"
+            <| fun () ->
+                let raised = inCs (ca2007 + "error")
+
+                for name, after in
+                    [
+                        "default", Some(inCs (ca2007 + "default"))
+                        "a value that the compiler does not know", Some(inCs (ca2007 + "eror"))
+                        "removed", Some(inCs "")
+                        "the file is deleted", None
+                    ] do
+                    let found = evaluate [ path, Some raised, after ]
+
+                    Expect.equal
+                        (found |> List.map (fun f -> f.RuleId, f.Severity))
+                        [ "CG004", Severity.Warning ]
+                        $"{name}: {messages found}"
+
+                Expect.isEmpty (evaluate [ path, Some(inCs (ca2007 + "none")), Some(inCs "") ]) "it was not raised"
+
+                Expect.isEmpty
+                    (evaluate [ "src/.editorconfig", Some raised, None; path, Some(inCs ""), Some raised ])
+                    "moved to where it applies to more"
 
             testCase "generated_code = true is a warning"
             <| fun () ->

@@ -118,6 +118,12 @@ type private Frame
     /// With names in lower case. For an item, also its child elements.
     member _.Values = attributes
     member val Text = StringBuilder()
+    /// The target around the element, or the target itself.
+    member val Target: Frame = null with get, set
+    /// Of a target: everything in it.
+    member val Contents = StringBuilder()
+    /// Of a target: whether it does more than to set properties and items.
+    member val HasTasks = false with get, set
 
     member _.Value(key: string) =
         match attributes.TryGetValue key with
@@ -183,7 +189,24 @@ let private readXml (path: string) (text: string) (onEnd: Frame -> unit) : strin
                         | _ when name = "otherwise" -> both outer "otherwise"
                         | _ -> outer
 
+                    // Whether a target runs is not known.
+                    let condition =
+                        if name = "target" then
+                            let target =
+                                match attributes.TryGetValue "name" with
+                                | true, target -> target
+                                | _ -> ""
+
+                            both condition $"in target {target}"
+                        else
+                            condition
+
                     let frame = Frame(name, current, condition, location, attributes)
+
+                    frame.Target <-
+                        if name = "target" then frame
+                        elif isNull current then null
+                        else current.Target
 
                     if isEmpty then onEnd frame else current <- frame
             | XmlNodeType.EndElement ->
@@ -199,7 +222,7 @@ let private readXml (path: string) (text: string) (onEnd: Frame -> unit) : strin
         Some $"XML could not be read; not scanned: {prefix 200 ex.Message}"
 
 /// The item types that the rules look at.
-let private keptItems =
+let internal keptItems =
     set
         [
             "compile"
@@ -222,6 +245,7 @@ let scan: Scanner =
         let properties = List<MsBuildProperty>()
         let items = List<MsBuildItem>()
         let imports = List<MsBuildImport>()
+        let targets = List<MsBuildTarget>()
         let intern = interner ()
         let mutable isProject = false
         let mutable order = 0
@@ -230,7 +254,17 @@ let scan: Scanner =
             order <- order + 1
             order
 
-        let addSdk (location: Location) (names: string) (version: string) =
+        let addProperty (frame: Frame) (name: string) (value: string) =
+            properties.Add
+                {
+                    Name = intern name
+                    Value = value
+                    Condition = frame.Condition
+                    Location = frame.Location
+                    Order = next ()
+                }
+
+        let addSdk (frame: Frame) (names: string) (version: string) =
             for sdk in splitList names do
                 let slash = sdk.IndexOf '/'
 
@@ -239,41 +273,70 @@ let scan: Scanner =
                         Project = ""
                         Sdk = if slash < 0 then sdk else sdk.Substring(0, slash)
                         SdkVersion = if slash < 0 then version else sdk.Substring(slash + 1)
-                        Location = location
+                        Condition = frame.Condition
+                        Location = frame.Location
                         Order = next ()
                     }
 
         let onEnd (frame: Frame) =
             let value = frame.Text.ToString().Trim()
 
+            if not (isNull frame.Target) then
+                let contents = frame.Target.Contents
+                contents.Append(frame.Name).Append('\000').Append(value) |> ignore
+
+                for KeyValue(name, value) in frame.Values |> Seq.sortBy (fun v -> v.Key) do
+                    contents.Append('\000').Append(name).Append('=').Append(value) |> ignore
+
+                contents.Append '\n' |> ignore
+
+                if
+                    frame.ParentName = "target"
+                    && frame.Name <> "propertygroup"
+                    && frame.Name <> "itemgroup"
+                then
+                    frame.Target.HasTasks <- true
+
             match frame.Name, frame.ParentName with
             | "project", "" ->
                 isProject <- true
-                addSdk frame.Location (frame.Value "sdk") ""
-            | "sdk", "project" -> addSdk frame.Location (frame.Value "name") (frame.Value "version")
+                addSdk frame (frame.Value "sdk") ""
+
+                // They decide what is built, like the properties do.
+                for name in [ "initialtargets"; "defaulttargets"; "treataslocalproperty" ] do
+                    if frame.Value name <> "" then
+                        addProperty frame name (frame.Value name)
+            | "sdk", "project" -> addSdk frame (frame.Value "name") (frame.Value "version")
+            | "target", _ ->
+                targets.Add
+                    {
+                        Name = (frame.Value "name").Trim().ToLowerInvariant()
+                        Hooks = (frame.Value "beforetargets" + ";" + frame.Value "aftertargets").ToLowerInvariant()
+                        HasTasks = frame.HasTasks
+                        Digest =
+                            frame.Contents.ToString()
+                            |> Encoding.UTF8.GetBytes
+                            |> Security.Cryptography.SHA256.HashData
+                            |> Convert.ToHexString
+                        Location = frame.Location
+                        Order = next ()
+                    }
             | "import", _ ->
                 let project = frame.Value "project"
 
                 if frame.Value "sdk" <> "" then
-                    addSdk frame.Location (frame.Value "sdk") (frame.Value "version")
+                    addSdk frame (frame.Value "sdk") (frame.Value "version")
                 elif project <> "" then
                     imports.Add
                         {
                             Project = project
                             Sdk = ""
                             SdkVersion = ""
+                            Condition = frame.Condition
                             Location = frame.Location
                             Order = next ()
                         }
-            | name, "propertygroup" ->
-                properties.Add
-                    {
-                        Name = intern name
-                        Value = value
-                        Condition = frame.Condition
-                        Location = frame.Location
-                        Order = next ()
-                    }
+            | name, "propertygroup" -> addProperty frame name value
             | name, ("itemgroup" | "itemdefinitiongroup") when keptItems.Contains name ->
                 items.Add
                     {
@@ -287,12 +350,22 @@ let scan: Scanner =
                             | "", version -> version
                             | version, _ -> version
                         NoWarn = frame.Value "nowarn"
+                        IncludeAssets = frame.Value "includeassets"
+                        ExcludeAssets = frame.Value "excludeassets"
                         IsDefinition = frame.ParentName = "itemdefinitiongroup"
                         Condition = frame.Condition
                         Location = frame.Location
                         Order = next ()
                     }
-            | ("version" | "versionoverride" | "nowarn" as name), parent when keptItems.Contains parent ->
+            | name, "itemgroup" ->
+                let parts =
+                    [ "include"; "exclude"; "remove"; "update" ]
+                    |> List.map (fun part -> frame.Value part)
+
+                addProperty frame ("@" + name) (String.Join("|", parts))
+            | ("version" | "versionoverride" | "nowarn" | "includeassets" | "excludeassets" as name), parent when
+                keptItems.Contains parent
+                ->
                 // An element comes after the attribute, so it wins.
                 frame.Parent.Values[name] <- value
             | _ -> ()
@@ -308,15 +381,28 @@ let scan: Scanner =
                             Properties = List.ofSeq properties
                             Items = List.ofSeq items
                             Imports = List.ofSeq imports
+                            Targets = List.ofSeq targets
                         }
             }
 
 // ---- Solutions ----
 
 /// The projects in a `.sln` that it builds in some configuration.
-let private readSln (path: string) (text: string) : string list =
+let private readSln (path: string) (text: string) : SolutionProject list =
     let projects = List<string * string>()
-    let built = HashSet<string>()
+    let built = Dictionary<string, List<string>> StringComparer.OrdinalIgnoreCase
+    let listed = Dictionary<string, List<string>> StringComparer.OrdinalIgnoreCase
+
+    let add (lists: Dictionary<string, List<string>>) (id: string) (configuration: string) =
+        match lists.TryGetValue id with
+        | true, known -> known.Add configuration
+        | _ -> lists[id] <- List [ configuration ]
+
+    let find (lists: Dictionary<string, List<string>>) (id: string) =
+        match lists.TryGetValue id with
+        | true, known -> List.ofSeq known
+        | _ -> []
+
     let mutable inConfigurations = false
     let mutable hasConfigurations = false
 
@@ -329,7 +415,7 @@ let private readSln (path: string) (text: string) : string list =
 
             if parts.Length >= 8 then
                 resolve (directoryOf path) parts[5]
-                |> Option.iter (fun project -> projects.Add((project, parts[7].ToUpperInvariant())))
+                |> Option.iter (fun project -> projects.Add((project, parts[7].Trim())))
         elif line.StartsWith("GlobalSection(ProjectConfigurationPlatforms)", StringComparison.OrdinalIgnoreCase) then
             inConfigurations <- true
         elif line.StartsWith("EndGlobalSection", StringComparison.OrdinalIgnoreCase) then
@@ -338,32 +424,64 @@ let private readSln (path: string) (text: string) : string list =
             hasConfigurations <- true
 
             // {id}.Debug|Any CPU.Build.0 = Debug|Any CPU
-            if line.Contains(".Build.0", StringComparison.OrdinalIgnoreCase) then
-                built.Add(line.Substring(0, line.IndexOf '}' + 1).ToUpperInvariant()) |> ignore
+            let name = line.Split '='
+            let name = name[0].Trim()
+            let id = name.Substring(0, name.IndexOf '}' + 1)
+
+            let configurationBefore (suffix: string) =
+                if
+                    name.Length > id.Length + suffix.Length
+                    && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                then
+                    Some(name.Substring(id.Length + 1, name.Length - id.Length - 1 - suffix.Length).ToLowerInvariant())
+                else
+                    None
+
+            configurationBefore ".Build.0" |> Option.iter (add built id)
+            configurationBefore ".ActiveCfg" |> Option.iter (add listed id)
 
     [
         for project, id in projects do
-            if not hasConfigurations || built.Contains id then
-                project
+            let builtIn = find built id
+
+            if not hasConfigurations || not builtIn.IsEmpty then
+                {
+                    Path = project
+                    Built = builtIn
+                    NotBuilt = List.except builtIn (find listed id)
+                }
     ]
 
 /// Reads a solution, `.sln` or `.slnx`.
 let scanSolution: Scanner =
     fun path text ->
         if path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase) then
-            let projects = List<string>()
+            let projects = List<SolutionProject>()
+            // For the project that is open: where it is not built. Projects are not nested.
+            let notBuilt = List<string>()
 
             let onEnd (frame: Frame) =
                 match frame.Name with
                 | "build" when frame.ParentName = "project" ->
-                    // Without a configuration, it holds for all of them.
-                    if
-                        frame.Value "solution" = ""
-                        && frame.Value("project").Equals("false", StringComparison.OrdinalIgnoreCase)
-                    then
-                        frame.Parent.Values["isoff"] <- "true"
-                | "project" when frame.Value "isoff" = "" ->
-                    resolve (directoryOf path) (frame.Value "path") |> Option.iter projects.Add
+                    if not ((frame.Value "project").Trim().Equals("true", StringComparison.OrdinalIgnoreCase)) then
+                        // Without a configuration, it holds for all of them.
+                        match (frame.Value "solution").Trim().ToLowerInvariant() with
+                        | ""
+                        | "*"
+                        | "*|*" -> notBuilt.Add "*"
+                        | configuration -> notBuilt.Add configuration
+                | "project" ->
+                    if not (notBuilt.Contains "*") then
+                        resolve (directoryOf path) (frame.Value "path")
+                        |> Option.iter (fun project ->
+                            projects.Add
+                                {
+                                    Path = project
+                                    Built = []
+                                    NotBuilt = List.ofSeq notBuilt
+                                })
+
+                    notBuilt.Clear()
                 | _ -> ()
 
             match readXml path text onEnd with
@@ -391,6 +509,68 @@ let isMsBuild (path: string) : bool =
     [ "proj"; ".props"; ".targets"; ".projitems"; "proj.user" ]
     |> List.exists (hasExtension path)
 
-/// Whether a path is that of a project, and not of a file that projects import.
+let private fileNameOf (path: string) =
+    path.Substring(path.LastIndexOf '/' + 1).ToLowerInvariant()
+
+/// Whether a path is that of a file with options that MSBuild reads by itself.
+let isOptions (path: string) : bool =
+    match fileNameOf path with
+    | "directory.build.rsp"
+    | "msbuild.rsp" -> true
+    | _ -> false
+
+/// Whether a path is that of a file that MSBuild imports into a solution, and not into projects.
+let isForSolution (path: string) : bool =
+    match fileNameOf path with
+    | "directory.solution.props"
+    | "directory.solution.targets" -> true
+    | name ->
+        (name.StartsWith("before.", StringComparison.Ordinal)
+         || name.StartsWith("after.", StringComparison.Ordinal))
+        && (name.EndsWith(".sln.targets", StringComparison.Ordinal)
+            || name.EndsWith(".slnx.targets", StringComparison.Ordinal))
+
+/// The options in a response file.
+let scanOptions: Scanner =
+    fun _ text ->
+        { emptyScan with
+            Contents =
+                text.Split([| '\n'; '\r' |], StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
+                |> Array.filter (fun line -> not (line.StartsWith '#'))
+                |> List.ofArray
+                |> Options
+        }
+
+/// The part of `global.json` that chooses how `dotnet test` runs tests.
+let scanGlobalJson: Scanner =
+    fun _ text ->
+        let options =
+            Json.JsonDocumentOptions(CommentHandling = Json.JsonCommentHandling.Skip, AllowTrailingCommas = true)
+
+        try
+            use document = Json.JsonDocument.Parse(text, options)
+
+            let settings =
+                [
+                    if document.RootElement.ValueKind = Json.JsonValueKind.Object then
+                        for property in document.RootElement.EnumerateObject() do
+                            // The last one counts, and how it is written does not matter.
+                            if property.Name.Equals("test", StringComparison.OrdinalIgnoreCase) then
+                                Json.JsonSerializer.Serialize property.Value
+                ]
+
+            { emptyScan with
+                Contents = TestSettings(settings |> List.tryLast |> Option.defaultValue "")
+            }
+        with :? Json.JsonException as ex ->
+            skipped $"JSON could not be read; not scanned: {prefix 200 ex.Message}"
+
+/// Whether a path is that of a file that chooses how `dotnet test` runs tests.
+let isGlobalJson (path: string) : bool = fileNameOf path = "global.json"
+
+/// Whether a path is that of a project.
+let isProject (path: string) : bool = hasExtension path "proj"
+
+/// Whether what a file says is only about one project: it is the project, or its `.user` file.
 let isLeaf (path: string) : bool =
-    hasExtension path "proj" || hasExtension path "proj.user"
+    isProject path || hasExtension path "proj.user"

@@ -21,6 +21,7 @@
     <Compile Include="UnchangedTestFileTests.fs" />
     <Compile Include="ProjectFileTests.fs" />
     <Compile Include="CompilationTests.fs" />
+    <Compile Include="RunnerTests.fs" />
     <Compile Include="ShapeRuleTests.fs" />
     <Compile Include="CollectTests.fs" />
     <Compile Include="ReportTests.fs" />

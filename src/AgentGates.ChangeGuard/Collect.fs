@@ -372,6 +372,8 @@ type private Placed =
         Projects: ProjectChanges
         /// The places of other files in the head.
         InHead: string list -> Async<string -> Compilation.Membership>
+        /// What to say about moves between these projects.
+        Moves: (string * string) list -> Async<Map<string * string, Findings.Severity * string>>
     }
 
 /// Finds out which tests of the change, and which unchanged test files, are not compiled and run as before.
@@ -392,13 +394,16 @@ let private placeTests
     let watch = Diagnostics.Stopwatch.StartNew()
     let notes = List<ProjectNote>()
 
-    let warn path message =
+    let note severity path message =
         notes.Add
             {
                 Path = path
-                Severity = Findings.Severity.Warning
+                Severity = severity
                 Message = message
             }
+
+    let warn = note Findings.Severity.Warning
+    let fail = note Findings.Severity.Error
 
     // The contents of changed files in both versions, and of the unchanged ones read so far.
     let changedBase = Dictionary<string, FileContents>()
@@ -483,8 +488,20 @@ let private placeTests
         headFiles
         |> List.filter (fun path -> (nameOf path).Equals(".editorconfig", StringComparison.OrdinalIgnoreCase))
 
-    let isLeaf (path: string) =
-        path.EndsWith("proj", StringComparison.OrdinalIgnoreCase)
+    let isRunSettings (path: string) =
+        path.EndsWith(".runsettings", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith("testconfig.json", StringComparison.OrdinalIgnoreCase)
+
+    // Files that no project or solution names, but that can change how tests are built and run.
+    let settingsFiles =
+        files
+        |> List.filter (
+            hasEither (fun path ->
+                MsBuildScan.isOptions path
+                || MsBuildScan.isForSolution path
+                || MsBuildScan.isGlobalJson path
+                || isRunSettings path)
+        )
 
     let renames =
         files
@@ -504,6 +521,7 @@ let private placeTests
         if
             projectFiles.IsEmpty
             && changedTests.IsEmpty
+            && settingsFiles.IsEmpty
             && not (List.exists (hasEither MsBuildScan.isSolution) files)
         then
             return
@@ -514,6 +532,7 @@ let private placeTests
                             EditorConfigs = editorConfigs
                         }
                     InHead = fun _ -> async.Return(fun _ -> failwith "no tests were removed")
+                    Moves = fun _ -> async.Return Map.empty
                 }
         else
             // ---- Solutions ----
@@ -533,10 +552,13 @@ let private placeTests
             let solutionsBefore = withContents changedBase baseSolutions
             let solutionsAfter = withContents changedHead headSolutions
 
-            let inBase, inHead =
-                Compilation.solutionProjects solutionsBefore solutionsAfter renames
-
             // ---- Projects ----
+
+            let headProjects = headFiles |> List.filter MsBuildScan.isMsBuild
+            let headSet = HashSet headProjects
+
+            let inBase, inHead =
+                Compilation.solutionProjects solutionsBefore solutionsAfter newPath headSet.Contains
 
             let baseVersion: Compilation.Version =
                 {
@@ -547,13 +569,12 @@ let private placeTests
 
             let headVersion: Compilation.Version =
                 {
-                    Files = headFiles |> List.filter MsBuildScan.isMsBuild
+                    Files = headProjects
                     Read = contentsIn changedHead
                     Solutions = inHead
                 }
 
             let baseSet = HashSet baseVersion.Files
-            let headSet = HashSet headVersion.Files
 
             // A project that says nothing about its files counts as compiling them, but not when it is new
             // or said something before.
@@ -586,7 +607,7 @@ let private placeTests
                             // So that files they include from elsewhere are known.
                             inBase |> List.iter (before.IncludedFrom >> ignore)
                             inHead |> List.iter (after.IncludedFrom >> ignore)
-                            return before, after
+                            return before, after, Compilation.Comparer(before, after, newPath)
                         | missing ->
                             do! readUnchanged missing
                             return! round ()
@@ -596,26 +617,18 @@ let private placeTests
 
             let added =
                 projectFiles
-                |> List.filter (fun f -> not (existsInBase f.Change) && isLeaf f.Change.Path)
+                |> List.filter (fun f -> not (existsInBase f.Change) && MsBuildScan.isProject f.Change.Path)
                 |> List.map (fun f -> f.Change.Path)
-
-            let goneNames =
-                projectFiles
-                |> List.filter (fun f -> not (existsInHead f.Change))
-                |> List.map (fun f -> nameOf f.Change.Path)
-                |> HashSet
 
             let changedProjects =
                 projectFiles
-                |> List.filter (fun f ->
-                    existsInBase f.Change
-                    && isLeaf (oldPath f.Change)
-                    && Compilation.changesCompilation f)
+                |> List.filter (fun f -> existsInBase f.Change && MsBuildScan.isProject (oldPath f.Change))
                 |> List.map (fun f -> oldPath f.Change)
 
             let changedShared =
                 projectFiles
-                |> List.filter (fun f -> not (isLeaf (oldPath f.Change)) && Compilation.changesCompilation f)
+                |> List.filter (fun f ->
+                    not (hasEither MsBuildScan.isProject f || hasEither MsBuildScan.isForSolution f))
 
             let leftSolutions =
                 match inBase, inHead with
@@ -628,7 +641,8 @@ let private placeTests
                 if changedShared.IsEmpty then
                     []
                 else
-                    baseVersion.Files |> List.filter (fun p -> isLeaf p && isTestFile p)
+                    baseVersion.Files
+                    |> List.filter (fun p -> MsBuildScan.isProject p && isTestFile p)
 
             let above (version: Compilation.Version) (paths: string list) =
                 let projects = Compilation.Projects(version, isLenient)
@@ -653,7 +667,12 @@ let private placeTests
                 @ above headVersion testsAfter
                 |> List.distinct
 
-            let! before, after = load wantedBefore wantedAfter
+            let! before, after, _ = load wantedBefore wantedAfter
+
+            let hasTestProject =
+                lazy
+                    (headVersion.Files
+                     |> List.exists (fun p -> MsBuildScan.isProject p && isTestFile p))
 
             // The projects that a changed `Directory.Build.props`, or another imported file, applies to.
             let governed =
@@ -666,10 +685,23 @@ let private placeTests
                             || (headSet.Contains(newPath p)
                                 && (after.FilesOf(newPath p)).Contains shared.Change.Path))
 
-                    if projects.IsEmpty && not testProjects.IsEmpty && Compilation.takesAway shared then
-                        warn
-                            shared.Change.Path
+                    if
+                        projects.IsEmpty
+                        && not testProjects.IsEmpty
+                        && not (Compilation.newDecisions shared).IsEmpty
+                    then
+                        // It may be the file that a test project imports by a computed path.
+                        let mayBeImported =
+                            testProjects
+                            |> List.exists (fun p -> headSet.Contains(newPath p) && after.HasUnknownImports(newPath p))
+
+                        let message =
                             "changes which source files are compiled or which tests run, but no test project was found that imports it"
+
+                        if mayBeImported then
+                            fail shared.Change.Path message
+                        elif not (Compilation.isFoundByDirectory shared.Change.Path) then
+                            warn shared.Change.Path message
 
                     projects)
 
@@ -691,15 +723,95 @@ let private placeTests
                         && (includedElsewhere.Contains path
                             || before.Above path |> List.exists isAffected.Contains))
 
-            let! before, after =
-                load (wantedBefore @ above baseVersion candidates) (wantedAfter @ above headVersion candidates)
+            let wantedBefore = wantedBefore @ above baseVersion candidates
+            let wantedAfter = wantedAfter @ above headVersion candidates
+            let! before, after, comparer = load wantedBefore wantedAfter
+
+            if after.HasTooMuch && not wantedAfter.IsEmpty then
+                warn
+                    wantedAfter.Head
+                    "the project files say too much to look at all of it, so it is not known which tests run"
+
+            /// The symbols that the project of a file defines in only one of the versions.
+            let otherSymbols =
+                let known = Dictionary<struct (string * string), Set<string>>()
+
+                fun (was: Compilation.Membership) (is: Compilation.Membership) ->
+                    let key = struct (was.Project, is.Project)
+
+                    match known.TryGetValue key with
+                    | true, symbols -> symbols
+                    | _ when was.Project = "" || is.Project = "" -> Set.empty
+                    | _ ->
+                        let old, now = before.SymbolsOf was.Project, after.SymbolsOf is.Project
+                        let symbols = (old - now) + (now - old)
+                        known[key] <- symbols
+                        symbols
+
+            /// The tests that are only compiled when some of these symbols are defined, or are not.
+            let testsFor (symbols: Set<string>) (tests: TestInfo list) =
+                tests
+                |> List.filter (fun t ->
+                    t.Condition <> ""
+                    && Text.RegularExpressions.Regex.Split(t.Condition, @"\W+")
+                       |> Array.exists symbols.Contains)
+
+            let symbolReason (project: string) (symbols: Set<string>) =
+                let shown = symbols |> Seq.truncate 5 |> String.concat ", "
+                $"{project} defines other symbols than before: {Scanning.truncate Scanning.maxExcerpt shown}"
+
+            let places =
+                candidates |> List.map (fun path -> path, before.Of path, after.Of path)
 
             let worse =
-                candidates
-                |> List.map (fun path -> path, before.Of path, after.Of path)
-                |> List.filter (fun (_, was, is) -> Compilation.isWorse was is)
+                places
+                |> List.choose (fun (path, was, is) ->
+                    comparer.Worse(true, was, is)
+                    |> Option.map (fun change -> path, was, is, change, Set.empty))
 
-            let readAffected (path: string, was: Compilation.Membership, is: Compilation.Membership) =
+            // Only files with `#if` can have tests for some symbols.
+            let! conditional =
+                async {
+                    match
+                        places
+                        |> List.filter (fun (_, was, is) -> was.Home <> NoProject && not (otherSymbols was is).IsEmpty)
+                    with
+                    | [] -> return []
+                    | places ->
+                        let! found = Git.filesContaining repo headSha false [ "#if" ]
+
+                        let mayHave =
+                            match found with
+                            | Ok paths -> (HashSet paths).Contains
+                            | Error _ -> fun _ -> true
+
+                        let isWorse = worse |> List.map (fun (path, _, _, _, _) -> path) |> HashSet
+
+                        return
+                            places
+                            |> List.filter (fun (path, _, _) -> not (isWorse.Contains path) && mayHave path)
+                            |> List.map (fun (path, was, is) ->
+                                let symbols = otherSymbols was is
+
+                                let change: Compilation.Change =
+                                    {
+                                        Reason = symbolReason is.Project symbols
+                                        IsCertain = false
+                                    }
+
+                                path, was, is, change, symbols)
+                }
+
+            let worse = worse @ conditional
+
+            let readAffected
+                (
+                    path: string,
+                    was: Compilation.Membership,
+                    is: Compilation.Membership,
+                    change: Compilation.Change,
+                    symbols: Set<string>
+                ) =
                 async {
                     let! scan =
                         if watch.Elapsed < limits.Time then
@@ -707,13 +819,19 @@ let private placeTests
                         else
                             async.Return(skipped "it took too long")
 
+                    let scan =
+                        if symbols.IsEmpty then
+                            scan
+                        else
+                            { scan with
+                                Tests = testsFor symbols scan.Tests
+                            }
+
                     let reason =
                         if is.Project <> was.Project && not (headSet.Contains(newPath was.Project)) then
                             $"{was.Project} was deleted or moved away"
-                        elif is.Reason <> "" then
-                            is.Reason
                         else
-                            $"{is.Project} compiles it only under a condition: {is.Condition}"
+                            change.Reason
 
                     if scan.Tests.IsEmpty && scan.Skipped.IsNone && scan.Invalid.IsNone then
                         return None
@@ -738,7 +856,7 @@ let private placeTests
                                         }
                                     Project = was.Project
                                     Reason = reason
-                                    IsCertain = is.Home < was.Home || is.IsCertain
+                                    IsCertain = change.IsCertain
                                 }
                 }
 
@@ -746,8 +864,8 @@ let private placeTests
                 Async.Parallel(worse |> List.truncate limits.Files |> List.map readAffected, parallelism)
 
             if worse.Length > limits.Files then
-                let path, _, _ = worse[limits.Files]
-                warn path $"more than {limits.Files} unchanged test files do not run as before; not all were read"
+                let path, _, _, _, _ = worse[limits.Files]
+                fail path $"more than {limits.Files} unchanged test files do not run as before; not all were read"
 
             // ---- The changed files ----
 
@@ -778,14 +896,21 @@ let private placeTests
 
                 let notRun =
                     match was, is with
-                    | Some was, Some is when file.IsTestFile && is.Home < was.Home ->
-                        if mayHaveTests || is.Project = "" then
-                            Some is.Reason
-                        else
-                            None
-                    | Some was, Some is when mayHaveTests && file.IsTestFile && was.IsCertain && not is.IsCertain ->
-                        warn now $"cannot tell whether the tests in this file still run: {is.Reason}"
-                        None
+                    | Some was, Some is when file.IsTestFile ->
+                        // Tests that moved to another project are reported for that project.
+                        let isSameProject = newPath was.Project = is.Project
+                        let symbols = if isSameProject then otherSymbols was is else Set.empty
+
+                        match comparer.Worse(isSameProject, was, is) with
+                        | Some change when is.Home < was.Home ->
+                            if mayHaveTests || is.Project = "" then
+                                Some change.Reason
+                            else
+                                None
+                        | Some change when mayHaveTests && not change.IsCertain ->
+                            Some $"nothing shows that they run: {change.Reason}"
+                        | _ when not (testsFor symbols file.Base.Tests).IsEmpty -> Some(symbolReason is.Project symbols)
+                        | _ -> None
                     | _ -> None
 
                 { file with
@@ -802,71 +927,96 @@ let private placeTests
 
             // ---- What else is worth saying ----
 
-            let hasTestProject =
-                lazy (headVersion.Files |> List.exists (fun p -> isLeaf p && isTestFile p))
+            let nameSome (names: string list) =
+                names
+                |> List.truncate 3
+                |> List.map (Scanning.truncate Scanning.maxExcerpt)
+                |> String.concat ", "
 
             for file in projectFiles do
+                let path = file.Change.Path
+
                 let concernsTests =
-                    if isLeaf file.Change.Path then
-                        isTestFile file.Change.Path
+                    if MsBuildScan.isProject path then
+                        isTestFile path
                     else
-                        hasTestProject.Value
+                        hasTestProject.Value && not (hasEither MsBuildScan.isForSolution file)
 
                 if concernsTests then
-                    notes.AddRange(Compilation.runNotes file)
+                    match Compilation.newTargets file with
+                    | [] -> ()
+                    | names ->
+                        warn path $"adds or changes targets, and what their tasks do is not checked: {nameSome names}"
 
-            for project in changedProjects @ governed |> List.distinct do
-                let now = newPath project
+            if hasTestProject.Value then
+                for file in settingsFiles do
+                    let path = file.Change.Path
 
-                if
-                    isTestFile project
-                    && headSet.Contains now
-                    && before.HasTestSdk project
-                    && not (after.HasTestSdk now)
-                then
-                    warn now "refers to no test library any more, so its tests may not run"
+                    match file.Base.Contents, file.Head.Contents with
+                    | _ when hasEither isRunSettings file ->
+                        warn path "changes settings for running tests, which are not checked"
+                    | was, is when hasEither MsBuildScan.isGlobalJson file ->
+                        let settings contents =
+                            match contents with
+                            | TestSettings settings -> settings
+                            | _ -> ""
+
+                        if settings was <> settings is && file.Head.Skipped.IsNone then
+                            fail path "changes how dotnet test runs tests"
+                    | _ ->
+                        match Compilation.newDecisions file with
+                        | [] -> warn path "changes how everything is built, which is not checked"
+                        | decisions -> fail path $"changes which tests are compiled or run: {nameSome decisions}"
 
             for path, contents in solutionsBefore do
                 match contents, List.tryFind (fun (after, _) -> after = newPath path) solutionsAfter with
                 | Solution was, Some(now, Solution is) ->
-                    let is = HashSet(is, StringComparer.OrdinalIgnoreCase)
+                    let current = Dictionary<string, SolutionProject> StringComparer.OrdinalIgnoreCase
 
-                    for project in was do
-                        let project = before.Find project |> Option.defaultValue project
-                        let current = newPath project
+                    for project in is do
+                        current[project.Path] <- project
 
-                        if
-                            isTestFile project
-                            && headSet.Contains current
-                            && not (is.Contains current)
-                            && inHead |> Option.exists (fun all -> all.Contains current)
-                        then
-                            warn now $"test project removed from this solution, but still in another one: {current}"
+                    for old in was do
+                        let project = before.Find old.Path |> Option.defaultValue old.Path
+                        let path = newPath project
+
+                        if isTestFile project && headSet.Contains path then
+                            match current.TryGetValue path with
+                            | true, project ->
+                                match Compilation.lostConfigurations old project with
+                                | [] -> ()
+                                | lost -> fail now $"no longer builds the test project {path} in {nameSome lost}"
+                            | _ when inHead |> Option.exists (fun all -> all.Contains path) ->
+                                fail now $"test project removed from this solution, but still in another one: {path}"
+                            | _ -> ()
                 | _ -> ()
 
             if inBase.IsSome && inHead.IsNone then
                 for path in baseSolutions do
-                    warn (newPath path) "the repository has no solution any more, so it is not known which tests run"
+                    fail (newPath path) "the repository has no solution any more, so it is not known which tests run"
 
             let isAdded = HashSet added
 
-            /// What to say when tests move to a project; None when there is nothing special about it.
-            let remark path =
-                let isNew = isAdded.Contains path && not (goneNames.Contains(nameOf path))
+            /// What to say when tests move between two projects; None when there is nothing special about it.
+            let remark (comparer: Compilation.Comparer) (was: string) (is: string) =
+                let isInSolution = inHead |> Option.forall (fun all -> all.Contains is)
 
-                if
-                    not (renamedFrom.ContainsKey path)
-                    && inHead |> Option.exists (fun all -> not (all.Contains path))
-                then
-                    Some(Findings.Severity.Warning, "which is in no solution")
-                elif isNew && not (after.HasTestSdk path) then
-                    Some(Findings.Severity.Warning, "which is new and refers to no test library")
-                elif isNew && inHead.IsNone then
+                // The same project in another place.
+                let isMoved =
+                    not (headSet.Contains(newPath was))
+                    && isAdded.Contains is
+                    && nameOf was = nameOf is
+
+                match comparer.Doubts(was, is) with
+                | _ when newPath was = is -> None
+                | first :: _ -> Some(Findings.Severity.Error, $"which is not shown to run them, because it {first}")
+                | [] when not isInSolution -> Some(Findings.Severity.Warning, "which is in no solution")
+                | [] when not (isAdded.Contains is) || isMoved -> None
+                | [] when not (comparer.HasRunner is) ->
+                    Some(Findings.Severity.Warning, "which is new and refers to no test runner that is known")
+                | [] when inHead.IsNone ->
                     Some(Findings.Severity.Warning, "which is new, and no solution shows whether it is run")
-                elif isNew then
-                    Some(Findings.Severity.Note, "which is new in this change")
-                else
-                    None
+                | [] -> Some(Findings.Severity.Note, "which is new in this change")
 
             // ---- Files around the changed project files ----
 
@@ -888,10 +1038,7 @@ let private placeTests
                     Projects =
                         {
                             Affected = affectedFiles |> Seq.choose id |> List.ofSeq
-                            NewProjects =
-                                wantedAfter
-                                |> List.choose (fun path -> remark path |> Option.map (fun r -> path, r))
-                                |> Map.ofList
+                            Moves = Map.empty
                             Notes = notes |> Seq.distinct |> List.ofSeq
                             Surrounding =
                                 [
@@ -905,8 +1052,20 @@ let private placeTests
                     InHead =
                         fun paths ->
                             async {
-                                let! _, after = load [] (wantedAfter @ above headVersion paths)
+                                let! _, after, _ = load [] (wantedAfter @ above headVersion paths)
                                 return after.Of
+                            }
+                    Moves =
+                        fun pairs ->
+                            async {
+                                let! _, _, comparer =
+                                    load (wantedBefore @ List.map fst pairs) (wantedAfter @ List.map snd pairs)
+
+                                return
+                                    pairs
+                                    |> List.choose (fun (was, is) ->
+                                        remark comparer was is |> Option.map (fun r -> (was, is), r))
+                                    |> Map.ofList
                             }
                 }
     }
@@ -1137,9 +1296,13 @@ let internal runWith
                         let! placed =
                             placeTests limits timeouts options scannerFor repo headSha baseFiles headFiles sources files
 
-                        let! unchanged =
+                        let withTests =
                             placed.Files @ (placed.Projects.Affected |> List.map (fun a -> a.File))
-                            |> searchUnchanged limits timeouts options.Head scannerFor repo headSha placed.InHead
+
+                        let! unchanged =
+                            searchUnchanged limits timeouts options.Head scannerFor repo headSha placed.InHead withTests
+
+                        let! moves = placed.Moves(TestRules.projectsOfMoves withTests unchanged)
 
                         return
                             Ok
@@ -1148,7 +1311,7 @@ let internal runWith
                                     HeadSha = headSha
                                     Files = placed.Files
                                     Unchanged = unchanged
-                                    Projects = placed.Projects
+                                    Projects = { placed.Projects with Moves = moves }
                                     Settings = settings
                                 }
     }

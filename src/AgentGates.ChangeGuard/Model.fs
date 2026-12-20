@@ -80,7 +80,8 @@ type CommentLine =
 /// A property of a project file. `Order` is the position among everything kept of the file.
 type MsBuildProperty =
     {
-        /// In lower case, as MSBuild ignores case.
+        /// In lower case, as MSBuild ignores case. Items of a type that no rule knows are kept as a
+        /// property with the name of the type after `@`, because others can refer to them.
         Name: string
         Value: string
         /// The conditions on the property and around it; "" when there are none.
@@ -100,6 +101,9 @@ type MsBuildItem =
         Update: string
         Version: string
         NoWarn: string
+        /// Which parts of a package are used, as written.
+        IncludeAssets: string
+        ExcludeAssets: string
         /// Whether it gives defaults for all items of its type (`ItemDefinitionGroup`).
         IsDefinition: bool
         Condition: string
@@ -114,6 +118,22 @@ type MsBuildImport =
         Project: string
         Sdk: string
         SdkVersion: string
+        Condition: string
+        Location: Location
+        Order: int
+    }
+
+/// A target of a project file. What its tasks do is not known.
+type MsBuildTarget =
+    {
+        /// In lower case.
+        Name: string
+        /// The targets before or after which it runs, in lower case.
+        Hooks: string
+        /// Whether it does more than to set properties and items.
+        HasTasks: bool
+        /// A hash of everything in it.
+        Digest: string
         Location: Location
         Order: int
     }
@@ -124,6 +144,18 @@ type ProjectScan =
         Properties: MsBuildProperty list
         Items: MsBuildItem list
         Imports: MsBuildImport list
+        Targets: MsBuildTarget list
+    }
+
+/// A project in a solution.
+type SolutionProject =
+    {
+        /// Repository-relative.
+        Path: string
+        /// The configurations in which the solution builds it, when it lists them.
+        Built: string list
+        /// The configurations in which the solution does not build it.
+        NotBuilt: string list
     }
 
 /// A setting in an `.editorconfig` or `.globalconfig`. Section and key are in lower case.
@@ -140,8 +172,12 @@ type ConfigEntry =
 type FileContents =
     | NoContents
     | MsBuild of ProjectScan
-    /// The projects that a solution builds, as repository-relative paths.
-    | Solution of projects: string list
+    /// The projects that a solution builds in some configuration.
+    | Solution of SolutionProject list
+    /// The options in a response file of MSBuild, one for each line.
+    | Options of string list
+    /// The settings for `dotnet test` in `global.json`; "" when there are none.
+    | TestSettings of string
     | EditorConfig of ConfigEntry list
 
 /// The result of scanning one version of a file.
@@ -234,7 +270,7 @@ type AffectedFile =
         /// The project that compiled it.
         Project: string
         Reason: string
-        /// False when the project file cannot tell.
+        /// False when the tests may still run, but nothing shows it.
         IsCertain: bool
     }
 
@@ -250,8 +286,8 @@ type ProjectNote =
 type ProjectChanges =
     {
         Affected: AffectedFile list
-        /// Projects that the change added, with what to say when tests move there.
-        NewProjects: Map<string, Severity * string>
+        /// What to say when tests move from one project to another, given as a pair.
+        Moves: Map<string * string, Severity * string>
         Notes: ProjectNote list
         /// Unchanged files that apply to changed project files, such as `Directory.Build.props`.
         Surrounding: (string * ProjectScan) list
@@ -281,7 +317,7 @@ let emptyChangeSet (settings: Settings) : ChangeSet =
         Projects =
             {
                 Affected = []
-                NewProjects = Map.empty
+                Moves = Map.empty
                 Notes = []
                 Surrounding = []
                 EditorConfigs = []

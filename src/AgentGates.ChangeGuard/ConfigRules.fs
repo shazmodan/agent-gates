@@ -112,6 +112,23 @@ let private analyzerConfigs (changes: ChangeSet) : TestFinding list =
             lost.Contains(struct (e.Key, e.Value, directory, None))
             || lost.Contains(struct (e.Key, e.Value, directory, Some e.Section)))
 
+    // Settings that a file has now, in the same form.
+    let gained = HashSet<struct (string * string * string * string option)>()
+
+    for file, _, after in files do
+        for KeyValue(struct (section, key), e) in after do
+            let section = if isWide section then None else Some section
+
+            gained.Add(struct (key, e.Value, directoryOf file.Change.Path, section))
+            |> ignore
+
+    /// Whether the same setting applies to these files now, from here or from a directory above.
+    let isRaisedElsewhere (file: ChangedFile) (e: ConfigEntry) =
+        Compilation.directoriesAbove (oldPath file.Change)
+        |> List.exists (fun directory ->
+            gained.Contains(struct (e.Key, e.Value, directory, None))
+            || gained.Contains(struct (e.Key, e.Value, directory, Some e.Section)))
+
     [
         for file, before, after in files do
             for KeyValue(struct (section, key), e) in after do
@@ -160,6 +177,41 @@ let private analyzerConfigs (changes: ChangeSet) : TestFinding list =
                             $"analysis switched off or lowered{where}: {Scanning.truncate Scanning.maxExcerpt e.Key} = {e.Value}{change}"
                     }
                 | _ -> ()
+
+        // A severity that was raised and is reset, or not set any more. What the analyzer does by itself is
+        // not known.
+        for file, before, after in files do
+            let gone =
+                [
+                    for KeyValue(struct (section, key), e) in before do
+                        let isRaised = rank e.Value |> Option.exists (fun level -> level >= 3)
+
+                        let isSet =
+                            match after.TryGetValue(struct (section, key)) with
+                            | true, now -> (rank now.Value).IsSome
+                            | _ -> false
+
+                        if isRaised && not isSet && not (isRaisedElsewhere file e) then
+                            $"{Scanning.truncate Scanning.maxExcerpt key} = {e.Value}"
+                ]
+                |> List.sort
+
+            if not gone.IsEmpty then
+                let shown = gone |> List.truncate 20 |> String.concat ", "
+
+                let more =
+                    if gone.Length > 20 then
+                        $" and {gone.Length - 20} more"
+                    else
+                        ""
+
+                {
+                    RuleId = "CG004"
+                    Severity = Some Severity.Warning
+                    Location = fileLocation file.Change.Path
+                    Symbol = "no longer raised"
+                    Message = $"severity is reset or no longer set: {shown}{more}"
+                }
 
         // `root = true` keeps the files in the directories above from applying.
         for file in changes.Files do

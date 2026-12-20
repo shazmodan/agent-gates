@@ -30,11 +30,49 @@ let private oldPath (change: Diff.FileChange) =
     | Diff.Renamed old -> old
     | _ -> change.Path
 
-/// Whether what a file says also holds for the projects that another one applies to: it is imported by
-/// directory, and lies above it.
+/// Whether what a file says also holds for the projects that another one applies to: MSBuild finds it by
+/// its directory, and it lies above. Other files only apply to the projects that import them.
 let private covers (shared: string) (path: string) =
-    not (isLeaf shared)
+    Compilation.isFoundByDirectory shared
     && path.StartsWith(directoryOf shared, StringComparison.Ordinal)
+
+/// The contents of the project files that are known in one version, by path.
+let private reader (files: (string * FileContents) list) : string -> FileContents option =
+    let known = Dictionary<string, FileContents> StringComparer.OrdinalIgnoreCase
+
+    for path, contents in files do
+        known[path] <- contents
+
+    fun path ->
+        match known.TryGetValue path with
+        | true, contents -> Some contents
+        | _ -> None
+
+let private inBase (files: ChangedFile list) (surrounding: (string * ProjectScan) list) =
+    (surrounding |> List.map (fun (path, scan) -> path, MsBuild scan))
+    @ (files
+       |> List.filter (fun f -> f.Change.Status <> Diff.Added)
+       |> List.map (fun f -> oldPath f.Change, f.Base.Contents))
+    |> reader
+
+let private inHead (files: ChangedFile list) (surrounding: (string * ProjectScan) list) =
+    (surrounding |> List.map (fun (path, scan) -> path, MsBuild scan))
+    @ (files
+       |> List.filter (fun f -> f.Change.Status <> Diff.Deleted)
+       |> List.map (fun f -> f.Change.Path, f.Head.Contents))
+    |> reader
+
+/// Whether a file says that it imports another one, in a way that can be followed.
+let private importsFile (file: ChangedFile) (path: string) =
+    match file.Head.Contents with
+    | MsBuild scan ->
+        scan.Imports
+        |> List.exists (fun i ->
+            let spec =
+                i.Project.Replace("$(MSBuildThisFileDirectory)", "", StringComparison.OrdinalIgnoreCase)
+
+            resolve (directoryOf file.Change.Path) (unescape spec) = Some path)
+    | _ -> false
 
 // ---- What is compared ----
 
@@ -370,7 +408,11 @@ let private findingsFor (tokens: Token list) : TestFinding list =
         })
 
 /// What changed files add or remove. `surrounding` are unchanged files that apply to them.
-let private analysis (sides: (ChangedFile * Side * Side) list) (surrounding: Side list) : TestFinding list =
+let private analysis
+    (readHead: string -> FileContents option)
+    (sides: (ChangedFile * Side * Side) list)
+    (surrounding: Side list)
+    : TestFinding list =
     // What files no longer say, for telling moves.
     let lost =
         [
@@ -385,6 +427,18 @@ let private analysis (sides: (ChangedFile * Side * Side) list) (surrounding: Sid
         |> List.map (fun (key, found) -> key, List(Seq.map snd found))
         |> dict
 
+    /// Whether something was only moved into a file that the old ones import now, and nobody else.
+    let wasSplit path (token: Token) (from: List<string * bool>) =
+        let importers =
+            sides
+            |> List.map (fun (file, _, _) -> file)
+            |> List.filter (fun file -> importsFile file path)
+
+        not importers.IsEmpty
+        && importers
+           |> List.forall (fun file ->
+               from.Exists(fun (old, always) -> old = oldPath file.Change && (always || token.Condition <> "")))
+
     /// Whether something was only moved: from a file that applied here as well, or between projects.
     let wasMoved path (token: Token) =
         match lost.TryGetValue token.Key with
@@ -392,7 +446,10 @@ let private analysis (sides: (ChangedFile * Side * Side) list) (surrounding: Sid
             let isAsWide isUnconditional =
                 isUnconditional || token.Condition <> ""
 
-            if from.Exists(fun (old, always) -> covers old path && isAsWide always) then
+            if
+                from.Exists(fun (old, always) -> covers old path && isAsWide always)
+                || wasSplit path token from
+            then
                 true
             else
                 match from.FindIndex(fun (old, always) -> isLeaf old && isLeaf path && isAsWide always) with
@@ -465,8 +522,12 @@ let private analysis (sides: (ChangedFile * Side * Side) list) (surrounding: Sid
                         && not (withKey now "treatwarningsaserrors on").IsEmpty)
 
                 let applying =
+                    let governing =
+                        [ "Directory.Build.props"; "Directory.Build.targets" ]
+                        |> List.collect (fun name -> Compilation.governing readHead name (directoryOf after.Path))
+
                     shared
-                    |> List.filter (fun (other, _) -> other.Path <> after.Path && covers other.Path after.Path)
+                    |> List.filter (fun (other, _) -> other.Path <> after.Path && List.contains other.Path governing)
 
                 let isElsewhere key =
                     applying |> List.exists (fun (_, always) -> always.Contains key)
@@ -561,48 +622,33 @@ let private analysis (sides: (ChangedFile * Side * Side) list) (surrounding: Sid
     findingsFor (added @ removed @ lowered)
 
 /// A `Directory.Build.props` that keeps the one above it from being used: MSBuild only imports the
-/// nearest one.
+/// nearest one, and those that it imports.
 let private cutOff (files: ChangedFile list) (surrounding: (string * ProjectScan) list) : TestFinding list =
-    let nameOf (path: string) =
-        path.Substring((directoryOf path).Length).ToLowerInvariant()
-
-    let importsAbove contents =
-        match contents with
-        | MsBuild scan ->
-            scan.Imports
-            |> List.exists (fun i ->
-                i.Project.Contains("Directory.Build.", StringComparison.OrdinalIgnoreCase)
-                || i.Project.Contains("GetPathOfFileAbove", StringComparison.OrdinalIgnoreCase))
-        | _ -> false
-
-    let present =
-        (surrounding |> List.map fst)
-        @ (files
-           |> List.filter (fun f -> f.Change.Status <> Diff.Deleted)
-           |> List.map (fun f -> f.Change.Path))
+    let before, after = inBase files surrounding, inHead files surrounding
 
     [
         for file in files do
             let path = file.Change.Path
-            let name = nameOf path
 
-            if
-                (name = "directory.build.props" || name = "directory.build.targets")
-                && (file.Base.Contents = NoContents || importsAbove file.Base.Contents)
-                && file.Head.Contents <> NoContents
-                && not (importsAbove file.Head.Contents)
-            then
-                let above =
-                    present
-                    |> List.filter (fun other -> other <> path && nameOf other = name && covers other path)
+            if Compilation.isFoundByDirectory path && file.Head.Contents <> NoContents then
+                let name = path.Substring((directoryOf path).Length)
 
-                if not above.IsEmpty then
+                let governing read =
+                    Compilation.governing read name (directoryOf path)
+
+                // Those that are gone are reported by what they said.
+                let lost =
+                    governing before
+                    |> List.except (governing after)
+                    |> List.filter (fun other -> other <> path && (after other).IsSome)
+
+                if not lost.IsEmpty then
                     {
                         RuleId = "CG003"
                         Severity = Some Severity.Warning
                         Location = fileLocation path
                         Symbol = "cut off"
-                        Message = $"keeps the settings of {List.maxBy String.length above} from applying here"
+                        Message = $"keeps the settings of {List.maxBy String.length lost} from applying here"
                     }
     ]
 
@@ -1100,7 +1146,7 @@ let evaluate (changes: ChangeSet) : TestFinding list =
             changes.Projects.Surrounding
             |> List.map (fun (path, scan) -> sideOf path (MsBuild scan))
 
-        analysis sides surrounding
+        analysis (inHead files changes.Projects.Surrounding) sides surrounding
         @ cutOff files changes.Projects.Surrounding
         @ packages files
         @ projectReferences files
