@@ -25,10 +25,20 @@ Tests are compared by name between the two versions: removed, skipped and focuse
 - A renamed test looks like a removed and an added one, so it is reported.
 - A test with a computed name is matched by its literal parts.
 - The rules read source text. They count assertions but do not know what these check, and do not see that a test is no longer run because of the test runner or code around it. Each rule lists its limits.
-- Project files and solutions are read to find out which test files are compiled and run, also unchanged ones (CG034). MSBuild is never run, so conditions and computed names are not worked out: elements count whatever their condition is, and what cannot be told gives a warning.
+- Project files and solutions are read to find out which test files are compiled and run, also unchanged ones (CG034). MSBuild is never run, so conditions and computed names are not worked out: elements count whatever their condition is. When a change brings something after which nothing shows that the tests of a project still run, that is an error.
 - In the working tree, git sees a moved file as a rename only after `git add`; until then the old one counts as deleted (CG034).
 
 Project files (`*.*proj`, `.props`, `.targets`), solutions and analyzer configuration are compared by what they say: weaker build settings and analyzer severities (CG003–CG005), new and downgraded packages and new project references (CG040–CG042). A change of `.changeguard.json` (CG090), `gate.json` (CG091) or a workflow (CG092) is always reported; `--accept-config-change` is for a person who has looked at the first one.
+
+By default only errors fail a run. These findings are **warnings or notes, so the exit code is 0** unless `--fail-on warning` is given (notes never fail):
+
+- changed workflows (CG092), which can switch this gate itself off;
+- changed `.runsettings`, `testconfig.json`, `.slnf` and MSBuild option files whose effect is not known, new targets with tasks, and shared project files that no test project is seen to import (CG034);
+- tests that move to a project in no solution, or to a new one without a known test runner (CG030), and tests removed or weakened outside of the test projects (CG000);
+- build settings whose value is another property, rule sets, and files that keep settings above them from applying (CG003), `generated_code = true`, `root = true` and raised severities that are gone (CG004), and `NoWarn` on a package (CG005);
+- packages and references (CG040–CG042), weaker assertions (CG036), scope and size (CG050, CG051).
+
+Use `--fail-on warning` where nobody reads the output of a run that passes. Changes of `.changeguard.json` (CG090) and `gate.json` (CG091) are errors.
 
 The change as a whole is checked too: `--scope` says where it is expected (CG050), more than 25 files or 800 lines are reported (CG051), and so are new `TODO` comments (CG060) and commented-out code (CG061).
 

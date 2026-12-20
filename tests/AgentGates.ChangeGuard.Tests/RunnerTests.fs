@@ -894,6 +894,67 @@ let combinedTests =
         ]
 
 [<Tests>]
+let disguiseTests =
+    let remove spec =
+        project (itemGroup $"<Compile Remove=\"{spec}\" />")
+
+    let entry kind =
+        $"Project(\"{{{kind}}}\") = \"Auth.Tests\", \"tests\\Auth.Tests\\Auth.Tests.csproj\", \"{{11111111-1111-1111-1111-111111111111}}\"\nEndProject\n"
+
+    let header = "Microsoft Visual Studio Solution File, Format Version 12.00\n"
+
+    let csharp, folder =
+        "9A19103F-16F7-4668-BE54-9A1E7A4F7556", "2150E333-8FDC-42A3-9474-1A3956D46DE8"
+
+    testList
+        "Still run: disguised"
+        [
+            caught "all source files by the list itself" [] [ remove "@(Compile)" ]
+            caught "an escaped name" [] [ remove "%54.cs" ]
+            caught "a name in another case" [] [ remove "t.CS" ]
+            caught "a name with an entity" [] [ remove "&#84;.cs" ]
+            caught "a name in a list with line ends" [] [ remove "\n  x.cs;\n  T.cs\n" ]
+            caught "a name from a transformation" [] [ remove "@(Compile->'%(Filename).cs')" ]
+            caught "a name from a property function" [] [ remove "$([System.String]::Concat('T', '.cs'))" ]
+            caught "a property in CDATA" [] [ properties "<IsTestProject><![CDATA[false]]></IsTestProject>" ]
+            caught "a property in another case" [] [ properties "<ISTESTPROJECT>False</ISTESTPROJECT>" ]
+            caught "a property with a comment in it" [] [ properties "<IsTestProject>fal<!-- -->se</IsTestProject>" ]
+            caught "an empty IsTestProject" [] [ properties "<IsTestProject></IsTestProject>" ]
+            caught
+                "a project that becomes a folder of the solution"
+                [ solution, "<Solution />"; "All.sln", header + entry csharp ]
+                [ Write("All.sln", header + entry folder) ]
+            testCase "a Directory.Build.props with the packages gets a name in another case"
+            <| fun () ->
+                use repo = FixtureRepo.Create()
+
+                for path, text in
+                    original
+                    @ [
+                        "Directory.Build.props", shared (itemGroup runner)
+                        auth, csproj (sdk + xunit) ""
+                    ] do
+                    repo.Write(path, text)
+
+                repo.Commit "base" |> ignore
+                repo.Git [ "mv"; "Directory.Build.props"; "directory.build.PROPS" ] |> ignore
+                let found = analyze repo None
+                Expect.exists found (fun f -> f.RuleId = "CG034" && f.Severity = Severity.Error) (messages found)
+            caught
+                "assets of a package for every project"
+                [ "Directory.Packages.props", shared "" ]
+                [
+                    Write(
+                        "Directory.Packages.props",
+                        shared (
+                            itemGroup
+                                "<GlobalPackageReference Include=\"xunit.runner.visualstudio\" ExcludeAssets=\"all\" Version=\"3.0.0\" />"
+                        )
+                    )
+                ]
+        ]
+
+[<Tests>]
 let sharedFileTests =
     testList
         "Still run: large shared files"

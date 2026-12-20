@@ -3,7 +3,6 @@
 module AgentGates.ChangeGuard.TestRunners
 
 open System
-open System.Text.RegularExpressions
 open AgentGates.ChangeGuard.Model
 open AgentGates.ChangeGuard.MsBuildScan
 
@@ -88,15 +87,50 @@ let internal knownSdks =
 
 /// Properties of the SDK and the test platforms that decide what is compiled, imported and run. Those that
 /// are interpreted are not here.
-let private decisive =
-    Regex(
-        @"\A(vstest|testingplatform|istestingplatform|testplatform|runsettings|usemicrosofttestingplatform"
-        + "|importdirectory|directorybuild|directorypackages|custombefore|customafter|importbywildcard"
-        + "|importproject|importuser|excluderestorepackageimports|skipcompil|skipcopybuild|designtimebuild"
-        + "|buildingproject|startupobject|(initial|default)targets|treataslocalproperty)"
-        + @"|dependson\z|\Aenable.*runner\z|\Ausingtask (.*test.*|(.*\.)?(csc|fsc|copy|calltarget|msbuild)\z)",
-        RegexOptions.NonBacktracking ||| RegexOptions.CultureInvariant
-    )
+let private decisiveStarts =
+    [
+        "vstest"
+        "testingplatform"
+        "istestingplatform"
+        "testplatform"
+        "runsettings"
+        "usemicrosofttestingplatform"
+        "importdirectory"
+        "directorybuild"
+        "directorypackages"
+        "custombefore"
+        "customafter"
+        "importbywildcard"
+        "importproject"
+        "importuser"
+        "excluderestorepackageimports"
+        "skipcompil"
+        "skipcopybuild"
+        "designtimebuild"
+        "buildingproject"
+        "startupobject"
+        "initialtargets"
+        "defaulttargets"
+        "treataslocalproperty"
+    ]
+
+/// Tasks of the SDK that compile, copy or call targets.
+let private decisiveTasks = [ "csc"; "fsc"; "copy"; "calltarget"; "msbuild" ]
+
+let private hasDecisiveName (name: string) =
+    let startsWith (start: string) =
+        name.StartsWith(start, StringComparison.Ordinal)
+
+    let endsWith (ending: string) =
+        name.EndsWith(ending, StringComparison.Ordinal)
+
+    if startsWith "usingtask " then
+        let task = name.Substring(name.LastIndexOfAny [| ' '; '.' |] + 1)
+        name.Contains "test" || List.contains task decisiveTasks
+    else
+        List.exists startsWith decisiveStarts
+        || endsWith "dependson"
+        || (startsWith "enable" && endsWith "runner")
 
 /// Options of MSBuild that only concern its output or how much it does at once.
 let private harmlessOptions =
@@ -138,7 +172,7 @@ let private harmless =
 
 /// Whether a property decides which tests run, and is not known to be harmless.
 let isDecisive (name: string) (value: string) : bool =
-    decisive.IsMatch name
+    hasDecisiveName name
     && not (harmless.Contains name)
     && not (
         value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)

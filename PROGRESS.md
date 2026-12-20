@@ -66,7 +66,8 @@ Status: in review
 - M4 security (S12, for M6): equal test findings are numbered in source order, so an `allow` entry cannot tell two tests with the same identity apart.
 - M4: the CG000 note for tests outside of the test projects cannot be switched off until `allow` entries exist (M6).
 - M5 (for M6): `scope`, `maxFiles` and `maxChangedLines` are typed settings without a file yet.
-- M5: solution filters (`.slnf`), `.runsettings`, `packages.config`, `nuget.config` sources and `Directory.Build.rsp` are not read (docs/rules CG003, CG034, CG040).
+- M5: `packages.config` and `nuget.config` sources are not read; `.slnf` and `.runsettings` files are reported when they change, but not read (docs/rules CG034, CG040).
+- M5: run the tests on net8.0 too before a push: its `RegexOptions.NonBacktracking` refuses larger patterns than net10.0 does.
 
 ## Notes for the next session
 - M6: fill `Settings.Settings` from `.changeguard.json`; reject bad globs there (`Globs.create` accepts anything).

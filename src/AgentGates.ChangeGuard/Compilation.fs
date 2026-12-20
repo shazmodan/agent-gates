@@ -678,14 +678,25 @@ type Projects(version: Version, isLenient: string -> bool) =
                             follow condition found
                         | None -> unresolved "is not in the repository"
 
+        /// Follows a file that MSBuild finds by its name.
+        let visitNearest (name: string) =
+            match findAbove name directory with
+            | Some found ->
+                // Whether it is found with other letters depends on the system.
+                if not (found.EndsWith(name, StringComparison.Ordinal)) then
+                    doubt $"case {found}" $"uses {show found}, which is only found where case does not matter"
+
+                visit 0 "" found
+            | None -> ()
+
         // The order in which MSBuild reads them.
-        findAbove "Directory.Build.props" directory |> Option.iter (visit 0 "")
+        visitNearest "Directory.Build.props"
         extensionsOf project ".props" |> List.iter (visit 0 "")
-        findAbove "Directory.Packages.props" directory |> Option.iter (visit 0 "")
+        visitNearest "Directory.Packages.props"
         visit 0 "" project
         find (project + ".user") |> Option.iter (visit 0 "")
         extensionsOf project ".targets" |> List.iter (visit 0 "")
-        findAbove "Directory.Build.targets" directory |> Option.iter (visit 0 "")
+        visitNearest "Directory.Build.targets"
 
         // ---- Properties that are interpreted ----
 
@@ -710,6 +721,10 @@ type Projects(version: Version, isLenient: string -> bool) =
         /// Whether a switch is on. When that is not known, it is a doubt.
         let isOn name (isInitially: bool) =
             match settled name (if isInitially then "true" else "false") with
+            | Some "" when name = "istestproject" ->
+                // The test SDK sets it before or after the project, depending on its version.
+                doubt $"{name} {written name}" $"sets {name} to nothing"
+                true
             | Some "" -> isInitially
             | Some value -> value = "true"
             | None ->
@@ -783,6 +798,9 @@ type Projects(version: Version, isLenient: string -> bool) =
                             doubt ("package " + closure describe) $"refers to {show name} with an Exclude"
                         elif isUnknown name then
                             doubt ("package " + closure describe) $"refers to packages by the computed name {show name}"
+                        elif i.Kind = "globalpackagereference" && not isUsable then
+                            // The project can refer to it too, with other assets.
+                            doubt ("package " + closure describe) $"leaves out parts of {show name} for every project"
                         else
                             let now =
                                 if not isUsable then Presence.Absent

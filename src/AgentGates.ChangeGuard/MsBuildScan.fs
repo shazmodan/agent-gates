@@ -441,7 +441,12 @@ let private readSln (path: string) (text: string) : SolutionProject list =
             // Project("{type}") = "name", "path", "{id}"
             let parts = line.Split '"'
 
-            if parts.Length >= 8 then
+            // The type of a solution folder, which is not built whatever its path is.
+            let isFolder =
+                parts.Length > 1
+                && parts[1].Contains("2150E333-8FDC-42A3-9474-1A3956D46DE8", StringComparison.OrdinalIgnoreCase)
+
+            if parts.Length >= 8 && not isFolder then
                 resolve (directoryOf path) parts[5]
                 |> Option.iter (fun project -> projects.Add((project, parts[7].Trim())))
         elif line.StartsWith("GlobalSection(ProjectConfigurationPlatforms)", StringComparison.OrdinalIgnoreCase) then
