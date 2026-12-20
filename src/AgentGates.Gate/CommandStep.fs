@@ -21,39 +21,6 @@ let private nothing: SarifInput.SarifResult =
         Unplaced = 0
     }
 
-/// Tools can repeat what they were given, so values of the environment are removed from every text of theirs.
-/// Not from paths: those are still compared with the changed files (`Report.redactPlace` does it after that).
-let private redactResult (redact: string -> string) (result: StepResult) : StepResult =
-    let redactFinding (finding: Findings.Finding) : Findings.Finding =
-        { finding with
-            Tool = redact finding.Tool
-            RuleId = redact finding.RuleId
-            Message = redact finding.Message
-            Fingerprint = redact finding.Fingerprint
-            Properties =
-                finding.Properties
-                |> Map.toList
-                |> List.map (fun (name, value) -> redact name, redact value)
-                |> Map.ofList
-        }
-
-    let redactRule (rule: Sarif.ReadRule) : Sarif.ReadRule =
-        {
-            Id = redact rule.Id
-            ShortDescription = rule.ShortDescription |> Option.map redact
-            HelpText = rule.HelpText |> Option.map redact
-        }
-
-    { result with
-        Findings = result.Findings |> List.map redactFinding
-        Rules = result.Rules |> List.map redactRule
-        Outcome =
-            match result.Outcome with
-            | Failed(reason, output) -> Failed(redact reason, output)
-            | Finished
-            | Skipped _ -> result.Outcome
-    }
-
 /// Runs a command without a shell, in the top directory of the repository, and reads its result.
 let run (root: string) (step: Step) (command: Command) : Async<StepResult> =
     async {
@@ -101,6 +68,7 @@ let run (root: string) (step: Step) (command: Command) : Async<StepResult> =
                             Findings = found.Findings
                             Rules = found.Rules
                             Unplaced = found.Unplaced
+                            FailOn = None
                             Duration = result.Duration
                         }
                         |> redactResult redact

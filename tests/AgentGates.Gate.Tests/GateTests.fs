@@ -395,7 +395,7 @@ let private runGate (repo: FixtureRepo) (steps: string list) (args: string list)
     repo.Write("gate.json", $"{{ \"steps\": [ {steps} ] }}")
 
     let code =
-        Cli.runIn repo.Root Threading.CancellationToken.None out err (Array.ofList args)
+        Cli.runIn repo.Root Threading.CancellationToken.None out err (Array.ofList ("--accept-gate-change" :: args))
 
     code, out.ToString(), err.ToString()
 
@@ -540,7 +540,8 @@ let gateTests =
                 use err = new StringWriter()
 
                 let run =
-                    Threading.Tasks.Task.Run(fun () -> Cli.runIn repo.Root cancellation.Token out err [||])
+                    Threading.Tasks.Task.Run(fun () ->
+                        Cli.runIn repo.Root cancellation.Token out err [| "--accept-gate-change" |])
 
                 let waitFor (condition: unit -> bool) =
                     let watch = Stopwatch.StartNew()
@@ -568,9 +569,12 @@ let gateTests =
             testCase "a builtin that this version cannot run fails the gate"
             <| fun () ->
                 use repo = changedWith []
-                let code, out, _ = runGate repo [ "{ \"id\": \"b\", \"builtin\": \"build\" }" ] []
+
+                let code, out, _ =
+                    runGate repo [ "{ \"id\": \"b\", \"builtin\": \"nuget-audit\" }" ] []
+
                 Expect.equal code 1 "exit code"
-                Expect.stringContains out "'build'" "names it"
+                Expect.stringContains out "'nuget-audit'" "names it"
 
             testCase "--output writes the report, and .gate/last.sarif is always there but not in git"
             <| fun () ->

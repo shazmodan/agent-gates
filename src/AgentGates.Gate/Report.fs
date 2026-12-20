@@ -17,6 +17,8 @@ type Classified =
     {
         Step: string
         Class: FindingClass
+        /// Whether it fails the gate.
+        Fails: bool
         Finding: Finding
         /// How to fix it, from the tool.
         Fix: string option
@@ -54,9 +56,19 @@ let classify (classOf: Finding -> FindingClass) (steps: StepResult list) : Class
 
         step.Findings
         |> List.map (fun finding ->
+            let findingClass, fails =
+                match step.FailOn with
+                | None ->
+                    let findingClass = classOf finding
+                    findingClass, isRegression findingClass finding
+                | Some Severity.Error -> New, finding.Severity = Severity.Error
+                | Some Severity.Warning
+                | Some Severity.Note -> New, finding.Severity <> Severity.Note
+
             {
                 Step = step.Id
-                Class = classOf finding
+                Class = findingClass
+                Fails = fails
                 Finding = finding
                 Fix =
                     helpOf.TryFind finding.RuleId
@@ -78,7 +90,7 @@ let redactPlace (redact: string -> string) (classified: Classified) : Classified
 /// What fails the gate, errors first, then by file and line.
 let regressions (report: GateReport) : Classified list =
     report.Findings
-    |> List.filter (fun c -> isRegression c.Class c.Finding)
+    |> List.filter _.Fails
     |> List.sortBy (fun c ->
         let rank =
             match c.Finding.Severity with
@@ -117,9 +129,7 @@ let passes (report: GateReport) : bool =
 let private otherCounts (report: GateReport) : int * int =
     let legacy = report.Findings |> List.filter (fun c -> c.Class = Legacy)
 
-    let notes =
-        report.Findings
-        |> List.filter (fun c -> c.Class = New && c.Finding.Severity = Severity.Note)
+    let notes = report.Findings |> List.filter (fun c -> c.Class = New && not c.Fails)
 
     legacy.Length, notes.Length
 
@@ -138,11 +148,15 @@ let private shortSha (sha: string) = sha.Substring(0, min 7 sha.Length)
 
 /// Findings about places outside of the repository. They cannot be on a changed line, so they are old ones; a
 /// tool that names its files wrongly would go unnoticed without this number.
-let private unplaced (report: GateReport) : int = report.Steps |> List.sumBy _.Unplaced
+let private unplaced (report: GateReport) : int =
+    report.Steps |> List.filter _.FailOn.IsNone |> List.sumBy _.Unplaced
 
 /// Findings that name no place at all, which count as old ones too.
 let private withoutPlace (report: GateReport) : int =
-    let all = report.Findings |> List.filter _.Finding.Location.IsNone
+    let all =
+        report.Findings
+        |> List.filter (fun c -> c.Class = Legacy && c.Finding.Location.IsNone)
+
     all.Length - unplaced report
 
 /// For an agent: programs of the repository wrote these texts.

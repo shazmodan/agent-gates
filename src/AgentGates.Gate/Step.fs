@@ -22,6 +22,9 @@ type StepResult =
         Rules: Sarif.ReadRule list
         /// How many findings named a place that is not in the repository.
         Unplaced: int
+        /// For a step that only looks at the change itself: all of its findings are new, and those of this severity
+        /// or above fail the gate. None when the changed lines tell what is new.
+        FailOn: Severity option
         Duration: TimeSpan
     }
 
@@ -33,6 +36,7 @@ let failed (id: string) (reason: string) (output: string list) : StepResult =
         Findings = []
         Rules = []
         Unplaced = 0
+        FailOn = None
         Duration = TimeSpan.Zero
     }
 
@@ -60,3 +64,44 @@ let lastLines (redact: string -> string) (result: Process.ProcessResult) : strin
     |> Seq.map (shorten maxOutputLineLength)
     |> List.ofSeq
     |> List.rev
+
+/// Whether `dotnet` did not find the tool for a command. It names the program that it looked for, or the command
+/// that restores the tools of a manifest; the rest of its text depends on the language of the user.
+let isMissingTool (command: string) (result: Process.ProcessResult) : bool =
+    let says (text: string) =
+        result.StdErr.Contains text || result.StdOut.Contains text
+
+    result.ExitCode = 1 && (says $"dotnet-{command}" || says "dotnet tool restore")
+
+/// Tools can repeat what they were given, so values of the environment are removed from every text of theirs.
+/// Not from paths: those are still compared with the changed files (`Report.redactPlace` does it after that).
+let redactResult (redact: string -> string) (result: StepResult) : StepResult =
+    let redactFinding (finding: Finding) : Finding =
+        { finding with
+            Tool = redact finding.Tool
+            RuleId = redact finding.RuleId
+            Message = redact finding.Message
+            Fingerprint = redact finding.Fingerprint
+            Properties =
+                finding.Properties
+                |> Map.toList
+                |> List.map (fun (name, value) -> redact name, redact value)
+                |> Map.ofList
+        }
+
+    let redactRule (rule: Sarif.ReadRule) : Sarif.ReadRule =
+        {
+            Id = redact rule.Id
+            ShortDescription = rule.ShortDescription |> Option.map redact
+            HelpText = rule.HelpText |> Option.map redact
+        }
+
+    { result with
+        Findings = result.Findings |> List.map redactFinding
+        Rules = result.Rules |> List.map redactRule
+        Outcome =
+            match result.Outcome with
+            | Failed(reason, output) -> Failed(redact reason, output)
+            | Finished
+            | Skipped _ -> result.Outcome
+    }

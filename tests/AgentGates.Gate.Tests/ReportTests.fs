@@ -58,6 +58,7 @@ let private steps: StepResult list =
                     }
                 ]
             Unplaced = 1
+            FailOn = None
             Duration = TimeSpan.FromSeconds 1.25
         }
         { failed "licenses" "'x' ended with exit code 3" [ "first line"; "second line" ] with
@@ -162,6 +163,40 @@ let tests =
                 for text in [ text report; agent report ] do
                     Expect.stringContains text (String('m', 1999) + "…") "cut"
                     Expect.isFalse (text.Contains(String('m', 2000))) "not more"
+
+            testCase "a step that only looks at the change has new findings, and failOn says which fail"
+            <| fun () ->
+                let placeless severity =
+                    { finding "CG1" severity "" 0 "m" with
+                        Location = None
+                    }
+
+                let count failOn =
+                    let report =
+                        reportOf
+                            [
+                                { steps[0] with
+                                    Findings =
+                                        [
+                                            placeless Severity.Error
+                                            finding "CG2" Severity.Warning "src/Old.cs" 1 "m"
+                                            placeless Severity.Note
+                                        ]
+                                    // Its findings are new wherever they are, so this is no number of old ones.
+                                    Unplaced = 1
+                                    FailOn = Some failOn
+                                }
+                            ]
+                            50
+
+                    use json = JsonDocument.Parse(agent report)
+                    let counts = json.RootElement.GetProperty "counts"
+
+                    [ "regressions"; "legacy"; "notes"; "withoutPlace"; "unplaced" ]
+                    |> List.map (fun name -> counts.GetProperty(name).GetInt32())
+
+                Expect.equal (count Severity.Error) [ 1; 0; 2; 0; 0 ] "errors"
+                Expect.equal (count Severity.Warning) [ 2; 0; 1; 0; 0 ] "warnings too"
 
             testCase "SARIF has every finding with its class and step"
             <| fun () ->

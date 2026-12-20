@@ -25,6 +25,7 @@ type Arguments =
     | Only of stepId: string
     | [<CustomCommandLine "--max-findings">] Max_Findings of count: int
     | Config of path: string
+    | [<CustomCommandLine "--accept-gate-change">] Accept_Gate_Change
     | Version
 
     interface IArgParserTemplate with
@@ -40,6 +41,8 @@ type Arguments =
             | Max_Findings _ -> "most regressions to list (default: 50)."
             | Config _ ->
                 "configuration file, relative to the current directory (default: gate.json at the top of the repository)."
+            | Accept_Gate_Change ->
+                "a person confirms that files which decide what the gate runs, such as gate.json, changed; turns GATE003 and CG091 off."
             | Version -> "print the version and exit."
 
 /// Reads a text file, but never more than the limit, whatever its size was a moment ago.
@@ -89,9 +92,6 @@ let private readConfig (root: string) (chosen: string option) : Result<GateConfi
 
     result |> Result.mapError (fun reason -> $"{path}: {reason}")
 
-/// Whether names that differ in case only mean one file, as these systems commonly have it.
-let private ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-
 /// What changed since the base, before a step can change anything.
 let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string * Classify.Changes, string>> =
     async {
@@ -116,27 +116,45 @@ let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string *
                 return
                     Diff.parse diff
                     |> Result.map (fun diff ->
-                        baseSha, Classify.changesOf ignoreCase diff (untracked |> List.map _.Value))
+                        baseSha, Classify.changesOf GateFiles.ignoreCase diff (untracked |> List.map _.Value))
     }
-
-let private runStep (root: string) (step: Step) : Async<StepResult> =
-    match step.Work with
-    | Command command -> CommandStep.run root step command
-    | Builtin builtin ->
-        let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
-        async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
 
 /// What a run needs, when everything that the person gave can be used.
 type private Plan =
     {
-        Root: string
+        Repo: Git.Repo
         Mode: Mode
+        Config: GateConfig
         Steps: Step list
+        /// The base that the person gave.
+        Since: string option
         BaseSha: string
         Changes: Classify.Changes
         MaxFindings: int
         Output: string option
+        AcceptGateChange: bool
+        /// What the check of the gate's own files says, from before the steps.
+        GateFiles: StepResult option
     }
+
+    member plan.Root = Git.repoRoot plan.Repo
+
+let private runStep (plan: Plan) (step: Step) : Async<StepResult> =
+    match step.Work with
+    | Command command -> CommandStep.run plan.Root step command
+    | Builtin Build -> BuildStep.run plan.Root plan.Config.Solution step
+    | Builtin Builtin.Format -> FormatStep.run plan.Repo plan.Config.Solution step
+    | Builtin ChangeGuard ->
+        ChangeGuardStep.run
+            ChangeGuardStep.installed
+            plan.Repo
+            plan.Since
+            plan.Config.Policy.FailOn
+            plan.AcceptGateChange
+            step
+    | Builtin builtin ->
+        let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
+        async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
 
 let private resolveOutput root path =
     OutputFile.resolve root path
@@ -175,24 +193,45 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                 | Ok output, Ok(config, steps) ->
                     let! changes = findChanges repo (args.GetResult(Since, config.Since))
 
+                    let accept = args.Contains Accept_Gate_Change
+
+                    let! gateFiles =
+                        async {
+                            let! found = GateFiles.check repo (args.TryGetResult Since)
+
+                            return
+                                match found with
+                                | Ok found when accept -> Ok(Option.map GateFiles.accepted found)
+                                // Without a base, what is accepted cannot be listed.
+                                | Error _ when accept -> Ok None
+                                | Ok _
+                                | Error _ -> found
+                        }
+
                     return
                         changes
-                        |> Result.map (fun (baseSha, changes) ->
+                        |> Result.bind (fun changes -> gateFiles |> Result.map (fun files -> changes, files))
+                        |> Result.map (fun ((baseSha, changes), gateFiles) ->
                             {
-                                Root = root
+                                Repo = repo
                                 Mode = mode
+                                Config = config
+                                Since = args.TryGetResult Since
                                 Steps = steps
                                 BaseSha = baseSha
                                 Changes = changes
                                 MaxFindings = maxFindings
                                 Output = output
+                                AcceptGateChange = accept
+                                GateFiles = gateFiles
                             })
     }
 
 /// Runs the steps and writes the reports; gives the exit code.
 let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
     async {
-        let! results = plan.Steps |> Runner.run (runStep plan.Root)
+        let! results = plan.Steps |> Runner.run (runStep plan)
+        let results = Option.toList plan.GateFiles @ results
         let redact = Redact.forThisProcess ()
 
         // The message of an unexpected error did not go through the step.

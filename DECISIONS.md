@@ -1,5 +1,32 @@
 # Decisions
 
+## ADR-018 — How the format and change-guard steps work (2026-12-20)
+Context: plan 05 M2 names the tools. Their behaviour was tried with SDK 10.0.405 and Fantomas 8.1.3.
+Decision:
+- `dotnet format --verify-no-changes --report` ends with 2 when files would change, and the report has their full paths. One `GATE010` error for each file, without a line, so that it is new when the change touches the file.
+- `dotnet fantomas --check .` has no report for programs: lines that start with `!` are files to format, with `x` files that it cannot read. A line that starts like that and says something else fails the step. It also looks at files that git ignores, so only files that git knows count. A known file that it cannot read fails the step.
+- Change-guard runs as the installed tool and writes SARIF. All of its findings are new (§7.2): its errors fail the gate, its warnings only with `policy.failOn: warning`. Those that do not fail are in the count of notes.
+- **Its base is `--since` of the person, or else the main branch** (`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists), never `since` of `gate.json`: a change that sets that to HEAD would hide itself. A local main branch that is HEAD is refused, because commits on it would not be checked; `--since HEAD` says that only uncommitted changes matter. A branch of the server that is HEAD is fine: that work was pushed.
+- **`GATE003`: the gate itself reports a change of the files that decide what it runs,** in every run and whatever the steps are: `gate.json`, the tool manifests, `NuGet.config` (another package under the same name) and `global.json` (`sdk.paths` can name another SDK) at the top, and response files of the build and `.fantomasignore` anywhere. No step can do this: a change could remove the step, or replace its program. It uses the base of change-guard and no other: without one, as on a local main branch in a repository without a server, the gate stops and asks for `--since`. One at the top or in `.config/` that git ignores is reported too, because it is in no diff; ignored ones further down are not looked for. `--accept-gate-change` is for a person who looked at all of them: they stay in the SARIF report as warnings, the text report counts them as notes, and CG091 is turned off. Nothing technical stops an agent from using it. Never put it into a script or a workflow.
+- Not guarded on purpose: `.editorconfig`, which change-guard reads for what it says (CG004).
+- Who can run git can move branches, also `origin/main`, and so the base. A local run cannot prevent that. CI has to give `--since` itself.
+- The exit code of change-guard has to fit its result: 1 with an error, 0 without.
+- `GATE002` is the reason of a failed step when `dotnet` says that it does not find the tool, and not a finding, as `GATE001` in ADR-017.
+Consequences: a repository whose changes start from another branch than its main one gets more findings from change-guard, unless `--since` is given. Deviation from plan: yes (base; `GATE002` is no finding).
+
+## ADR-017 — How the build step reads a build (2026-12-20)
+Context: spike T2.1. MSBuild.StructuredLogger 2.3.269 read the logs of the SDKs 8.0.112 and 10.0.405, for C# and F#, with code, file, line, column and project.
+Decision:
+- `BinLogReader.Replay` with its warning and error events. A log of about 400 KB takes about 30 ms. A file that is no log throws one of many exceptions, so all of them are caught.
+- **Always `--no-incremental`.** The second build of an unchanged project had no warnings in its log, because nothing was compiled: the gate would have passed when it was run twice. This costs a full build each time.
+- A project with several target frameworks says everything once for each. Equal findings count once.
+- **A build that fails always fails the step,** whatever its errors are about: a change can break a file that it does not touch, and that error is on no added line. The step lists up to 20 errors. `GATE001` is the reason when the log has no error or there is no log; it has the last lines of the output. It is the reason of a failed step and not a finding, because a finding without a place counts as old.
+- No build servers (`-nodeReuse:false`, no shared compilation): they outlive the build and keep its output open.
+- The library that reads the log is told to use its English texts: for a neutral language, as on many Linux systems, it has none and reads nothing.
+- The library that reads the log goes on after an error, without the part that it could not read. The step fails then, and also when the log has no end: warnings could be missing. After an upgrade of the SDK the step can therefore fail with "could not read all of the log of the build"; it needs a newer version of the gate then.
+- The log is in `.gate/run/<id>/` and is deleted after reading. It may have 200 MB, which is compressed: one that is made to grow when it is read can still use up the memory. The build runs code of the repository, which can do that anyway.
+Consequences: deviation from plan: yes (`GATE001` is no finding).
+
 ## ADR-016 — How the gate runs steps and classifies without a baseline (2026-12-20)
 Context: plan 05 M1 leaves open when a command step has failed, what a SARIF path may name, and what §7.3 means for findings about a whole file and for notes.
 Decision:
