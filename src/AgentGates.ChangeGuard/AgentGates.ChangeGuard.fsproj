@@ -36,7 +36,6 @@
     <Compile Include="ConfigFile.fs" />
     <Compile Include="RuleDocs.fs" />
     <Compile Include="Report.fs" />
-    <Compile Include="Output.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>

@@ -1,0 +1,73 @@
+module AgentGates.Gate.Tests.ClassifyTests
+
+open Expecto
+open AgentGates.Core
+open AgentGates.Core.Findings
+open AgentGates.Gate.Classify
+
+let private at path line : Finding =
+    {
+        Tool = "t"
+        RuleId = "R1"
+        Severity = Severity.Error
+        Message = "m"
+        Location =
+            Some
+                { fileLocation path with
+                    StartLine = line
+                    EndLine = line + 5
+                }
+        Fingerprint = "f"
+        Properties = Map.empty
+    }
+
+let private change path status lines : Diff.FileChange =
+    {
+        Path = path
+        Status = status
+        AddedLines = set lines
+        RemovedLines = Set.empty
+        IsBinary = false
+    }
+
+let private changes =
+    changesOf
+        [
+            change "old.cs" Diff.Modified [ 3; 4 ]
+            change "renamed.cs" (Diff.Renamed "before.cs") [ 7 ]
+            change "new.cs" Diff.Added [ 1; 2 ]
+            change "gone.cs" Diff.Deleted []
+        ]
+        [ "untracked.cs" ]
+
+[<Tests>]
+let tests =
+    testList
+        "Classification by lines"
+        [
+            for name, finding, expected in
+                [
+                    "an added line", at "old.cs" 3, New
+                    "a line before an added one", at "old.cs" 2, Legacy
+                    "a line after an added one", at "old.cs" 5, Legacy
+                    "an added line of a renamed file", at "renamed.cs" 7, New
+                    "another line of a renamed file", at "renamed.cs" 8, Legacy
+                    "any line of a new file", at "new.cs" 99, New
+                    "any line of an untracked file", at "untracked.cs" 99, New
+                    "a changed file as a whole", at "old.cs" 0, New
+                    "a file that did not change", at "other.cs" 3, Legacy
+                    "a file that did not change, as a whole", at "other.cs" 0, Legacy
+                    "no place", { at "old.cs" 3 with Location = None }, Legacy
+                ] do
+                testCase name <| fun () -> Expect.equal (byLines changes finding) expected name
+
+            testCase "new errors and warnings are regressions, notes and old findings are not"
+            <| fun () ->
+                let regression findingClass severity =
+                    isRegression findingClass { at "a" 1 with Severity = severity }
+
+                Expect.isTrue (regression New Severity.Error) "new error"
+                Expect.isTrue (regression New Severity.Warning) "new warning"
+                Expect.isFalse (regression New Severity.Note) "new note"
+                Expect.isFalse (regression Legacy Severity.Error) "old error"
+        ]

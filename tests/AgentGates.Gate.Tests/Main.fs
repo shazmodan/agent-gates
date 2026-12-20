@@ -4,5 +4,8 @@ open Expecto
 
 [<EntryPoint>]
 let main argv =
-    AgentGates.TestSupport.FixtureRepo.allowBlockingTests ()
-    runTestsInAssemblyWithCLIArgs [] argv
+    match List.ofArray argv with
+    | "helper" :: args -> Helper.main args
+    | _ ->
+        AgentGates.TestSupport.FixtureRepo.allowBlockingTests ()
+        runTestsInAssemblyWithCLIArgs [] argv

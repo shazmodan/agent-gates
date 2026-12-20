@@ -7,6 +7,11 @@
   <ItemGroup>
     <Compile Include="ConfigTests.fs" />
     <Compile Include="CliTests.fs" />
+    <Compile Include="Helper.fs" />
+    <Compile Include="RunnerTests.fs" />
+    <Compile Include="ClassifyTests.fs" />
+    <Compile Include="ReportTests.fs" />
+    <Compile Include="GateTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>

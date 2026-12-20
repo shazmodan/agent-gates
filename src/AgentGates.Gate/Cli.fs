@@ -3,37 +3,44 @@ module AgentGates.Gate.Cli
 
 open System
 open System.IO
+open System.Threading
 open Argu
 open AgentGates.Core
+open AgentGates.Gate.Config
+open AgentGates.Gate.Step
+
+/// Values of `--format`.
+type OutputFormat =
+    | Text
+    | Agent
+    | Sarif
 
 /// Command-line arguments.
 type Arguments =
+    | Fast
+    | Full
+    | Since of ref: string
+    | Format of OutputFormat
+    | Output of path: string
+    | Only of stepId: string
+    | [<CustomCommandLine "--max-findings">] Max_Findings of count: int
     | Config of path: string
     | Version
 
     interface IArgParserTemplate with
         member this.Usage =
             match this with
+            | Fast -> "run the steps for every iteration (default)."
+            | Full -> "run the steps for work that is done."
+            | Since _ -> "base ref; its merge-base with HEAD is used (default: 'since' in gate.json, or main)."
+            | Format _ -> "output format; agent is compact JSON (default: text)."
+            | Output _ ->
+                "write the report to this file, relative to the current directory, instead of the standard output."
+            | Only _ -> "run only this step, in any mode; repeatable. What it depends on is not run."
+            | Max_Findings _ -> "most regressions to list (default: 50)."
             | Config _ ->
                 "configuration file, relative to the current directory (default: gate.json at the top of the repository)."
             | Version -> "print the version and exit."
-
-/// The file from `--config`, or the one at the top of the repository. The latter must not be a link: a
-/// person chose the former, but the repository decides where a link leads.
-let private findConfig (args: ParseResults<Arguments>) : Result<string, string> =
-    match args.TryGetResult Config with
-    | Some path -> Ok path
-    | None ->
-        Git.openRepo (Directory.GetCurrentDirectory())
-        |> Async.RunSynchronously
-        |> Result.mapError Git.describe
-        |> Result.bind (fun repo ->
-            let file = Path.Combine(Git.repoRoot repo, Config.defaultName)
-
-            if isNull (FileInfo file).LinkTarget then
-                Ok file
-            else
-                Error $"{file}: is a symbolic link")
 
 /// Reads a text file, but never more than the limit, whatever its size was a moment ago.
 let private readText (path: string) : Result<string, string> =
@@ -56,13 +63,24 @@ let private readText (path: string) : Result<string, string> =
     else
         Error "is too large"
 
-let private readConfig (path: string) : Result<Config.GateConfig, string> =
+/// Reads the file from `--config`, or the one at the top of the repository. The latter must not be a link: a
+/// person chose the former, but the repository decides where a link leads.
+let private readConfig (root: string) (chosen: string option) : Result<GateConfig, string> =
+    let path = chosen |> Option.defaultValue (Path.Combine(root, defaultName))
+
     let result =
         try
-            if File.Exists path then
-                readText path |> Result.bind Config.parse
-            else
+            let info = FileInfo path
+
+            if chosen.IsNone && not (isNull info.LinkTarget) then
+                Error "is a symbolic link"
+            elif not info.Exists then
                 Error "there is no such file"
+            // Also what is no ordinary file, such as a pipe, which would wait for ever.
+            elif info.Length = 0L then
+                Error "is empty"
+            else
+                readText path |> Result.bind parse
         with
         | :? IOException
         | :? UnauthorizedAccessException
@@ -71,38 +89,199 @@ let private readConfig (path: string) : Result<Config.GateConfig, string> =
 
     result |> Result.mapError (fun reason -> $"{path}: {reason}")
 
-let private runSteps (_: Config.GateConfig) : Result<int, string> =
-    Error "the configuration is valid, but this version cannot run steps yet"
+/// What changed since the base, before a step can change anything.
+let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string * Classify.Changes, string>> =
+    async {
+        match! Git.mergeBase repo since "HEAD" with
+        | Error e -> return Error(Git.describe e)
+        | Ok baseSha ->
+            let! hidden = Git.hiddenFiles repo
+            let! diff = Git.unifiedDiff repo baseSha None []
+            let! untracked = Git.untrackedFiles repo
 
-/// Runs the tool, writing to `out` and `err`, and returns the process exit code.
-let run (out: TextWriter) (err: TextWriter) (argv: string array) : int =
+            match hidden, diff, untracked with
+            | Error e, _, _
+            | _, Error e, _
+            | _, _, Error e -> return Error(Git.describe e)
+            | Ok(first :: _), _, _ ->
+                return
+                    Error(
+                        $"git was told to ignore changes of tracked files, such as {first}; "
+                        + "undo that with git update-index --no-skip-worktree --no-assume-unchanged"
+                    )
+            | Ok [], Ok diff, Ok untracked ->
+                return
+                    Diff.parse diff
+                    |> Result.map (fun diff -> baseSha, Classify.changesOf diff (untracked |> List.map _.Value))
+    }
+
+let private runStep (root: string) (step: Step) : Async<StepResult> =
+    match step.Work with
+    | Command command -> CommandStep.run root step command
+    | Builtin builtin ->
+        let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
+        async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
+
+/// What a run needs, when everything that the person gave can be used.
+type private Plan =
+    {
+        Root: string
+        Mode: Mode
+        Steps: Step list
+        BaseSha: string
+        Changes: Classify.Changes
+        MaxFindings: int
+        Output: string option
+    }
+
+let private resolveOutput root path =
+    OutputFile.resolve root path
+    |> Result.mapError (fun reason -> $"{path} {reason}")
+
+/// Checks everything before a step runs.
+let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async<Result<Plan, string>> =
+    async {
+        let mode = if args.Contains Full then Mode.Full else Mode.Fast
+        let maxFindings = args.GetResult(Max_Findings, 50)
+
+        if args.Contains Full && args.Contains Fast then
+            return Error "use either --fast or --full"
+        elif maxFindings < 0 then
+            return Error "--max-findings must be 0 or more"
+        else
+            match! Git.openRepo directory with
+            | Error e -> return Error(Git.describe e)
+            | Ok repo ->
+                let root = Git.repoRoot repo
+
+                let output =
+                    match args.TryGetResult Output with
+                    | None -> Ok None
+                    | Some path -> resolveOutput root path |> Result.map Some
+
+                let steps =
+                    readConfig root (args.TryGetResult Config)
+                    |> Result.bind (fun config ->
+                        Runner.select mode (args.GetResults Only) config.Steps
+                        |> Result.map (fun steps -> config, steps))
+
+                match output, steps with
+                | Error reason, _
+                | _, Error reason -> return Error reason
+                | Ok output, Ok(config, steps) ->
+                    let! changes = findChanges repo (args.GetResult(Since, config.Since))
+
+                    return
+                        changes
+                        |> Result.map (fun (baseSha, changes) ->
+                            {
+                                Root = root
+                                Mode = mode
+                                Steps = steps
+                                BaseSha = baseSha
+                                Changes = changes
+                                MaxFindings = maxFindings
+                                Output = output
+                            })
+    }
+
+/// Runs the steps and writes the reports; gives the exit code.
+let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
+    async {
+        let! results = plan.Steps |> Runner.run (runStep plan.Root)
+
+        let report: Report.GateReport =
+            {
+                Mode = plan.Mode
+                BaseSha = plan.BaseSha
+                Steps = results
+                Findings = results |> Report.classify (Classify.byLines plan.Changes)
+                MaxFindings = plan.MaxFindings
+            }
+
+        let rendered =
+            match format with
+            | Text -> Report.text report
+            | Agent -> Report.agent report
+            | Sarif -> Report.sarif report
+
+        // The steps ran code of the repository, so what is there is checked again.
+        let write path text =
+            resolveOutput plan.Root path
+            |> Result.bind (fun path ->
+                OutputFile.write path text
+                |> Result.mapError (fun reason -> $"cannot write {path}: {reason}"))
+
+        return
+            OutputDirectory.create plan.Root
+            |> Result.bind (fun directory -> write (Path.Combine(directory, "last.sarif")) (Report.sarif report))
+            |> Result.bind (fun () ->
+                match plan.Output with
+                | Some path -> write path rendered
+                | None ->
+                    out.Write rendered
+                    Ok())
+            |> Result.map (fun () -> if Report.passes report then 0 else 1)
+    }
+
+/// Runs the tool for the repository of a directory until it is cancelled, writing to `out` and `err`, and
+/// returns the process exit code.
+let runIn
+    (directory: string)
+    (cancel: CancellationToken)
+    (out: TextWriter)
+    (err: TextWriter)
+    (argv: string array)
+    : int =
     let parser = ArgumentParser.Create<Arguments>(programName = "dotnet gate")
 
     try
-        let results = parser.ParseCommandLine(argv, raiseOnUsage = false)
+        let args = parser.ParseCommandLine(argv, raiseOnUsage = false)
 
-        if results.IsUsageRequested then
+        if args.IsUsageRequested then
             out.WriteLine(parser.PrintUsage())
             0
-        elif results.Contains Version then
-            out.WriteLine(Version.informationalVersion typeof<Arguments>.Assembly)
+        elif args.Contains Version then
+            out.WriteLine(AgentGates.Core.Version.informationalVersion typeof<Arguments>.Assembly)
             0
         else
-            match findConfig results |> Result.bind readConfig |> Result.bind runSteps with
+            let work =
+                async {
+                    match! makePlan directory args with
+                    | Error message -> return Error message
+                    | Ok plan -> return! runPlan out (args.GetResult(Format, Text)) plan
+                }
+
+            match Async.RunSynchronously(work, cancellationToken = cancel) with
             | Ok exitCode -> exitCode
             | Error message ->
-                err.WriteLine("gate: " + Text.sanitizeForTerminal message)
+                err.WriteLine("gate: " + AgentGates.Core.Text.sanitizeForTerminal message)
                 2
     with :? ArguParseException as ex ->
-        for line in Text.splitLines ex.Message do
-            err.WriteLine(Text.sanitizeForTerminal line)
+        for line in AgentGates.Core.Text.splitLines ex.Message do
+            err.WriteLine(AgentGates.Core.Text.sanitizeForTerminal line)
 
         2
 
+/// Runs the tool, writing to `out` and `err`, and returns the process exit code.
+let run (out: TextWriter) (err: TextWriter) (argv: string array) : int =
+    runIn (Directory.GetCurrentDirectory()) CancellationToken.None out err argv
+
 [<EntryPoint>]
 let main argv =
+    use cancellation = new CancellationTokenSource()
+
+    // The programs of the steps are stopped before this one ends.
+    Console.CancelKeyPress.Add(fun e ->
+        e.Cancel <- true
+        cancellation.Cancel())
+
     try
-        run stdout stderr argv
-    with ex ->
-        eprintfn "gate: %s" (Text.sanitizeForTerminal ex.Message)
+        runIn (Directory.GetCurrentDirectory()) cancellation.Token stdout stderr argv
+    with
+    | :? OperationCanceledException ->
+        eprintfn "gate: cancelled"
+        2
+    | ex ->
+        eprintfn "gate: %s" (AgentGates.Core.Text.sanitizeForTerminal ex.Message)
         2

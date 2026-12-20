@@ -1,0 +1,1 @@
+{"result":"pass","mode":"fast","base":"4f2a91c","classification":"no baseline: only findings on changed lines count as new","regressions":[],"failedSteps":[],"skippedSteps":[],"counts":{"regressions":0,"legacy":0,"notes":1},"truncated":0,"next":"Nothing to fix."}

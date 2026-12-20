@@ -61,12 +61,18 @@ let tests =
                     Expect.equal code 2 "exit code"
                     Expect.isFalse (err.Contains '\u001b') "no escape character")
 
-            testCase "a valid configuration is still a tool error, because no step can run yet"
+            testCase "a valid configuration with a step that cannot run yet is never a success"
             <| fun () ->
                 withFile "{ \"steps\": [ { \"id\": \"a\", \"builtin\": \"build\" } ] }" (fun file ->
-                    let code, _, err = runCli [ "--config"; file ]
-                    Expect.equal code 2 "never a success for what did not run"
-                    Expect.stringContains err "cannot run steps" "why")
+                    use repo = FixtureRepo.CreateFrom [ "a", "a" ]
+                    use out = new StringWriter()
+                    use err = new StringWriter()
+
+                    let code =
+                        Cli.runIn repo.Root System.Threading.CancellationToken.None out err [| "--config"; file |]
+
+                    Expect.equal code 1 "never a success for what did not run"
+                    Expect.stringContains (out.ToString()) "cannot run the builtin 'build'" "why")
 
             testCase "a file that is too large is a tool error"
             <| fun () ->

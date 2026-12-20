@@ -1,0 +1,4 @@
+PASS (fast, base 4f2a91c; no baseline: only findings on changed lines count as new)
+0 regressions, 0 legacy, 1 notes
+
+arch      0.0 s  done

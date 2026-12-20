@@ -1,0 +1,14 @@
+FAIL (fast, base 4f2a91c; no baseline: only findings on changed lines count as new)
+error arch A1 src/A.cs: about the file
+    fix: Move the type to the domain layer. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…
+error arch A1 src/Å.cs:12:5: a "quoted" <new> error next
+    fix: Move the type to the domain layer. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…
+... and 1 more
+step licenses failed: 'x' ended with exit code 3
+    first line
+    second line
+3 regressions, 2 legacy, 1 notes
+
+arch          1.2 s  done
+licenses     12.5 s  failed
+later         0.0 s  skipped ('licenses' failed)

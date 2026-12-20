@@ -1,10 +1,9 @@
 /// Writes the report to a file.
-module AgentGates.ChangeGuard.Output
+module AgentGates.Core.OutputFile
 
 open System
 open System.IO
 open System.Text
-open AgentGates.Core
 
 /// Where `--output` may write. The path comes from the person who runs the tool, but what is there in the
 /// repository comes from the change: a link would lead the report to another place.

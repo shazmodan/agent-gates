@@ -93,7 +93,7 @@ let private analyze (unicode: bool) (out: TextWriter) (err: TextWriter) (args: P
         match args.TryGetResult Output with
         | None -> Ok None
         | Some path ->
-            Output.resolve repo.Root path
+            OutputFile.resolve repo.Root path
             |> Result.map Some
             |> Result.mapError (fun reason -> $"--output {path} {reason}")
 
@@ -167,7 +167,7 @@ let private analyze (unicode: bool) (out: TextWriter) (err: TextWriter) (args: P
             out.Write text
             Ok exitCode
         | Some path ->
-            Output.write path text
+            OutputFile.write path text
             |> Result.map (fun () ->
                 // So that the log of a run says why it failed.
                 err.Write(Report.summary info findings)
