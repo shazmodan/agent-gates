@@ -2,6 +2,7 @@
 module AgentGates.Gate.OutputDirectory
 
 open System
+open System.Collections.Generic
 open System.IO
 
 /// The name of the directory at the top of the repository.
@@ -41,18 +42,81 @@ let create (root: string) : Result<string, string> =
             if not (isNull ignore.LinkTarget) then
                 Error $"{ignore.FullName} is a symbolic link"
             else
-                if not ignore.Exists then
+                // The repository may have brought one that ignores nothing.
+                if
+                    not ignore.Exists
+                    || ignore.Length <> 2L
+                    || File.ReadAllText ignore.FullName <> "*\n"
+                then
                     File.WriteAllText(ignore.FullName, "*\n")
 
                 Ok directory))
+
+/// Makes sure that no other run uses the directory until the result is disposed.
+let lockFor (root: string) : Result<IDisposable, string> =
+    create root
+    |> Result.bind (fun directory ->
+        let file = FileInfo(Path.Combine(directory, "lock"))
+
+        if not (isNull file.LinkTarget) then
+            Error $"{file.FullName} is a symbolic link"
+        else
+            try
+                Ok(new FileStream(file.FullName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            with
+            | :? IOException
+            | :? UnauthorizedAccessException as ex ->
+                Error $"cannot lock {file.FullName}; is another gate running in this repository? ({ex.Message})")
+
+let private stepParts id = [ name; "run"; id ]
+
+/// The path of a file in the directory of a step, when no part of it is a link now. The step ran code of the
+/// repository, which could have replaced any of them.
+let findResult (root: string) (id: string) (relativePath: string) : Result<string, string> =
+    let parts = stepParts id @ List.ofArray (relativePath.Split '/')
+
+    (Ok root, parts)
+    ||> List.fold (fun state part ->
+        state
+        |> Result.bind (fun parent ->
+            let info = FileInfo(Path.Combine(parent, part))
+
+            if isNull info.LinkTarget then
+                Ok info.FullName
+            else
+                Error $"{info.FullName} is a symbolic link"))
+
+/// Removes what is in a directory. Links are removed, not followed: `Directory.Delete` cannot remove a
+/// directory with a junction in it.
+let private clear (directory: string) =
+    let directories = List<string>()
+    let waiting = Stack [ directory ]
+
+    while waiting.Count > 0 do
+        let current = waiting.Pop()
+        directories.Add current
+
+        for entry in DirectoryInfo(current).GetFileSystemInfos() do
+            match entry with
+            | :? DirectoryInfo when isNull entry.LinkTarget -> waiting.Push entry.FullName
+            | :? DirectoryInfo when OperatingSystem.IsWindows() -> Directory.Delete entry.FullName
+            | _ ->
+                // Windows does not delete a read-only file.
+                if OperatingSystem.IsWindows() && isNull entry.LinkTarget then
+                    entry.Attributes <- FileAttributes.Normal
+
+                File.Delete entry.FullName
+
+    // A directory was found before those in it. The first one stays.
+    for found in directories |> Seq.skip 1 |> Seq.rev do
+        Directory.Delete found
 
 /// Makes an empty directory for a step, so that a result of an earlier run is never taken for one of this.
 let forStep (root: string) (id: string) : Result<string, string> =
     create root
     |> Result.bind (fun _ ->
         guard (fun () ->
-            enter root [ name; "run"; id ]
+            enter root (stepParts id)
             |> Result.map (fun directory ->
-                // Links in it are removed, not followed.
-                Directory.Delete(directory, true)
-                Directory.CreateDirectory(directory).FullName)))
+                clear directory
+                directory)))

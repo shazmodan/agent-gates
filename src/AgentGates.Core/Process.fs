@@ -256,6 +256,10 @@ let run (spec: ProcessSpec) : Async<Result<ProcessResult, ProcessError>> =
                 use timeout = new CancellationTokenSource(spec.Timeout)
                 use linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancel)
 
+                // A cancelled async does not go on to the code below that stops the process. Registered last, so
+                // that it is called first, while the process can still be found.
+                use _ = cancel.Register(fun () -> killTree p)
+
                 // Writing stdin is bounded by the same timeout and cancellation.
                 try
                     match spec.StandardInput with

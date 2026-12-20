@@ -146,7 +146,7 @@
           "properties": {
             "sarif": {
               "type": "string",
-              "pattern": "^\\{out\\}(?:/(?!(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|(?:[cC][oO][mM]|[lL][pP][tT])[0-9])(?:\\.|/|$))(?!\\.+(?:/|$))[^\\\\:*?\"<>|{}/ ](?:[^\\\\:*?\"<>|{}/]*[^\\\\:*?\"<>|{}/. ])?)+$",
+              "pattern": "^\\{out\\}(?:/(?!(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|(?:[cC][oO][mM]|[lL][pP][tT])[0-9¹²³]|[cC][oO][nN](?:[iI][nN]|[oO][uU][tT])\\$)(?:\\.|/|$))(?!\\.+(?:/|$))[^\\\\:*?\"<>|{}/ ](?:[^\\\\:*?\"<>|{}/]*[^\\\\:*?\"<>|{}/. ])?)+$",
               "description": "The SARIF file that the command writes, in {out}/."
             }
           }

@@ -89,6 +89,9 @@ let private readConfig (root: string) (chosen: string option) : Result<GateConfi
 
     result |> Result.mapError (fun reason -> $"{path}: {reason}")
 
+/// Whether names that differ in case only mean one file, as these systems commonly have it.
+let private ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+
 /// What changed since the base, before a step can change anything.
 let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string * Classify.Changes, string>> =
     async {
@@ -112,7 +115,8 @@ let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string *
             | Ok [], Ok diff, Ok untracked ->
                 return
                     Diff.parse diff
-                    |> Result.map (fun diff -> baseSha, Classify.changesOf diff (untracked |> List.map _.Value))
+                    |> Result.map (fun diff ->
+                        baseSha, Classify.changesOf ignoreCase diff (untracked |> List.map _.Value))
     }
 
 let private runStep (root: string) (step: Step) : Async<StepResult> =
@@ -249,7 +253,12 @@ let runIn
                 async {
                     match! makePlan directory args with
                     | Error message -> return Error message
-                    | Ok plan -> return! runPlan out (args.GetResult(Format, Text)) plan
+                    | Ok plan ->
+                        match OutputDirectory.lockFor plan.Root with
+                        | Error message -> return Error message
+                        | Ok otherRunsWait ->
+                            use _ = otherRunsWait
+                            return! runPlan out (args.GetResult(Format, Text)) plan
                 }
 
             match Async.RunSynchronously(work, cancellationToken = cancel) with

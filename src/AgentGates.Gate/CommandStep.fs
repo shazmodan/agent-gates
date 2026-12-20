@@ -14,6 +14,20 @@ let private maxOutput = 20 * 1024 * 1024
 let private didItsWork (exitCode: int) (hasFindings: bool) =
     exitCode = 0 || (exitCode = 1 && hasFindings)
 
+let private nothing: SarifInput.SarifResult =
+    {
+        Findings = []
+        Rules = []
+        Unplaced = 0
+    }
+
+/// Tools can repeat what they were given, so values of the environment are removed here too.
+let private redactFinding (redact: string -> string) (finding: Findings.Finding) : Findings.Finding =
+    { finding with
+        Message = redact finding.Message
+        Properties = finding.Properties |> Map.map (fun _ value -> redact value)
+    }
+
 /// Runs a command without a shell, in the top directory of the repository, and reads its result.
 let run (root: string) (step: Step) (command: Command) : Async<StepResult> =
     async {
@@ -29,6 +43,8 @@ let run (root: string) (step: Step) (command: Command) : Async<StepResult> =
                         MaxOutputBytes = maxOutput
                     }
 
+            let redact = Redact.forThisProcess ()
+
             match outcome with
             | Error e -> return failed step.Id (Process.describe e) []
             | Ok result ->
@@ -37,23 +53,24 @@ let run (root: string) (step: Step) (command: Command) : Async<StepResult> =
 
                 let read =
                     match command.Sarif with
-                    | None -> Ok([], [])
-                    | Some file -> SarifInput.read root directory (expand "" file |> _.TrimStart('/'))
+                    | None -> Ok nothing
+                    | Some file -> SarifInput.read root step.Id (expand "" file |> _.TrimStart('/'))
 
                 match read with
-                | Error reason when result.ExitCode = 0 -> return failed step.Id reason (lastLines result)
-                | Error reason -> return failed step.Id $"{wrongExit}; {reason}" (lastLines result)
-                | Ok(findings, rules) ->
+                | Error reason when result.ExitCode = 0 -> return failed step.Id reason (lastLines redact result)
+                | Error reason -> return failed step.Id $"{wrongExit}; {reason}" (lastLines redact result)
+                | Ok found ->
                     return
                         {
                             Id = step.Id
                             Outcome =
-                                if didItsWork result.ExitCode (not findings.IsEmpty) then
+                                if didItsWork result.ExitCode (not found.Findings.IsEmpty) then
                                     Finished
                                 else
-                                    Failed(wrongExit, lastLines result)
-                            Findings = findings
-                            Rules = rules
+                                    Failed(wrongExit, lastLines redact result)
+                            Findings = found.Findings |> List.map (redactFinding redact)
+                            Rules = found.Rules
+                            Unplaced = found.Unplaced
                             Duration = result.Duration
                         }
     }

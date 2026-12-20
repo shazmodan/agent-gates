@@ -20,6 +20,8 @@ type StepResult =
         Findings: Finding list
         /// The rules that the tool described, for hints.
         Rules: Sarif.ReadRule list
+        /// How many findings named a place that is not in the repository.
+        Unplaced: int
         Duration: TimeSpan
     }
 
@@ -30,23 +32,30 @@ let failed (id: string) (reason: string) (output: string list) : StepResult =
         Outcome = Failed(reason, output)
         Findings = []
         Rules = []
+        Unplaced = 0
         Duration = TimeSpan.Zero
     }
+
+/// At most so many characters, with a sign that something is missing. Never half of a surrogate pair.
+let shorten (length: int) (text: string) : string =
+    if text.Length <= length then
+        text
+    else
+        let cut = length - 1
+        let cut = if Char.IsHighSurrogate text[cut - 1] then cut - 1 else cut
+        text.Substring(0, cut) + "…"
 
 let private maxOutputLines = 20
 let private maxOutputLineLength = 300
 
-/// The last lines that a program wrote, safe to print. Its errors come after its other output.
-let lastLines (result: Process.ProcessResult) : string list =
+/// The last lines that a program wrote, safe to print. Its errors come after its other output. `redact` sees
+/// whole lines, because a part of a secret would not be found.
+let lastLines (redact: string -> string) (result: Process.ProcessResult) : string list =
     let lines =
         Text.splitLines result.StdOut @ Text.splitLines result.StdErr
-        |> List.map (Text.sanitizeForTerminal >> _.TrimEnd())
+        |> List.map (redact >> Text.sanitizeForTerminal >> _.TrimEnd())
         |> List.filter ((<>) "")
 
     lines
     |> List.skip (max 0 (lines.Length - maxOutputLines))
-    |> List.map (fun line ->
-        if line.Length <= maxOutputLineLength then
-            line
-        else
-            line.Substring(0, maxOutputLineLength) + "…")
+    |> List.map (shorten maxOutputLineLength)

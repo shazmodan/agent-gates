@@ -88,6 +88,12 @@ let private reasonOf (result: StepResult) =
     | Finished
     | Skipped _ -> failtest "the step did not fail"
 
+/// So that `Expect.isOk` can say that something is an error.
+let private flipped result =
+    match result with
+    | Ok value -> Error value
+    | Error e -> Ok e
+
 let private isRunning (pid: int) =
     try
         use p = Process.GetProcessById pid
@@ -110,6 +116,7 @@ let commandTests =
                         Path.Combine(repo.Root, "src", "A.cs")
                         Path.Combine(Path.GetTempPath(), "A.cs")
                         "../A.cs"
+                        "src/../src/A.cs"
                     ]
 
                 repo.Write("result.json", sarifOf (places |> List.mapi (fun i path -> finding path (i + 1))))
@@ -119,8 +126,10 @@ let commandTests =
                 Expect.equal
                     (result.Findings
                      |> List.map (fun f -> f.Location |> Option.map (fun l -> l.Path, l.StartLine)))
-                    [ Some("src/A.cs", 1); Some("src/A.cs", 2); None; None ]
+                    [ Some("src/A.cs", 1); Some("src/A.cs", 2); None; None; Some("src/A.cs", 5) ]
                     "places"
+
+                Expect.equal result.Unplaced 2 "those outside are counted"
 
                 Expect.equal (result.Rules |> List.map _.HelpText) [ Some "Move it." ] "hints"
                 let prints = result.Findings |> List.map _.Fingerprint
@@ -161,6 +170,71 @@ let commandTests =
 
                 Expect.stringContains reason "exit code 4" "reason"
                 Expect.equal output [ "broken {other} $HOME" ] "output"
+
+            testCase "values of the environment are not in what a step shows"
+            <| fun () ->
+                use repo = withResult ""
+                let secret = "s3cr3t-" + Guid.NewGuid().ToString "N"
+                Environment.SetEnvironmentVariable("GATE_TEST_TOKEN", secret)
+
+                try
+                    // Long, so that the line is cut in the middle of the secret.
+                    let line = String('x', 285) + secret
+
+                    let _, output =
+                        reasonOf (runIn repo (stepOf None [ "print"; $"{secret}\n{line}"; "4" ]))
+
+                    Expect.equal output [ "***"; String('x', 285) + "***" ] "output"
+
+                    let message =
+                        { finding "src/A.cs" 1 with
+                            Message = "with " + secret
+                        }
+
+                    repo.Write("result.json", sarifOf [ message ])
+                    let result = runIn repo (copy 0)
+                    Expect.equal (result.Findings |> List.map _.Message) [ "with ***" ] "findings"
+                finally
+                    Environment.SetEnvironmentVariable("GATE_TEST_TOKEN", null)
+
+            testCase "a step that replaces its directory by a link fails, and nothing is read there"
+            <| fun () ->
+                use repo = withResult ""
+                let outside = tempDirectory "agent-gates-outside"
+                File.WriteAllText(Path.Combine(outside, "a.sarif"), sarifOf [ finding "src/A.cs" 1 ])
+
+                try
+                    Expect.isOk (OutputDirectory.forStep repo.Root "a") "directory"
+                    Expect.isOk (SarifInput.read repo.Root "a" "a.sarif" |> Result.map ignore |> flipped) "no file"
+                    Directory.Delete(repo.FullPath ".gate/run/a")
+                    createDirectoryLink (repo.FullPath ".gate/run/a") outside
+                    let error = Expect.wantError (SarifInput.read repo.Root "a" "a.sarif") "refused"
+                    Expect.stringContains error "link" "why"
+                finally
+                    deleteLink (repo.FullPath ".gate/run/a")
+                    deleteTree outside
+
+            testCase "a link in the directory of a step is removed, not followed"
+            <| fun () ->
+                use repo = withResult (sarifOf [])
+                let outside = tempDirectory "agent-gates-outside"
+                File.WriteAllText(Path.Combine(outside, "keep"), "x")
+
+                try
+                    Expect.isOk (OutputDirectory.forStep repo.Root "a") "directory"
+                    createDirectoryLink (repo.FullPath ".gate/run/a/link") outside
+                    Expect.equal (runIn repo (copy 0)).Outcome Finished "outcome"
+                    Expect.isFalse (Directory.Exists(repo.FullPath ".gate/run/a/link")) "the link is gone"
+                    Expect.isTrue (File.Exists(Path.Combine(outside, "keep"))) "what it leads to is not"
+                finally
+                    deleteTree outside
+
+            testCase "a result that is a directory fails the step"
+            <| fun () ->
+                use repo = withResult ""
+                Expect.isOk (OutputDirectory.forStep repo.Root "a") "directory"
+                Directory.CreateDirectory(repo.FullPath ".gate/run/a/a.sarif") |> ignore
+                Expect.isError (SarifInput.read repo.Root "a" "a.sarif") "refused"
 
             testCase "a program that does not exist fails the step"
             <| fun () ->
@@ -294,6 +368,81 @@ let gateTests =
                 Expect.equal (stepsIn "failedSteps") [ "missing" ] "failed"
                 Expect.equal (stepsIn "skippedSteps") [ "after" ] "skipped"
                 Expect.equal (stepsIn "regressions") [ "arch" ] "still ran"
+
+            testCase "--only runs a step without what it depends on"
+            <| fun () ->
+                use repo = changedWith []
+                let missing = json "missing" "" ("no-such-program", [])
+
+                let after =
+                    Helper.command [ "print"; "x"; "0" ]
+                    |> json "after" ", \"dependsOn\": [\"missing\"]"
+
+                let code, out, err = runGate repo [ missing; after ] [ "--only"; "after" ]
+                Expect.equal code 0 (out + err)
+
+            testCase "findings outside of the repository are visible in the report"
+            <| fun () ->
+                use repo = changedWith [ finding "../A.cs" 1 ]
+                let code, out, err = runGate repo [ arch ] []
+                Expect.equal code 0 (out + err)
+                Expect.stringContains out "1 of the legacy findings" "text"
+                let _, out, _ = runGate repo [ arch ] [ "--format"; "agent" ]
+                use report = JsonDocument.Parse out
+                let counts = report.RootElement.GetProperty "counts"
+                Expect.equal (counts.GetProperty("unplaced").GetInt32()) 1 "agent"
+
+            testCase "an ignore file of the repository does not bring .gate back into git"
+            <| fun () ->
+                use repo = changedWith []
+                repo.Write(".gate/.gitignore", "")
+                let code, out, err = runGate repo [ arch ] []
+                Expect.equal code 0 (out + err)
+                Expect.isFalse (repo.Git([ "status"; "--porcelain" ]).Contains ".gate") "not in git"
+
+            testCase "two runs in a repository do not mix"
+            <| fun () ->
+                use repo = changedWith []
+                use _first = Expect.wantOk (OutputDirectory.lockFor repo.Root) "the first"
+                let code, _, err = runGate repo [ arch ] []
+                Expect.equal code 2 "exit code"
+                Expect.stringContains err "another" "why"
+
+            testCase "cancelling stops the programs of a step"
+            <| fun () ->
+                use repo = changedWith []
+                let file = repo.FullPath "child.txt"
+                let step = Helper.command [ "sleep-with-child"; file ] |> json "a" ""
+                repo.Write("gate.json", $"{{ \"steps\": [ {step} ] }}")
+                use cancellation = new Threading.CancellationTokenSource()
+                use out = new StringWriter()
+                use err = new StringWriter()
+
+                let run =
+                    Threading.Tasks.Task.Run(fun () -> Cli.runIn repo.Root cancellation.Token out err [||])
+
+                let waitFor (condition: unit -> bool) =
+                    let watch = Stopwatch.StartNew()
+
+                    while not (condition ()) && watch.Elapsed < TimeSpan.FromSeconds 30.0 do
+                        Threading.Thread.Sleep 100
+
+                let childId () =
+                    try
+                        match Int32.TryParse(File.ReadAllText file) with
+                        | true, id -> Some id
+                        | _ -> None
+                    with :? IOException ->
+                        None
+
+                waitFor (fun () -> (childId ()).IsSome)
+                let child = Expect.wantSome (childId ()) "the child started"
+                cancellation.Cancel()
+
+                Expect.throws (fun () -> run.GetAwaiter().GetResult() |> ignore) "cancelled"
+                waitFor (fun () -> not (isRunning child))
+                Expect.isFalse (isRunning child) "the child was stopped"
+                Expect.isEmpty (out.ToString()) "no report"
 
             testCase "a builtin that this version cannot run fails the gate"
             <| fun () ->

@@ -84,4 +84,43 @@ let tests =
                         "d", Finished
                     ]
                     "results"
+
+            testCase "an unexpected error fails its step only"
+            <| fun () ->
+                let runStep (s: Step) =
+                    async {
+                        return
+                            if s.Id = "a" then
+                                invalidOp "broken"
+                            else
+                                { failed s.Id "" [] with
+                                    Outcome = Finished
+                                }
+                    }
+
+                let results =
+                    [ step "a" []; step "b" [ "a" ]; step "c" [] ]
+                    |> Runner.run runStep
+                    |> Async.RunSynchronously
+                    |> List.map (fun r -> r.Id, r.Outcome)
+
+                Expect.equal
+                    results
+                    [
+                        "a", Failed("unexpected error: broken", [])
+                        "b", Skipped "'a' failed"
+                        "c", Finished
+                    ]
+                    "results"
+
+            testCase "the time of a step is measured, also of one that fails"
+            <| fun () ->
+                let runStep (s: Step) =
+                    async {
+                        do! Async.Sleep 60
+                        return failed s.Id "broken" []
+                    }
+
+                let results = Runner.run runStep [ step "a" [] ] |> Async.RunSynchronously
+                Expect.isGreaterThan results[0].Duration.TotalMilliseconds 40.0 "measured"
         ]

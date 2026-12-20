@@ -69,7 +69,15 @@ let run (runStep: Step -> Async<StepResult>) (steps: Step list) : Async<StepResu
                     return! next (skipped :: results) rest
                 | None ->
                     let watch = Stopwatch.StartNew()
-                    let! result = runStep step
+
+                    // Whatever goes wrong in a step, the others still run. Cancelling is no exception here.
+                    let! outcome = runStep step |> Async.Catch
+
+                    let result =
+                        match outcome with
+                        | Choice1Of2 result -> result
+                        | Choice2Of2 error -> failed step.Id $"unexpected error: {error.Message}" []
+
                     return! next ({ result with Duration = watch.Elapsed } :: results) rest
         }
 

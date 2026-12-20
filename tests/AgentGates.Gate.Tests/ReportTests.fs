@@ -57,6 +57,7 @@ let private steps: StepResult list =
                         HelpText = Some " "
                     }
                 ]
+            Unplaced = 1
             Duration = TimeSpan.FromSeconds 1.25
         }
         { failed "licenses" "'x' ended with exit code 3" [ "first line"; "second line" ] with
@@ -68,8 +69,7 @@ let private steps: StepResult list =
     ]
 
 let private reportOf steps maxFindings : GateReport =
-    let changes: Changes =
-        Map.ofList [ "src/A.cs", All; "src/B.cs", All; "src/Å.cs", All ]
+    let changes = changesOf false [] [ "src/A.cs"; "src/B.cs"; "src/Å.cs" ]
 
     {
         Mode = Config.Fast
@@ -123,6 +123,35 @@ let tests =
                 Expect.isFalse (passes report) "fails"
                 use json = JsonDocument.Parse(agent report)
                 Expect.equal (json.RootElement.GetProperty("result").GetString()) "fail" "result"
+
+            testCase "a hint has at most 300 characters, and no half of one"
+            <| fun () ->
+                let withHint (help: string) =
+                    let arch = steps[0]
+
+                    let report =
+                        reportOf
+                            [
+                                { arch with
+                                    Rules =
+                                        [
+                                            {
+                                                Id = "A1"
+                                                ShortDescription = None
+                                                HelpText = Some help
+                                            }
+                                        ]
+                                }
+                            ]
+                            50
+
+                    (report.Findings |> List.find (fun c -> c.Finding.RuleId = "A1")).Fix
+
+                let a = String('a', 300)
+                Expect.equal (withHint a) (Some a) "300"
+                Expect.equal (withHint (a + "b")) (Some(String('a', 299) + "…")) "301"
+                let pair = String('a', 298) + "\U0001F600" + "bc"
+                Expect.equal (withHint pair) (Some(String('a', 298) + "…")) "a pair of surrogates"
 
             testCase "SARIF has every finding with its class and step"
             <| fun () ->

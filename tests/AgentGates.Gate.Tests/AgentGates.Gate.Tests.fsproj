@@ -8,6 +8,7 @@
     <Compile Include="ConfigTests.fs" />
     <Compile Include="CliTests.fs" />
     <Compile Include="Helper.fs" />
+    <Compile Include="RedactTests.fs" />
     <Compile Include="RunnerTests.fs" />
     <Compile Include="ClassifyTests.fs" />
     <Compile Include="ReportTests.fs" />

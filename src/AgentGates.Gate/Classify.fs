@@ -17,10 +17,19 @@ type AddedLines =
     | Lines of Set<int>
 
 /// The changed files.
-type Changes = Map<string, AddedLines>
+type Changes =
+    private
+        {
+            IgnoreCase: bool
+            Files: Map<string, AddedLines>
+        }
 
-/// The changes from the diff of the tracked files and the names of the untracked ones.
-let changesOf (diff: Diff.FileChange list) (untracked: string list) : Changes =
+let private keyOf (ignoreCase: bool) (path: string) =
+    if ignoreCase then path.ToUpperInvariant() else path
+
+/// The changes from the diff of the tracked files and the names of the untracked ones. `ignoreCase` is for
+/// systems where names that differ in case only mean one file: a tool may not write a name as git does.
+let changesOf (ignoreCase: bool) (diff: Diff.FileChange list) (untracked: string list) : Changes =
     let tracked =
         diff
         |> List.choose (fun change ->
@@ -30,7 +39,20 @@ let changesOf (diff: Diff.FileChange list) (untracked: string list) : Changes =
             | Diff.Modified
             | Diff.Renamed _ -> Some(change.Path, Lines change.AddedLines))
 
-    tracked @ (untracked |> List.map (fun path -> path, All)) |> Map.ofList
+    let union a b =
+        match a, b with
+        | Lines a, Lines b -> Lines(Set.union a b)
+        | All, _
+        | _, All -> All
+
+    {
+        IgnoreCase = ignoreCase
+        Files =
+            tracked @ (untracked |> List.map (fun path -> path, All))
+            |> List.groupBy (fst >> keyOf ignoreCase)
+            |> List.map (fun (key, files) -> key, files |> List.map snd |> List.reduce union)
+            |> Map.ofList
+    }
 
 /// Without a baseline: new is what starts on an added line. A finding about a file as a whole is new when the
 /// change touches the file. One without a place cannot be told apart, and counts as old.
@@ -38,7 +60,7 @@ let byLines (changes: Changes) (finding: Finding) : FindingClass =
     match finding.Location with
     | None -> Legacy
     | Some location ->
-        match changes.TryFind location.Path with
+        match changes.Files.TryFind(keyOf changes.IgnoreCase location.Path) with
         | None -> Legacy
         | Some All -> New
         | Some(Lines _) when location.StartLine = 0 -> New

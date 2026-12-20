@@ -68,6 +68,12 @@ let private refusedByBoth =
         "a result outside of {out}", command ", \"produces\": { \"sarif\": \"a.sarif\" }", [ "a.sarif" ]
         "a result that leaves {out}", command ", \"produces\": { \"sarif\": \"{out}/../a.sarif\" }", [ "../a.sarif" ]
         "a result with a device name", command ", \"produces\": { \"sarif\": \"{out}/NUL.sarif\" }", [ "NUL" ]
+        "a result with a device name with a superscript",
+        command ", \"produces\": { \"sarif\": \"{out}/COM\u00b9.sarif\" }",
+        [ "COM\u00b9" ]
+        "a result with the device name of the console",
+        command ", \"produces\": { \"sarif\": \"{out}/CONIN$\" }",
+        [ "CONIN$" ]
         "a result in a stream", command ", \"produces\": { \"sarif\": \"{out}/a:b\" }", [ "a:b" ]
         "a result with {out} twice", command ", \"produces\": { \"sarif\": \"{out}/a/{out}\" }", [ "produces.sarif" ]
         "a result with a backslash", command ", \"produces\": { \"sarif\": \"{out}/a\\\\b\" }", [ "produces.sarif" ]
