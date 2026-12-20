@@ -265,6 +265,17 @@ let commandTests =
                 let reason, _ = reasonOf (runIn repo (copy 0))
                 Expect.stringContains reason "takes too long" "why"
 
+            testCase "a path that is longer than a path can be is not looked for"
+            <| fun () ->
+                // Looking for it would take minutes.
+                let endless = Path.GetTempPath() + String.replicate 15_000 "a/" + "A.cs"
+                use repo = withResult (sarifOf [ finding endless 1; finding "src/A.cs" 1 ])
+                let watch = Stopwatch.StartNew()
+                let result = runIn repo (copy 0)
+                Expect.equal result.Outcome Finished "outcome"
+                Expect.equal result.Unplaced 1 "it is counted"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 30.0) "time"
+
             testCase "a step that replaces its directory by a link fails, and nothing is read there"
             <| fun () ->
                 use repo = withResult ""

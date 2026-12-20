@@ -28,18 +28,14 @@ type SarifResult =
     }
 
 /// The file of the repository that a tool means, if it is one: a tool can name any path.
-let private findFile (canonical: string -> string) (root: string) (path: string) : string option =
+let private findFile (finder: Paths.Finder) (path: string) : string option =
     try
-        match Paths.repoPath path with
-        | Ok path -> Some path
-        | Error _ ->
-            let full = Path.Combine(root, path)
-
-            match Paths.toRepoPath root full with
-            | Ok path -> Some path
-            // Outside, or inside by another name of the top directory. That takes longer to find out.
-            | Error _ -> Paths.findInRepositoryWith canonical root full
-        |> Option.map _.Value
+        if path.Length > Paths.maxFindLength then
+            None
+        else
+            match Paths.repoPath path with
+            | Ok path -> Some path.Value
+            | Error _ -> finder.Find path |> Option.map _.Value
     with
     | :? ArgumentException
     | :? NotSupportedException
@@ -64,25 +60,13 @@ let private toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifRes
     // Looking at links takes time, and many findings are in the same file.
     let known = Dictionary<string, string option>()
 
-    let directories = Dictionary<string, string>()
-    let mutable work = 0
-
-    // Above the limit nothing is the top of the repository any more, and the result is refused below.
-    let canonical (directory: string) =
-        match directories.TryGetValue directory with
-        | true, real -> real
-        | _ when work > maxPathWork -> ""
-        | _ ->
-            work <- work + (directory.Split([| '/'; '\\' |])).Length
-            let real = Paths.canonicalRoot directory
-            directories[directory] <- real
-            real
+    let finder = Paths.Finder(root, maxPathWork)
 
     let find path =
         match known.TryGetValue path with
         | true, file -> file
         | _ ->
-            let file = findFile canonical root path
+            let file = findFile finder path
             known[path] <- file
             file
 
@@ -107,7 +91,7 @@ let private toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifRes
                 withFingerprint { finding with Location = location }
         ]
 
-    if work > maxPathWork then
+    if finder.Exceeded then
         Error "looking for its files takes too long: it names too many or too deep directories"
     else
         Ok

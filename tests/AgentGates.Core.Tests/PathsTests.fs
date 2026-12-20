@@ -162,6 +162,48 @@ let tests =
                     deleteTree root
                     deleteTree outsideParent
 
+            testCase "a Finder finds what is in the repository, also by another name of it"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-finder")
+                let parent = canonicalRoot (tempDirectory "agent-gates-finder-link")
+                let link = Path.Combine(parent, "link")
+
+                try
+                    createDirectoryLink link root
+                    let finder = Finder(root, 1_000)
+                    let find (path: string) = finder.Find path |> Option.map _.Value
+                    Expect.equal (find "x/../b.cs") (Some "b.cs") "relative"
+                    Expect.equal (find (Path.Combine(root, "a", "b.cs"))) (Some "a/b.cs") "below"
+                    Expect.equal (find (Path.Combine(parent, "b.cs"))) None "outside"
+                    Expect.equal (find (Path.Combine(link, "a", "b.cs"))) (Some "a/b.cs") "by the link"
+                    Expect.equal (find root) None "the top itself"
+
+                    // Far more directories than the limit allows to look at.
+                    for i in 1..2_000 do
+                        let path = Path.Combine(link, $"d{i}", "b.cs")
+                        Expect.equal (find path) (Some $"d{i}/b.cs") "many directories"
+
+                    Expect.isFalse finder.Exceeded "the other name is looked up once"
+                finally
+                    deleteLink link
+                    deleteTree root
+                    deleteTree parent
+
+            testCase "a Finder stops at its limit"
+            <| fun () ->
+                let root = canonicalRoot (tempDirectory "agent-gates-finder")
+
+                try
+                    let outside = Path.GetTempPath()
+                    let finder = Finder(root, 100)
+                    Expect.isNone (finder.Find(outside + String('a', maxFindLength))) "too long"
+                    Expect.isFalse finder.Exceeded "which costs nothing"
+                    Expect.isNone (finder.Find(outside + String.replicate 200 "a/" + "b.cs")) "too deep"
+                    Expect.isTrue finder.Exceeded "one path can be too much"
+                    Expect.isNone (finder.Find(Path.Combine(root, "b.cs"))) "nothing after that"
+                finally
+                    deleteTree root
+
             testCase "a backslash is a name character on Linux and macOS, a separator on Windows"
             <| fun () ->
                 let root = canonicalRoot (tempDirectory "agent-gates-paths")
