@@ -49,16 +49,56 @@ let readReport (json: string) : Result<string list, string> =
     | :? InvalidOperationException
     | :? KeyNotFoundException as ex -> Error $"could not read the report of dotnet format: {ex.Message}"
 
-/// The files that Fantomas would change, which it writes to its output, and those that it could not read, which
-/// are in its errors.
-let readFantomas (output: string) : string list * string list =
+/// What Fantomas says about files.
+type FantomasOutput =
+    {
+        /// Files that it would change, which it writes to its output.
+        Unformatted: string list
+        /// Files that it could not read, which are in its errors.
+        Unreadable: string list
+        /// Other lines about files. They start as those above, but nobody knows which file they mean.
+        Unknown: string list
+    }
+
+/// Reads its text, which is the only report that it has.
+let readFantomas (output: string) : FantomasOutput =
+    let lines = Text.splitLines output
+
     let files pattern =
-        Text.splitLines output
+        lines
         |> List.choose (fun line ->
             let found = Regex.Match(line, pattern, RegexOptions.CultureInvariant)
             if found.Success then Some found.Groups[1].Value else None)
 
-    files @"^! (.+) needs formatting\.$", files @"^x (.+?)(?: could not be parsed.*)?$"
+    let unformatted = @"^! (.+) needs formatting\.$"
+    let unreadable = @"^x (.+) could not be parsed by Fantomas:$"
+
+    {
+        Unformatted = files unformatted
+        Unreadable = files unreadable
+        Unknown =
+            lines
+            |> List.filter (fun line ->
+                Regex.IsMatch(line, "^[!x] ", RegexOptions.CultureInvariant)
+                && not (Regex.IsMatch(line, unformatted, RegexOptions.CultureInvariant))
+                && not (Regex.IsMatch(line, unreadable, RegexOptions.CultureInvariant)))
+    }
+
+/// The files to format, or why that is not known. `isKnown` is for the files that git does not ignore: Fantomas
+/// also looks at ignored ones, such as build output.
+let judgeFantomas
+    (isKnown: string -> bool)
+    (exitCode: int)
+    (output: string)
+    : Result<string list, string * string list> =
+    let said = readFantomas output
+
+    match exitCode, said.Unknown, said.Unreadable |> List.filter isKnown with
+    | 0, [], _ -> Ok []
+    | _, (_ :: _ as lines), _ -> Error("Fantomas said something about files that this version does not know", lines)
+    | _, [], (_ :: _ as files) -> Error($"Fantomas could not read {files.Length} files", files)
+    | _, [], [] when not said.Unformatted.IsEmpty || not said.Unreadable.IsEmpty -> Ok said.Unformatted
+    | code, [], [] -> Error($"Fantomas ended with exit code {code}", [])
 
 let private runDotnet (root: string) (step: Step) (args: string list) =
     let spec = Process.spec "dotnet" args root
@@ -99,27 +139,27 @@ let private checkCSharp redact root (solution: string option) (step: Step) : Asy
         | Ok result -> return Error($"dotnet format ended with exit code {result.ExitCode}", lastLines redact result)
     }
 
-/// `isKnown` is for the files that git knows: Fantomas also looks at ignored ones, such as build output.
 let private checkFSharp redact root (isKnown: string -> bool) (step: Step) : Async<Checked> =
     async {
         match! runDotnet root step [ "fantomas"; "--check"; "." ] with
         | Error e -> return Error(Process.describe e, [])
+        | Ok result when isMissingTool "fantomas" result ->
+            return
+                Error(
+                    "GATE002: Fantomas is not installed; use `dotnet tool restore` or `dotnet tool install fantomas`",
+                    lastLines redact result
+                )
         | Ok result ->
-            let unformatted, unreadable = readFantomas (result.StdOut + "\n" + result.StdErr)
+            return
+                judgeFantomas isKnown result.ExitCode (result.StdOut + "\n" + result.StdErr)
+                |> Result.mapError (fun (reason, lines) ->
+                    let lines =
+                        if lines.IsEmpty then
+                            lastLines redact result
+                        else
+                            lines |> List.truncate 20 |> List.map redact
 
-            match result.ExitCode, unreadable |> List.filter isKnown with
-            | 0, _ -> return Ok []
-            | _, [] when not unformatted.IsEmpty || not unreadable.IsEmpty -> return Ok unformatted
-            | _, [] when isMissingTool "fantomas" result ->
-                return
-                    Error(
-                        "GATE002: Fantomas is not installed; use `dotnet tool restore` or `dotnet tool install fantomas`",
-                        lastLines redact result
-                    )
-            | code, [] -> return Error($"Fantomas ended with exit code {code}", lastLines redact result)
-            | _, files ->
-                return
-                    Error($"Fantomas could not read {files.Length} files", files |> List.truncate 20 |> List.map redact)
+                    reason, lines)
     }
 
 let private hasExtension (extensions: string list) (path: string) =

@@ -40,14 +40,14 @@ let private built: string * string list =
 
     "dotnet", [ file ]
 
-let private guardWith failOn tool (repo: FixtureRepo) since args =
+let private guardWith failOn accept tool (repo: FixtureRepo) since args =
     async {
         let! opened = Git.openRepo repo.Root
-        return! ChangeGuardStep.run tool (Expect.wantOk opened "the repository") since failOn (stepWith args)
+        return! ChangeGuardStep.run tool (Expect.wantOk opened "the repository") since failOn accept (stepWith args)
     }
     |> Async.RunSynchronously
 
-let private guard = guardWith Severity.Error
+let private guard = guardWith Severity.Error false
 
 let private rules (result: StepResult) =
     result.Findings |> List.map _.RuleId |> List.sort
@@ -78,7 +78,7 @@ let tests =
                 Expect.equal result.FailOn (Some Severity.Error) "what fails"
 
                 let scoped =
-                    guardWith Severity.Warning built repo (Some "HEAD") [ "--scope"; "other/**" ]
+                    guardWith Severity.Warning false built repo (Some "HEAD") [ "--scope"; "other/**" ]
 
                 Expect.equal (rules scoped) [ "CG001"; "CG050" ] "with its arguments"
                 Expect.equal scoped.FailOn (Some Severity.Warning) "warnings fail when the policy says so"
@@ -90,6 +90,7 @@ let tests =
                 repo.Write("gate.json", config "HEAD")
                 commit repo
                 Expect.equal (rules (guard built repo None [])) [ "CG091" ] "with the main branch"
+                Expect.isEmpty (rules (guardWith Severity.Error true built repo None [])) "a person accepted it"
                 Expect.isEmpty (rules (guard built repo (Some "HEAD") [])) "a person can choose"
 
             testCase "work that was committed on the local main branch is seen when the server has another one"
@@ -107,35 +108,6 @@ let tests =
                 match (guard built repo None []).Outcome with
                 | Failed(reason, _) -> Expect.stringContains reason "--since" "what to do"
                 | other -> failtest $"{other}"
-
-            testCase "a change of the tools of the gate is an error, whatever change-guard says"
-            <| fun () ->
-                let empty = Sarif.write []
-
-                use repo =
-                    FixtureRepo.CreateFrom [ "dotnet-tools.json", "{}"; "src/.fantomasignore", "a"; "empty", empty ]
-
-                let silent = Helper.command [ "guard"; "empty"; "0" ]
-                Expect.isEmpty (rules (guard silent repo (Some "HEAD") [])) "nothing changed"
-                repo.Write("dotnet-tools.json", "{ }")
-                repo.Write(".config/dotnet-tools.json", "{}")
-                File.Delete(repo.FullPath "src/.fantomasignore")
-                let result = guard silent repo (Some "HEAD") []
-                Expect.equal result.Outcome Finished "the tool said that all is well"
-
-                Expect.equal
-                    (result.Findings
-                     |> List.map (fun f -> f.RuleId, f.Location.Value.Path)
-                     |> List.sort)
-                    [
-                        "GATE003", ".config/dotnet-tools.json"
-                        "GATE003", "dotnet-tools.json"
-                        "GATE003", "src/.fantomasignore"
-                    ]
-                    "each of them"
-
-                let missing = guard ("dotnet", [ "no-such-change-guard" ]) repo (Some "HEAD") []
-                Expect.equal (rules missing).Length 3 "also when the tool does not run"
 
             testCase "an exit code that does not fit the result fails the step"
             <| fun () ->

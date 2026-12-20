@@ -15,6 +15,7 @@
     <Compile Include="BuildTests.fs" />
     <Compile Include="FormatTests.fs" />
     <Compile Include="ChangeGuardTests.fs" />
+    <Compile Include="GateFilesTests.fs" />
     <Compile Include="GateTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>

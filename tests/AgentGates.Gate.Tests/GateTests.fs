@@ -395,7 +395,7 @@ let private runGate (repo: FixtureRepo) (steps: string list) (args: string list)
     repo.Write("gate.json", $"{{ \"steps\": [ {steps} ] }}")
 
     let code =
-        Cli.runIn repo.Root Threading.CancellationToken.None out err (Array.ofList args)
+        Cli.runIn repo.Root Threading.CancellationToken.None out err (Array.ofList ("--accept-gate-change" :: args))
 
     code, out.ToString(), err.ToString()
 

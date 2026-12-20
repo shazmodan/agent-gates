@@ -4,10 +4,12 @@
 Context: plan 05 M2 names the tools. Their behaviour was tried with SDK 10.0.405 and Fantomas 8.1.3.
 Decision:
 - `dotnet format --verify-no-changes --report` ends with 2 when files would change, and the report has their full paths. One `GATE010` error for each file, without a line, so that it is new when the change touches the file.
-- `dotnet fantomas --check .` has no report for programs: lines that start with `!` are files to format, with `x` files that it cannot read. It also looks at files that git ignores, so only files that git knows count. A known file that it cannot read fails the step.
+- `dotnet fantomas --check .` has no report for programs: lines that start with `!` are files to format, with `x` files that it cannot read. A line that starts like that and says something else fails the step. It also looks at files that git ignores, so only files that git knows count. A known file that it cannot read fails the step.
 - Change-guard runs as the installed tool and writes SARIF. All of its findings are new (§7.2): its errors fail the gate, its warnings only with `policy.failOn: warning`. Those that do not fail are in the count of notes.
 - **Its base is `--since` of the person, or else the main branch** (`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists), never `since` of `gate.json`: a change that sets that to HEAD would hide itself. A local main branch that is HEAD is refused, because commits on it would not be checked; `--since HEAD` says that only uncommitted changes matter. A branch of the server that is HEAD is fine: that work was pushed.
-- **`GATE003`: the gate itself reports a change of the tool manifests at the top of the repository and of `.fantomasignore`,** as an error of the change-guard step. The manifest says which program `change-guard` is, so change-guard cannot guard it. As with CG091, a person has to look at such a change. A version of the tool is not compared: another program could print any version.
+- **`GATE003`: the gate itself reports a change of the files that decide what it runs,** in every run and whatever the steps are: `gate.json`, the tool manifests, `NuGet.config` (another package under the same name) and `global.json` (`sdk.paths` can name another SDK) at the top, and response files of the build and `.fantomasignore` anywhere. No step can do this: a change could remove the step, or replace its program. It uses the base of change-guard, or that of the gate when there is none. One that git ignores is reported too, because it is in no diff. `--accept-gate-change` is for a person who looked at it; it also turns off CG091. Never put it into a script or a workflow.
+- Not guarded on purpose: `.editorconfig`, which change-guard reads for what it says (CG004).
+- Who can run git can move branches, also `origin/main`, and so the base. A local run cannot prevent that. CI has to give `--since` itself.
 - The exit code of change-guard has to fit its result: 1 with an error, 0 without.
 - `GATE002` is the reason of a failed step when `dotnet` says that it does not find the tool, and not a finding, as `GATE001` in ADR-017.
 Consequences: a repository whose changes start from another branch than its main one gets more findings from change-guard, unless `--since` is given. Deviation from plan: yes (base; `GATE002` is no finding).
@@ -20,7 +22,7 @@ Decision:
 - A project with several target frameworks says everything once for each. Equal findings count once.
 - **A build that fails always fails the step,** whatever its errors are about: a change can break a file that it does not touch, and that error is on no added line. The step lists up to 20 errors. `GATE001` is the reason when the log has no error or there is no log; it has the last lines of the output. It is the reason of a failed step and not a finding, because a finding without a place counts as old.
 - No build servers (`-nodeReuse:false`, no shared compilation): they outlive the build and keep its output open.
-- The log is in `.gate/run/<id>/` and is deleted after reading.
+- The log is in `.gate/run/<id>/` and is deleted after reading. It may have 200 MB, which is compressed: one that is made to grow when it is read can still use up the memory. The build runs code of the repository, which can do that anyway.
 Consequences: deviation from plan: yes (`GATE001` is no finding).
 
 ## ADR-016 — How the gate runs steps and classifies without a baseline (2026-12-20)

@@ -111,14 +111,25 @@ let tests =
 
             testCase "what Fantomas says about files, on every system"
             <| fun () ->
-                let output =
-                    "! .\\a b.fs needs formatting.\n! ./c.fs needs formatting.\n\n"
-                    + "x ./d.fs could not be parsed by Fantomas:\nx ./e.fs is wrong in a new way\n"
+                let judge exitCode (lines: string list) =
+                    FormatStep.judgeFantomas ((<>) "./ignored.fs") exitCode (String.concat "\n" lines)
+                    |> Result.mapError snd
 
-                Expect.equal
-                    (FormatStep.readFantomas output)
-                    ([ ".\\a b.fs"; "./c.fs" ], [ "./d.fs"; "./e.fs is wrong in a new way" ])
-                    "files"
+                let unformatted =
+                    [ "! .\\a b.fs needs formatting."; "! ./c.fs needs formatting."; "" ]
+
+                let unreadable name =
+                    $"x {name} could not be parsed by Fantomas:"
+
+                Expect.equal (judge 0 [ "" ]) (Ok []) "nothing"
+                Expect.equal (judge 99 unformatted) (Ok [ ".\\a b.fs"; "./c.fs" ]) "to format"
+                Expect.equal (judge 1 (unreadable "./d.fs" :: unformatted)) (Error [ "./d.fs" ]) "not readable"
+                Expect.equal (judge 1 [ unreadable "./ignored.fs" ]) (Ok []) "ignored by git"
+                Expect.equal (judge 1 [ "something else" ]) (Error []) "another error"
+
+                for line in [ "x ./e.fs is wrong in a new way"; "! ./e.fs is wrong in a new way" ] do
+                    for exitCode in [ 0; 1; 99 ] do
+                        Expect.equal (judge exitCode (line :: unformatted)) (Error [ line ]) line
 
             testCase "an unformatted file does not hide one that cannot be read"
             <| fun () ->

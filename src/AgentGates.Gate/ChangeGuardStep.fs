@@ -15,56 +15,6 @@ let private resultFile = "change-guard.sarif"
 /// The program and first arguments of the installed tool.
 let installed: string * string list = "dotnet", [ "change-guard" ]
 
-/// Files that decide which programs the gate runs, or what they look at. Change-guard cannot guard them: one of
-/// them says which program change-guard is.
-let private isGuarded (path: string) =
-    let path = path.ToLowerInvariant()
-
-    path = "dotnet-tools.json"
-    || path = ".config/dotnet-tools.json"
-    || path = ".fantomasignore"
-    || path.EndsWith("/.fantomasignore", System.StringComparison.Ordinal)
-
-let private guardRule: Sarif.ReadRule =
-    {
-        Id = "GATE003"
-        ShortDescription = Some "Tools of the gate changed"
-        HelpText = Some "Change the tools of the gate in a change of their own, and let a person look at it."
-    }
-
-/// An error for each guarded file that the change touches.
-let private guardedChanges (repo: Git.Repo) (baseSha: string) : Async<Result<Finding list, string>> =
-    async {
-        let! tracked = Git.nameStatus repo baseSha None
-        let! untracked = Git.untrackedFiles repo
-
-        match tracked, untracked with
-        | Error e, _
-        | _, Error e -> return Error(Git.describe e)
-        | Ok tracked, Ok untracked ->
-            return
-                tracked
-                |> List.collect (fun change -> change.Path :: Option.toList change.OldPath)
-                |> List.append untracked
-                |> List.map _.Value
-                |> List.distinct
-                |> List.filter isGuarded
-                |> List.map (fun path ->
-                    let message =
-                        "this file decides what the gate runs or checks, and the change touches it"
-
-                    {
-                        Tool = "gate"
-                        RuleId = guardRule.Id
-                        Severity = Severity.Error
-                        Message = message
-                        Location = Some(fileLocation path)
-                        Fingerprint = fingerprint "gate" guardRule.Id path "" message
-                        Properties = Map.empty
-                    })
-                |> Ok
-    }
-
 /// Branches that a change starts from, the best first. Those of the server come first: work that was committed
 /// on the local one would otherwise be its own base.
 let private mainBranches =
@@ -105,6 +55,7 @@ let run
     (repo: Git.Repo)
     (chosenBase: string option)
     (failOn: Severity)
+    (acceptGateChange: bool)
     (step: Step)
     : Async<StepResult> =
     async {
@@ -116,29 +67,10 @@ let run
 
         let! since = findBase repo chosenBase
 
-        let! guarded =
-            match since with
-            | Error reason -> async.Return(Error reason)
-            | Ok since ->
-                async {
-                    match! Git.mergeBase repo since "HEAD" with
-                    | Error e -> return Error(Git.describe e)
-                    | Ok baseSha -> return! guardedChanges repo baseSha
-                }
-
-        match since, guarded, OutputDirectory.forStep root step.Id with
-        | Error reason, _, _
-        | _, Error reason, _
-        | _, _, Error reason -> return failed reason []
-        | Ok since, Ok guarded, Ok _ ->
-            // Also when the tool does not run: that can be the reason.
-            let failed reason output =
-                { failed reason output with
-                    Findings = guarded
-                    Rules = [ guardRule ]
-                    FailOn = Some failOn
-                }
-
+        match since, OutputDirectory.forStep root step.Id with
+        | Error reason, _
+        | _, Error reason -> return failed reason []
+        | Ok since, Ok _ ->
             let args =
                 firstArgs
                 @ [
@@ -178,8 +110,11 @@ let run
                         {
                             Id = step.Id
                             Outcome = Finished
-                            Findings = guarded @ found.Findings
-                            Rules = guardRule :: found.Rules
+                            Findings =
+                                // A person accepted it for the whole gate (GATE003).
+                                found.Findings
+                                |> List.filter (fun f -> not (acceptGateChange && f.RuleId = "CG091"))
+                            Rules = found.Rules
                             Unplaced = found.Unplaced
                             FailOn = Some failOn
                             Duration = result.Duration

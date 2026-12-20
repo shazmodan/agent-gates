@@ -88,7 +88,8 @@ Status: in review
 - Plan 05 M1 security: `since` in `gate.json` can be set to HEAD by the change itself. The change-guard step (M2) must use a base that `gate.json` does not choose, so that CG091 reports this.
 - Plan 05 M1 security: `--output` refuses `.git` by its name, not its short name on Windows (`GIT~1`). The person who runs the tool gives this path.
 - Plan 05 M1: CG030 reports the test "a valid configuration is still a tool error, because no step can run yet". Steps can run now, so a test for exit code 1 replaced it. The owner let the recommended option be taken (2026-12-20): merge with this one known error, without an exception.
-- Plan 05 M2 security: response files (`Directory.Build.rsp`) change how `dotnet build` runs; change-guard reports a change of them, and the build step does not pass `-noAutoResponse`, because repositories need them. Without a change-guard step nothing guards them.
+- Plan 05 M2 security: response files (`Directory.Build.rsp`) change how `dotnet build` runs; GATE003 and change-guard report a change of them, and the build step does not pass `-noAutoResponse`, because repositories need them.
+- Plan 05 M2, for the README (M6): `--accept-gate-change` is for a person only, and CI has to give `--since` itself.
 - Plan 05 M2 security: a program that a step leaves running can still write under `.gate` while later steps run (needs job objects or process groups, as in ADR-006).
 - Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
 - Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.

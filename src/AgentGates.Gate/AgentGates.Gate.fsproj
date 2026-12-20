@@ -23,6 +23,7 @@
     <Compile Include="BuildStep.fs" />
     <Compile Include="FormatStep.fs" />
     <Compile Include="ChangeGuardStep.fs" />
+    <Compile Include="GateFiles.fs" />
     <Compile Include="Classify.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
