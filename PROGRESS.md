@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M1 — Step runner, command steps, SARIF ingestion, basic report (branch feature/gate-m1-step-runner)
-Status: in review
+Milestone: plan 05 M2 — Builtins: build, format, change-guard (branch feature/gate-m2-builtins)
+Status: in progress
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -55,7 +55,7 @@ Status: in review
   - [x] T0.1 Project, tests, package, `--help`, `--version`
   - [x] T0.2 `gate.json`: strict reading, validation, schema
   - [x] T0.3 Plan 05 in docs/plan.md
-- [ ] M1 — Step runner, command steps, SARIF ingestion, basic report
+- [x] M1 — Step runner, command steps, SARIF ingestion, basic report (merged 2026-12-20; reviewer and security approved in an extra fourth round, per the owner's standing instruction to take the recommended option; merged with CG030 as the one known error)
   - [x] T1.1 Runner: modes, `dependsOn`, timeout, timing
   - [x] T1.2 Command steps and their SARIF
   - [x] T1.3 Text and agent reports, classified by changed lines (ADR-016)
