@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M6 — Config, SARIF, polish, release prep
-Status: merged; the tags `core-v0.1.0` and `change-guard-v0.1.0` complete plan 01
+Milestone: plan 05 M0 — Skeleton of the gate runner (branch feature/gate-m0-skeleton)
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -50,6 +50,18 @@ Status: merged; the tags `core-v0.1.0` and `change-guard-v0.1.0` complete plan 0
   - [x] T6.5 Speed test
   - [x] T6.6 Tags `core-v0.1.0` and `change-guard-v0.1.0`
 
+## Milestones (plan 05 — gate runner)
+- [ ] M0 — Skeleton
+  - [x] T0.1 Project, tests, package, `--help`, `--version`
+  - [x] T0.2 `gate.json`: strict reading, validation, schema
+  - [x] T0.3 Plan 05 in docs/plan.md
+- [ ] M1 — Step runner, command steps, SARIF ingestion, basic report
+- [ ] M2 — Builtins: build, format, change-guard
+- [ ] M3 — Tests and diff coverage
+- [ ] M4 — Baseline and ratchet
+- [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
+- [ ] M6 — Integration docs, dogfooding, release prep
+
 ## Follow-ups (non-blocking review findings, ideas)
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
@@ -65,6 +77,9 @@ Status: merged; the tags `core-v0.1.0` and `change-guard-v0.1.0` complete plan 0
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M6: on Windows a run with 50 changed files takes 6 to 12 s (Linux: under 1 s), because every file costs a git process. `git cat-file --batch` would need one.
+- Plan 05 M0: what `since` names must be resolved with `Git.resolveCommit` (M1); `gate.json` is reported by CG091, also when it sets a weaker `since` or `threshold`.
+- Plan 05 M0: a `$schema` in `.changeguard.json` that is no text is accepted, unlike in `gate.json`.
+- Plan 05 M0: the project with the package tests is named after change-guard but tests gate too.
 - M6: a sparse checkout can only be checked with `--head` (ADR-014).
 - M2: CG000 can only be excepted for a path (ADR-014); more than 2 000 open `<` in one statement also triggers it.
 

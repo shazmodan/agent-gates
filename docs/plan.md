@@ -355,3 +355,280 @@ All milestones merged; tags pushed; README complete; every rule has docs and add
 ## 12. Future work (not v1)
 
 Semantic mode with a compilation (e.g. distinguish `Task.Result` from other `.Result`), C# `BannedApiAnalyzers`-style configurable banned API list across both languages, Razor/VB, PR comment output, `--since` auto-detection from CI environment variables.
+
+---
+
+# 05 — Gate runner (`gate`)
+
+**Repo:** `agent-gates` (after plan 01 is merged; uses `AgentGates.Core`).
+**Read first:** `00-shared-workflow.md`.
+**Package:** `AgentGates.Gate` · **Command:** `dotnet gate` · **Rule prefix for its own findings:** `GATE`
+
+---
+
+## 1. Purpose
+
+One command that runs the quality tools for a .NET repository (existing ones plus change guard, the F# complexity analyzers, Floorplan and fsmutate), merges their findings, compares them with a **baseline from `main`**, and writes one compact report an agent can act on. Two modes: `--fast` for every iteration, `--full` before a task is reported done.
+
+**Unique selling point:** local, file-configured, C# *and* F#, and it only fails on **regressions** ("new or worsened compared to main"), so it works on legacy code from day one without a cleanup project. SonarQube's "new code" gate is the closest equivalent, but it needs a server and does not support F#. The report is designed for an agent to fix against, not for a dashboard.
+
+**Value:** turns "write high-quality code" from a sentence in a prompt into a loop the agent can run, read and fix against.
+
+## 2. Scope
+
+**In v1:** step orchestration; builtin steps `build`, `format`, `test`, `diff-coverage`, `change-guard`, `nuget-audit`; generic `command` steps that produce SARIF; baseline via git worktree with cache; regression classification; outputs `agent` (JSON), `text`, `sarif`, `markdown`; subcommands `init`, `explain`, `doctor`.
+**Later (integration milestones in plans 02–04):** builtins `fsharp-analyzers`, `floorplan-diff`, `fsmutate`.
+**Not in v1:** parallel step execution, remote caching, PR comments via API, a web UI.
+
+## 3. Pre-made decisions
+
+| Topic | Decision |
+|---|---|
+| Build findings | Run `dotnet build -bl:<tmp>/build.binlog` and read the binlog with **MSBuild.StructuredLogger** (works for C# and F# diagnostics alike). No stdout regex parsing. |
+| Format | `dotnet format --verify-no-changes --report <tmp>` (C#) and `dotnet fantomas --check` (F#), each only if the repo has files of that language. |
+| Tests | `dotnet test --no-build` with TRX logger and `--collect "XPlat Code Coverage"` (coverlet collector, Cobertura). **Spike** first: .NET 10's `dotnet test` can run in Microsoft.Testing.Platform mode; support the VSTest mode in v1 and detect MTP (via `global.json` `test.runner`) with a clear "not supported yet" error. |
+| Diff coverage | Implemented in-tool from Cobertura + `AgentGates.Core.Diff` (no Python `diff-cover`). |
+| Baseline | `git worktree add` of the merge-base into a temp directory, run the **baselineable** steps there: `build`, `format`, `fsharp-analyzers`, and `command` steps marked `baseline: true`. (`change-guard` is diff-based and needs no baseline run. `floorplan-diff` reuses the same worktree to run `floorplan analyze` on the base; see §11.) Never run tests or mutation testing on the baseline. |
+| Baseline cache | `%LOCALAPPDATA%/agent-gates/baselines/` (Windows) or `$XDG_CACHE_HOME/agent-gates/baselines/` (default `~/.cache/…`). Key: SHA-256 of `mergeBaseSha + gate.json content + gate version + versions of each step's tool`. |
+| Matching | By fingerprint (SARIF `partialFingerprints`, else a computed fallback). Metric findings compare values (§7). |
+| Execution | Sequential in config order, with `dependsOn`. No shell; `AgentGates.Core.Process` for everything. |
+| Config | `gate.json` at repo root, strict JSON, JSON schema published. |
+
+## 4. Trust model
+
+The gate runner **builds and tests** the repository (and the baseline worktree), which executes repository-controlled code (MSBuild targets, tests, analyzers). It runs `command` steps from `gate.json`, which is repository content. This is the same trust as running `dotnet build`/`dotnet test`; the README must say so prominently.
+
+Within that model, the security reviewer must still check: no shell invocation; argument injection impossible through config values; worktree created in a temp dir and always removed; the baseline cache cannot be poisoned across repos (key includes repo identity: the absolute path of the repo root's `.git` dir hashed, plus remote URL if present); environment variables never appear in reports; output files written only under the repo's `.gate/` dir or an explicit `--output`.
+
+## 5. CLI
+
+```
+dotnet gate [--fast | --full] [options]       (default: --fast)
+  --since <ref>               Base for diff and baseline (default: main)
+  --format agent|text|sarif|markdown          (default: text; 'agent' = compact JSON)
+  --output <path>             Write report to file (default stdout); SARIF also always written to .gate/last.sarif
+  --no-baseline               Skip worktree baseline; classify by changed lines only (§7.3)
+  --refresh-baseline          Ignore cache for the baseline
+  --only <stepId>             Run one step (repeatable)
+  --max-findings <n>          Cap findings listed in agent/text output (default 50)
+  --config <path>             Default: <repo>/gate.json
+
+dotnet gate init              Write a starter gate.json for this repo and print suggested tool installs
+dotnet gate explain <ruleId>  Print how to fix a rule (from step rule metadata or builtin docs)
+dotnet gate doctor            Check git, SDKs, configured tools, config validity
+```
+
+Exit codes: `0` no regressions, `1` regressions (or a failed step that has no baseline semantics, like tests), `2` tool/config error.
+
+## 6. Configuration (`gate.json`)
+
+```json
+{
+  "solution": "MySolution.sln",
+  "since": "main",
+  "steps": [
+    { "id": "build",          "builtin": "build",          "modes": ["fast", "full"] },
+    { "id": "format",         "builtin": "format",         "modes": ["fast", "full"] },
+    { "id": "change-guard",   "builtin": "change-guard",   "modes": ["fast", "full"], "args": ["--scope", "src/Auth/**"] },
+    { "id": "test",           "builtin": "test",           "modes": ["full"], "dependsOn": ["build"] },
+    { "id": "diff-coverage",  "builtin": "diff-coverage",  "modes": ["full"], "dependsOn": ["test"], "threshold": 80 },
+    { "id": "nuget-audit",    "builtin": "nuget-audit",    "modes": ["full"] },
+    { "id": "arch",           "command": "dotnet", "args": ["run", "--project", "tools/ArchRules", "--", "--sarif", "{out}/arch.sarif"],
+      "produces": { "sarif": "{out}/arch.sarif" }, "modes": ["full"], "baseline": false, "timeoutSeconds": 300 }
+  ],
+  "policy": {
+    "failOn": "error",
+    "newCode": { "diffCoverage": 80, "mutationScore": 70 },
+    "legacy": "count-only"
+  }
+}
+```
+
+- `{out}` is replaced by the step's output dir (`.gate/run/<stepId>/`); it is the **only** placeholder; no environment-variable expansion.
+- `args` are passed as-is to `ArgumentList`.
+- Unknown properties → exit 2.
+- `.gate/` is added to `.gitignore` by `gate init`.
+
+## 7. Classification
+
+Every step produces `Finding list` (Core type) plus optional `Metrics`. Each finding gets a class:
+
+### 7.1 With a baseline
+- **new** — fingerprint not in baseline → regression.
+- **worsened** — same fingerprint, finding carries `properties["metric.value"]` and `properties["metric.direction"]` (`higher-is-worse` or `lower-is-worse`), and the value got worse → regression. Message shows both values ("23, was 12 on main").
+- **legacy** — present in baseline, not worse → not a regression; counted only.
+- **fixed** — in baseline, absent now → counted (reported as positive news).
+
+### 7.2 Steps without baseline semantics
+- `test`: any failing test is a regression (tests must pass, period). Report test name, first assertion message, file:line from TRX stack trace when available.
+- `diff-coverage`: coverage of changed coverable lines below threshold → one regression finding listing uncovered line ranges per file (max 10 files, ranges collapsed like `42-47, 51`).
+- `change-guard`: already diff-based; its errors/warnings map directly (errors are regressions; warnings are regressions only when `failOn` is `warning`).
+- `nuget-audit`: vulnerabilities in packages are regressions if the package/version was introduced or changed in the diff, legacy otherwise (compare with `Directory.Packages.props`/project files at base).
+
+### 7.3 `--no-baseline`
+A finding is a regression when its location is on an added line of the diff (Core `Diff`), legacy otherwise. Findings without a location are legacy. The report states that the fallback was used.
+
+### 7.4 Fallback fingerprint
+If a SARIF result has no `partialFingerprints`: SHA-256 of `tool|ruleId|path|message-with-digits-removed`, first 16 hex chars. Document that this is less stable.
+
+## 8. Output
+
+### Agent format (`--format agent`)
+```json
+{
+  "result": "fail",
+  "mode": "fast",
+  "base": "4f2a91c",
+  "regressions": [
+    { "step": "change-guard", "rule": "CG001", "severity": "error",
+      "file": "src/Auth/TokenService.cs", "line": 42,
+      "message": "new suppression: #pragma warning disable CS8602",
+      "fix": "Remove the pragma and fix the nullable warning at the flagged expression. Run `dotnet gate explain CG001`." },
+    { "step": "fsharp-analyzers", "rule": "FCC001", "severity": "warning",
+      "file": "src/Auth/Session.fs", "line": 88,
+      "message": "Cognitive complexity 23 > 15 (was 12 on main)" }
+  ],
+  "failedSteps": [],
+  "counts": { "regressions": 2, "legacy": 214, "fixed": 3 },
+  "truncated": 0,
+  "next": "Fix regressions in order. Do not suppress warnings or edit gate.json."
+}
+```
+- Sorted: errors first, then by file, then line. Capped by `--max-findings`; `truncated` says how many were cut.
+- `fix` comes from a per-rule hint table (builtins and change-guard rules) or the SARIF rule's `help.text` (first 300 chars).
+- Legacy findings are **never** listed, only counted.
+- Messages pass through `Text.sanitizeForTerminal`.
+
+### Text, SARIF, markdown
+- Text: same content, human layout, one line per regression, step timing table at the end.
+- SARIF: all runs from all steps merged into one SARIF log, each result tagged with `properties.gateClass` (`new|worsened|legacy|fixed`). Always written to `.gate/last.sarif`.
+- Markdown: summary table + regressions list; if `GITHUB_STEP_SUMMARY` is set, also append there.
+
+## 9. Architecture
+
+```
+src/AgentGates.Gate/
+  Config.fs         gate.json types, strict load, validation (unique ids, dependsOn exists, no cycles)
+  Steps/
+    Step.fs         type Step = { Id; Run: StepContext -> Async<Result<StepResult, StepError>> }
+    Build.fs        dotnet build + binlog reader
+    Format.fs       dotnet format report + fantomas --check
+    Test.fs         dotnet test, TRX parse, cobertura collection
+    DiffCoverage.fs pure: cobertura + diff -> coverage result
+    ChangeGuard.fs  runs `dotnet change-guard --format sarif`
+    NugetAudit.fs   `dotnet list package --vulnerable --include-transitive --format json`
+    Command.fs      generic command + SARIF ingestion
+  Baseline.fs       worktree lifecycle, cache read/write
+  Classify.fs       pure: (current findings, baseline findings, diff, policy) -> classified
+  Report.fs         agent/text/markdown renderers
+  Hints.fs          per-rule fix hints
+  Init.fs, Doctor.fs, Explain.fs
+  Cli.fs
+tests/AgentGates.Gate.Tests/
+  fixtures/         tiny C# and F# solutions (one project each + one test project)
+  golden/
+```
+
+Pure modules: `Classify`, `DiffCoverage`, `Report`, `Config` validation, binlog→Finding mapping (given parsed records). IO: step runners, `Baseline`, `Cli`.
+
+## 10. Milestones
+
+### M0 — Skeleton
+- T0.1 Add `AgentGates.Gate` project and tests to the `agent-gates` solution; tool packaging; `gate --help`, `--version`.
+- T0.2 `gate.json` types, strict loading, validation, JSON schema at `schemas/gate.schema.json`.
+- T0.3 Update `docs/plan.md` to include this plan (append; keep plan 01).
+
+Acceptance:
+- Config validation tests: duplicate step id, unknown `dependsOn`, dependency cycle, unknown property, unknown builtin → exit 2 with a message naming the problem.
+- `{out}` is the only expanded placeholder: a test with `"args": ["$HOME", "%PATH%", "{other}"]` passes them literally.
+
+### M1 — Step runner, command steps, SARIF ingestion, basic report
+- T1.1 Sequential runner honoring `modes`, `dependsOn` (skip dependents of failed steps, report them as `skipped`), per-step timeout (default 600 s), timing.
+- T1.2 `command` steps via `Process.run`, SARIF ingestion via `Sarif.read`.
+- T1.3 Text and agent renderers, without baseline (all findings classified by §7.3 using the diff).
+
+Acceptance:
+- A `command` step whose executable does not exist → step `failed` with a clear error and exit 1 (a failed step counts as a regression); other independent steps still run.
+- Timeout kills the process tree (test with a sleeping child that spawns a grandchild).
+- Malformed SARIF from a step → step `failed` with "could not read SARIF", no crash.
+- Golden tests for agent and text output.
+
+### M2 — Builtins: build, format, change-guard
+- T2.1 **Spike:** MSBuild.StructuredLogger API for reading warnings/errors (code, file, line, column, project) from a binlog produced by .NET 8 and .NET 10 SDKs; record in ADR.
+- T2.2 `build` step: findings from binlog; build failure without diagnostics (e.g. restore failure) → one `GATE001` error with the last 20 lines of output.
+- T2.3 `format` step for C# and F#, only for detected languages; findings per file (`GATE010` "file not formatted"; location = file only).
+- T2.4 `change-guard` step (calls the installed tool; if missing, `GATE002` error with install command).
+
+Acceptance:
+- Fixture C# solution with one CS8602 warning (warnings not as errors) → 1 build finding with correct file/line/column/code. Same for an F# FS0025 incomplete-match warning.
+- Fixture with an unformatted `.fs` file and an unformatted `.cs` file → 2 format findings; formatted fixture → 0.
+- Builds use `-nologo` and a temp binlog path; binlog deleted after reading.
+
+### M3 — Tests and diff coverage
+- T3.1 **Spike:** `dotnet test` behaviour on .NET 8 and .NET 10 SDKs with VSTest, TRX location, coverlet collector output location; MTP detection. Record in ADR.
+- T3.2 `test` step: failures from TRX as findings (`GATE020`), with stack-trace file:line when present.
+- T3.3 `diff-coverage` step: merge Cobertura files, map paths to repo-relative (handle `<sources>` + relative `filename`, absolute paths, Windows paths), compute coverage on added coverable lines.
+
+Acceptance:
+- Fixture: one failing test → one `GATE020` regression with test name and assertion message; exit 1.
+- Diff-coverage property test: synthetic Cobertura + synthetic diff → computed percentage equals a reference implementation for ≥200 random cases.
+- Lines added but not coverable (comments, blank, signatures) don't count.
+- Coverage of 79.9 % with threshold 80 → regression; message lists uncovered ranges.
+- Changed files with no coverage data at all (e.g. a non-test-covered project) are reported as 0 % for their coverable lines only if they appear in Cobertura; otherwise listed as "no coverage data" (note), and documented.
+
+### M4 — Baseline and ratchet
+- T4.1 `Baseline`: create worktree of merge-base in a temp dir (`git worktree add --detach`), run baselineable steps there with the same config, collect findings, remove worktree in `finally` (`git worktree remove --force` then `git worktree prune`).
+- T4.2 Cache with the key from §3, including repo identity; `--refresh-baseline`; cache entries older than 30 days deleted on each run.
+- T4.3 `Classify` per §7.1 including metric worsening.
+- T4.4 After merge: switch this repo's fast checks to `dotnet gate --fast` in `CLAUDE.md` (00 §6.1).
+
+Acceptance:
+- Fixture repo: main has 2 build warnings; branch adds 1 new and fixes 1 → `regressions: 1, legacy: 1, fixed: 1`.
+- Finding moved 10 lines down (unrelated insertion above) → legacy, not new.
+- Metric finding with value 12 on base and 23 on head → `worsened` regression with "was 12" in message; 12 → 12 → legacy; 12 → 10 → legacy (and not "fixed").
+- Second run hits the cache (test asserts the baseline step runner was not invoked) and produces identical output.
+- Killing the process during baseline (simulate via cancellation) leaves no worktree registered (`git worktree list` shows only the main one) on the next run, thanks to prune at start.
+- Two different repos with the same merge-base SHA do not share cache entries.
+
+### M5 — Agent features: hints, explain, init, doctor, nuget-audit, markdown
+- T5.1 `Hints` table for all `GATE*` rules and all change-guard rules (read from change-guard's `--list-rules`/`--explain` output, not duplicated).
+- T5.2 `explain`, `init` (detect solution, languages, test projects; write `gate.json`; add `.gate/` to `.gitignore`; print but don't run `dotnet tool install` commands), `doctor`.
+- T5.3 `nuget-audit` step per §7.2.
+- T5.4 Markdown output and `GITHUB_STEP_SUMMARY`.
+
+Acceptance:
+- `gate init` on the C# fixture and the F# fixture produces configs that pass `gate --fast` on a clean checkout.
+- `gate init` refuses to overwrite an existing `gate.json` (exit 2) unless `--force`.
+- `doctor` reports missing `change-guard` with the exact install command.
+- `explain CG001` prints the change-guard rule docs.
+- `nuget-audit`: a fixture referencing a package version with a known advisory (use a local fake advisory source if the real one needs network — **tests must not need network**; mock the `dotnet list` JSON output) → regression only when the reference was added in the diff.
+
+### M6 — Integration docs, dogfooding, release prep
+- T6.1 README: install, `gate init`, fast/full loops, trust model (prominent), config reference, output reference.
+- T6.2 `docs/agents.md`: how to wire it into agents.
+  - Claude Code: a `Stop` hook running `dotnet gate --fast --format agent` that blocks stopping and feeds findings back when exit code is 1. **Spike:** verify current Claude Code hook semantics (event name, exit code that blocks and returns stderr to the model) before documenting; record in ADR.
+  - CLAUDE.md snippet: "Before reporting done, run `dotnet gate --full --format agent` and fix all regressions. Never edit gate.json or .changeguard.json."
+  - GitHub Copilot custom agents: instruction snippet for the Test Runner role.
+  - GitHub Actions job snippet.
+- T6.3 Dogfood: `agent-gates` CI runs `dotnet gate --full --since origin/main` on branch pushes.
+- T6.4 Tag `gate-v0.1.0` after merge.
+
+Acceptance:
+- CI on the branch runs the gate on itself and passes.
+- Docs contain copy-pasteable snippets that a test validates syntactically (JSON snippets parse; the hook command matches the actual CLI flags, asserted by a test that parses the docs code blocks).
+
+## 11. Integration milestones owned by other plans
+
+- Plan 02 adds builtin `fsharp-analyzers` (baselineable; FCC findings carry `metric.value`/`metric.direction`).
+- Plan 03 adds builtin `floorplan-diff` (diff-based like change-guard; runs `floorplan analyze` on head and on the baseline worktree, then `floorplan diff --format sarif`).
+- Plan 04 adds builtin `fsmutate` (full mode only; no baseline; mutation score on changed code below threshold → regression).
+
+Each of those is a milestone in this repo (for 02 and 03, the integration is code in `AgentGates.Gate` that calls the external tool) and follows the normal review/merge loop.
+
+## 12. Definition of done (v1)
+
+M0–M6 merged and tagged; the gate runs on its own repo in CI; fast mode on the fixture solutions completes in < 60 s on CI Linux (excluding first restore); all outputs golden-tested; README states the trust model.
+
+## 13. Future work
+
+Parallel steps, per-directory policies, coverage-based test selection, a PR-comment output via `gh`, MTP test support, remote baseline cache.

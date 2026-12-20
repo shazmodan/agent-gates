@@ -1,0 +1,242 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/shazmodan/agent-gates/main/schemas/gate.schema.json",
+  "title": "Configuration of gate (gate.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "steps"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "solution": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\.([sS][lL][nN]([xXfF])?|[cCfF][sS][pP][rR][oO][jJ])$",
+      "description": "Solution or project to build, from the top of the repository."
+    },
+    "since": {
+      "type": "string",
+      "minLength": 1,
+      "default": "main",
+      "description": "Base of the change."
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/definitions/step"
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "failOn": {
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "default": "error"
+        },
+        "newCode": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "diffCoverage": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 80
+            },
+            "mutationScore": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 70
+            }
+          }
+        },
+        "legacy": {
+          "enum": [
+            "count-only"
+          ]
+        }
+      }
+    }
+  },
+  "definitions": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,49}$",
+          "description": "Name of the step, also of its directory .gate/run/<id>."
+        },
+        "builtin": {
+          "enum": [
+            "build",
+            "format",
+            "test",
+            "diff-coverage",
+            "change-guard",
+            "nuget-audit"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Program to run, without a shell."
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "string"
+          },
+          "description": "For a command: passed on as they are. {out} stands for the output directory of the step; nothing else is replaced. For change-guard: only --scope <glob>, repeatable. Other builtins take none."
+        },
+        "modes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "fast",
+              "full"
+            ]
+          },
+          "description": "Default: both.",
+          "maxItems": 1000
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,49}$"
+          },
+          "maxItems": 1000
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 600
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Least coverage of changed lines in percent. Default: policy.newCode.diffCoverage."
+        },
+        "produces": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sarif"
+          ],
+          "properties": {
+            "sarif": {
+              "type": "string",
+              "pattern": "^\\{out\\}(?:/(?!(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|(?:[cC][oO][mM]|[lL][pP][tT])[0-9])(?:\\.|/|$))(?!\\.+(?:/|$))[^\\\\:*?\"<>|{}/ ](?:[^\\\\:*?\"<>|{}/]*[^\\\\:*?\"<>|{}/. ])?)+$",
+              "description": "The SARIF file that the command writes, in {out}/."
+            }
+          }
+        },
+        "baseline": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also run on the base, to tell old findings from new ones."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "builtin"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "command"
+                ]
+              },
+              {
+                "required": [
+                  "produces"
+                ]
+              },
+              {
+                "required": [
+                  "baseline"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "command"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "builtin"
+                ]
+              },
+              {
+                "required": [
+                  "threshold"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "if": {
+        "required": [
+          "threshold"
+        ]
+      },
+      "then": {
+        "properties": {
+          "builtin": {
+            "const": "diff-coverage"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "not": {
+                  "const": "change-guard"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

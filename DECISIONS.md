@@ -1,5 +1,18 @@
 # Decisions
 
+## ADR-015 — `gate.json` is checked beyond its syntax (2026-12-20)
+Context: plan 05 §6 lists the checks for step ids, dependencies and unknown names, and says nothing about several other cases.
+Decision:
+- A step that runs in a mode in which a dependency does not run is an error. Otherwise it would depend on something that never happened, or the mode would be wider than it says.
+- A step may depend on a later one; the runner (M1) puts dependencies first.
+- An id has lower case letters, digits and `-`, and is not the name of a device on Windows: it is the name of a directory.
+- The file that a command produces is in `{out}/`, so that no other file is taken for a result. Its names must be usable on every system: no device, stream, `\\` or second `{out}`.
+- **Builtins take only the arguments that are listed for them:** `--scope <glob>` for `change-guard`, nothing for the others yet. The plan passes `args` on as they are, but then `gate.json` could give `--accept-config-change` or `--since HEAD` to the step that guards it. A milestone that needs an option adds it.
+- A `gate.json` at the top of the repository that is a symbolic link is refused.
+- `modes` defaults to both. `threshold` belongs to `diff-coverage` only, `produces` and `baseline` to commands only.
+- The reader and the schema are tested with the same examples.
+Consequences: some files that the plan does not forbid are refused. Deviation from plan: yes (§6: `args` of builtins).
+
 ## ADR-014 — Configuration file, output files and running on this repository (2026-12-20)
 Context: M6 adds `.changeguard.json`, SARIF, `--output`, and the gate on its own repository. The change that is checked can contain the configuration.
 Decision:
