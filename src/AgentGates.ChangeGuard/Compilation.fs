@@ -986,15 +986,11 @@ type Projects(version: Version, isLenient: string -> bool) =
         for target in
             actingTargets
                 (List.ofSeq targets)
-                [
+                (seq {
                     for KeyValue(name, values) in assigned do
-                        if
-                            name.EndsWith("dependson", StringComparison.Ordinal)
-                            || name.EndsWith("targets", StringComparison.Ordinal)
-                        then
-                            for value in values do
-                                yield! splitList (value.ToLowerInvariant())
-                ] do
+                        for value in values do
+                            name, value
+                }) do
             let hooks = String.Join(';', target.Hooks)
 
             doubt

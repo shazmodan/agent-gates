@@ -442,6 +442,87 @@ let closerLookTests =
             silent "a target for publishing" [] [ project (target "AfterTargets=\"Publish\"" "<Exec Command=\"x\" />") ]
             silent "a target that nothing calls" [] [ project (target "" "<Exec Command=\"x\" />") ]
             caught
+                "a target after one of every build that has clean in its name"
+                []
+                [
+                    project (target "AfterTargets=\"IncrementalClean\"" "<Exec Command=\"x\" />")
+                ]
+            caught
+                "a target before one of every restore that has pack in its name"
+                []
+                [
+                    project (target "BeforeTargets=\"CollectPackageReferences\"" "<Exec Command=\"x\" />")
+                ]
+            caught
+                "a target that the SDK calls when a project has it"
+                []
+                [ project "<Target Name=\"AfterBuild\"><Exec Command=\"x\" /></Target>" ]
+            silent
+                "a target that the SDK calls, and that only says something"
+                []
+                [ project "<Target Name=\"AfterBuild\"><Message Text=\"x\" /></Target>" ]
+            caught
+                "an empty target that replaces the one for packages"
+                []
+                [ project "<Target Name=\"ResolvePackageAssets\" />" ]
+            caught
+                "a target after one of the project that has pack in its name"
+                []
+                [
+                    project (
+                        target "AfterTargets=\"Unpack\"" "<Exec Command=\"x\" />"
+                        + "<Target Name=\"Unpack\" BeforeTargets=\"Build\" />"
+                    )
+                ]
+            silent
+                "a target after one of the project that only runs for publishing"
+                []
+                [
+                    project (
+                        target "AfterTargets=\"Docs\"" "<Exec Command=\"x\" />"
+                        + "<Target Name=\"Docs\" AfterTargets=\"Publish\" />"
+                    )
+                ]
+            caught
+                "a target that another one calls by a property"
+                []
+                [
+                    project (
+                        propertyGroup "<A>X</A>"
+                        + target "" "<Exec Command=\"x\" />"
+                        + "<Target Name=\"Y\" BeforeTargets=\"Build\" DependsOnTargets=\"$(A)\" />"
+                    )
+                ]
+            caught
+                "a target that another one calls by an item"
+                []
+                [
+                    project (
+                        itemGroup "<T Include=\"X\" />"
+                        + target "" "<Exec Command=\"x\" />"
+                        + "<Target Name=\"Y\" BeforeTargets=\"Build\"><CallTarget Targets=\"@(T)\" /></Target>"
+                    )
+                ]
+            caught
+                "a target that another one calls by a part of its name"
+                []
+                [
+                    project (
+                        propertyGroup "<A>Stop</A>"
+                        + "<Target Name=\"StopAll\"><Exec Command=\"x\" /></Target>"
+                        + "<Target Name=\"Y\" BeforeTargets=\"Build\" DependsOnTargets=\"$(A)All\" />"
+                    )
+                ]
+            caught
+                "a target for packing, when every build packs"
+                []
+                [
+                    project (
+                        propertyGroup "<GeneratePackageOnBuild>true</GeneratePackageOnBuild>"
+                        + target "AfterTargets=\"Pack\"" "<Exec Command=\"x\" />"
+                    )
+                ]
+            caught
                 "a target that another one calls"
                 []
                 [

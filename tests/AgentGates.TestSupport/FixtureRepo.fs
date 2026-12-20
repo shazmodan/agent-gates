@@ -51,8 +51,9 @@ let allowBlockingTests () =
     let _, completionPort = Threading.ThreadPool.GetMinThreads()
     Threading.ThreadPool.SetMinThreads(64, max 64 completionPort) |> ignore
 
+/// Without maintenance: a commit starts it in the background, where it changes files while they are copied.
 let private settings =
-    "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tsafecrlf = false\n"
+    "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tsafecrlf = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"
 
 /// All files and directories below a directory, with relative paths.
 let private contentsOf (root: string) : (string * byte array) list * string list =

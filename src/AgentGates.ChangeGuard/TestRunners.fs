@@ -302,14 +302,47 @@ let private harmlessTasks =
             "xmlpeek"
         ]
 
-/// Parts of the names of targets that do not run in a build or test.
-let private otherWork = [ "publish"; "pack"; "nuspec"; "clean" ]
+/// Targets of the SDK that do not run in a build or test. Parts of names do not tell: `IncrementalClean` and
+/// `CollectPackageReferences` run every time.
+let private otherWork =
+    set
+        [
+            "publish"
+            "beforepublish"
+            "afterpublish"
+            "aftersdkpublish"
+            "prepareforpublish"
+            "computefilestopublish"
+            "computeresolvedfilestopublishlist"
+            "computeandcopyfilestopublishdirectory"
+            "copyfilestopublishdirectory"
+            "publishcontainer"
+            "pack"
+            "packtool"
+            "generatenuspec"
+            "_intermediatepack"
+            "_getpackagefiles"
+            "clean"
+            "coreclean"
+            "beforeclean"
+            "afterclean"
+        ]
 
-let private isOtherWork (target: string) =
-    not (target.Contains "$(")
-    && otherWork
-       |> List.exists (fun word -> target.Contains(word, StringComparison.Ordinal))
-    && not (target.Contains("resolvepackage", StringComparison.Ordinal))
+/// Empty targets of the SDK that run in a build, and that are there to be replaced.
+let private extensionPoints =
+    set
+        [
+            "beforebuild"
+            "afterbuild"
+            "beforerebuild"
+            "afterrebuild"
+            "beforecompile"
+            "aftercompile"
+            "beforeresgen"
+            "afterresgen"
+            "beforeresolvereferences"
+            "afterresolvereferences"
+        ]
 
 /// Properties and items with which a target can change where the output goes or what runs. Those that are
 /// interpreted wherever they are, also in targets, are not here.
@@ -328,6 +361,18 @@ let private isRelevantChange (name: string) =
        ]
        |> List.exists (fun start -> name.StartsWith(start, StringComparison.Ordinal))
 
+/// Whether the name of a target is put together in a way that is not followed. What is only a property can
+/// be any of the values of properties.
+let private isComputedName (name: string) =
+    name.Contains "@("
+    || name.Contains "%("
+    || (name.Contains "$("
+        && not (
+            name.StartsWith("$(", StringComparison.Ordinal)
+            && name.IndexOf ')' = name.Length - 1
+            && name |> Seq.forall (fun c -> Char.IsLetterOrDigit c || "$()_-".Contains c)
+        ))
+
 /// Whether a target does something that can keep tests from being compiled or run.
 let private isActing (target: MsBuildTarget) =
     target.Tasks |> List.exists (harmlessTasks.Contains >> not)
@@ -336,24 +381,50 @@ let private isActing (target: MsBuildTarget) =
        |> List.exists (fun name -> name.Contains("clean", StringComparison.Ordinal))
 
 /// The targets that can keep tests from being compiled or run: those that replace one of the SDK, and
-/// those that do something in a build or test. `called` are names in properties such as `BuildDependsOn`.
-let actingTargets (targets: MsBuildTarget list) (called: string list) : MsBuildTarget list =
+/// those that do something in a build or test. `properties` are the names and values of all properties, in
+/// which targets can be named, such as in `BuildDependsOn`.
+let actingTargets (targets: MsBuildTarget list) (properties: (string * string) seq) : MsBuildTarget list =
     let replaces (target: MsBuildTarget) =
         splitList target.Name |> List.exists sdkTargets.Value.Contains
 
     let byName = Dictionary<string, List<MsBuildTarget>>()
+    let byHook = Dictionary<string, List<MsBuildTarget>>()
+
+    let add (index: Dictionary<string, List<MsBuildTarget>>) name target =
+        match index.TryGetValue name with
+        | true, known -> known.Add target
+        | _ -> index[name] <- List [ target ]
 
     for target in targets do
-        match byName.TryGetValue target.Name with
-        | true, known -> known.Add target
-        | _ -> byName[target.Name] <- List [ target ]
+        add byName target.Name target
+
+        for hook in target.Hooks do
+            add byHook hook target
+
+    /// Whether a target runs at this one whatever else does. For one of these files, that has to be found out.
+    let isRunning (hook: string) =
+        not (otherWork.Contains hook || byName.ContainsKey hook)
 
     // Whatever runs in a build, and what that calls in turn.
     let running = HashSet<string>()
-    let waiting = Queue<string>(called)
+    let waiting = Queue<string>()
+    let mutable isComputed = false
+
+    for name, value in properties do
+        if targets.IsEmpty then
+            ()
+        elif name = "generatepackageonbuild" then
+            if not (value.Trim().Equals("false", StringComparison.OrdinalIgnoreCase)) then
+                waiting.Enqueue "pack"
+        else
+            splitList (value.ToLowerInvariant()) |> List.iter waiting.Enqueue
 
     for target in targets do
-        if replaces target || target.Hooks |> List.exists (isOtherWork >> not) then
+        if
+            replaces target
+            || extensionPoints.Contains target.Name
+            || List.exists isRunning target.Hooks
+        then
             waiting.Enqueue target.Name
 
     while waiting.Count > 0 do
@@ -363,7 +434,19 @@ let actingTargets (targets: MsBuildTarget list) (called: string list) : MsBuildT
             match byName.TryGetValue name with
             | true, known ->
                 for target in known do
-                    target.Calls |> List.iter waiting.Enqueue
+                    for name in target.Calls do
+                        if not isComputed && isComputedName name then
+                            // Once is enough for all of them.
+                            isComputed <- true
+                            targets |> List.iter (fun t -> waiting.Enqueue t.Name)
+                        else
+                            waiting.Enqueue name
+            | _ -> ()
+
+            match byHook.TryGetValue name with
+            | true, hooked ->
+                for target in hooked do
+                    waiting.Enqueue target.Name
             | _ -> ()
 
     targets
@@ -454,14 +537,9 @@ let private decisions (contents: FileContents) : string list =
                 elif i.Kind = "packagereference" && i.Remove + i.ExcludeAssets <> "" then
                     $"{i.Kind} {i.Include}|{i.Update}|{i.Remove}|{i.ExcludeAssets} if {i.Condition}"
 
-            let called =
-                [
-                    for p in scan.Properties do
-                        if hasDecisiveName p.Name then
-                            yield! splitList (p.Value.ToLowerInvariant())
-                ]
+            let properties = scan.Properties |> Seq.map (fun p -> p.Name, p.Value)
 
-            for t in actingTargets scan.Targets called do
+            for t in actingTargets scan.Targets properties do
                 $"target {t.Name} {t.Hooks} {t.Text} if {t.Condition}"
         ]
     | Options lines ->
