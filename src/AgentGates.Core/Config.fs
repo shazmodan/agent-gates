@@ -12,6 +12,12 @@ let maxLength = 1_000_000
 /// Most errors that are kept.
 let private maxErrors = 20
 
+/// Longest error, in characters: it can contain text of the document.
+let private maxErrorLength = 300
+
+/// Most items in an array, and most properties in an object. Every item can cost work for every finding.
+let maxItems = 1_000
+
 /// Collects what is wrong in a document. Every function gives a usable value after an error, so that all
 /// errors are found at once; the caller must not use the result when there are any.
 type Reader() =
@@ -23,7 +29,14 @@ type Reader() =
     /// Adds an error about the value at a place such as `allow[0].path`; "" is the whole document.
     member _.Fail (place: string) (message: string) : unit =
         if errors.Count < maxErrors then
-            errors.Add(if place = "" then message else $"{place}: {message}")
+            let error = if place = "" then message else $"{place}: {message}"
+
+            errors.Add(
+                if error.Length <= maxErrorLength then
+                    error
+                else
+                    error.Substring(0, maxErrorLength) + "…"
+            )
 
     /// The properties of an object, of which only these are allowed, each at most once.
     member this.Object (place: string) (allowed: string list) (element: JsonElement) : Map<string, JsonElement> =
@@ -43,6 +56,9 @@ type Reader() =
         if element.ValueKind <> JsonValueKind.Object then
             this.Fail place "must be an object"
             []
+        elif element.EnumerateObject() |> Seq.length > maxItems then
+            this.Fail place $"has more than {maxItems} properties"
+            []
         else
             let names = HashSet<string>()
 
@@ -58,6 +74,9 @@ type Reader() =
     member this.Items (place: string) (element: JsonElement) : (string * JsonElement) list =
         if element.ValueKind <> JsonValueKind.Array then
             this.Fail place "must be an array"
+            []
+        elif element.GetArrayLength() > maxItems then
+            this.Fail place $"has more than {maxItems} items"
             []
         else
             element.EnumerateArray()
@@ -115,5 +134,7 @@ let read (text: string) (readRoot: Reader -> JsonElement -> 'a) : Result<'a, str
             match reader.Errors with
             | [] -> Ok value
             | errors -> Error(String.Join("; ", errors))
-        with :? JsonException as ex ->
-            Error $"is not valid JSON: {ex.Message}"
+        with
+        | :? JsonException as ex -> Error $"is not valid JSON: {ex.Message}"
+        // An escape such as \ud800 alone is JSON, but not text.
+        | :? InvalidOperationException -> Error "has text that is not valid Unicode"

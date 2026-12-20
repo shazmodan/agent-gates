@@ -40,9 +40,10 @@ type Arguments =
             | Head _ -> "analyze this commit instead of the working tree."
             | Repo _ -> "repository directory (default: the current directory)."
             | Config _ ->
-                "configuration file (default: .changeguard.json at the top of the repository, if it is there)."
+                "configuration file, relative to the current directory (default: .changeguard.json at the top of the repository, if it is there)."
             | Format _ -> "output format (default: text)."
-            | Output _ -> "write the report to this file instead of the standard output."
+            | Output _ ->
+                "write the report to this file, relative to the current directory, instead of the standard output."
             | Fail_On _ -> "exit with 1 for findings of this severity or above (default: error)."
             | Scope _ -> "expected area of the change, such as src/Auth/**; repeatable. Enables CG050."
             | Accept_Config_Change -> "a person confirms that .changeguard.json changed; turns CG090 off."
@@ -57,8 +58,7 @@ let private version () =
 type private Plan =
     {
         Repo: Git.Repo
-        Settings: Settings.Settings
-        Policy: Policy.Policy
+        Config: ConfigFile.Loaded
         Output: string option
     }
 
@@ -106,18 +106,38 @@ let private analyze (unicode: bool) (out: TextWriter) (err: TextWriter) (args: P
 
         ConfigFile.load settings repo head (args.TryGetResult Config)
         |> sync
-        |> Result.bind (fun (settings, policy) ->
+        |> Result.bind (fun config ->
+            if config.Policy.Rules.ContainsKey Policy.guardRule then
+                err.WriteLine(
+                    $"change-guard: {Policy.guardRule} cannot be changed; what the configuration says about it has no effect"
+                )
+
             findOutput repo
             |> Result.map (fun output ->
                 {
                     Repo = repo
-                    Settings = settings
-                    Policy = policy
+                    Config = config
                     Output = output
                 }))
 
-    let report (plan: Plan) (changes: Model.ChangeSet) =
-        let findings, allowed = Rules.evaluate changes |> Policy.apply plan.Policy
+    /// The configuration must not have an effect when its change is not reported.
+    let checkConfig (plan: Plan) (changes: Model.ChangeSet) (findings: Finding list) =
+        match plan.Config.Source with
+        | Some source when
+            not plan.Config.Settings.AcceptConfigChange
+            && not (findings |> List.exists (fun f -> f.RuleId = Policy.guardRule))
+            ->
+            ConfigFile.isUnchanged plan.Repo changes.BaseSha source
+            |> sync
+            |> Result.bind (fun same ->
+                if same then
+                    Ok findings
+                else
+                    Result.Error $"{source.Path.Value}: changed, but git did not report the change")
+        | _ -> Ok findings
+
+    let report (plan: Plan) (changes: Model.ChangeSet) (findings: Finding list) =
+        let findings, allowed = findings |> Policy.apply plan.Config.Policy
 
         let info: Report.ReportInfo =
             {
@@ -161,10 +181,13 @@ let private analyze (unicode: bool) (out: TextWriter) (err: TextWriter) (args: P
             resolveHead repo
             |> Result.bind (fun head -> plan repo head |> Result.map (fun p -> p, head)))
         |> Result.bind (fun (plan, head) ->
-            Collect.run plan.Settings Rules.scannerFor plan.Repo since head
+            Collect.run plan.Config.Settings Rules.scannerFor plan.Repo since head
             |> sync
             |> Result.mapError Collect.describe
-            |> Result.bind (report plan))
+            |> Result.bind (fun changes ->
+                Rules.evaluate changes
+                |> checkConfig plan changes
+                |> Result.bind (report plan changes)))
 
     match result with
     | Ok exitCode -> exitCode

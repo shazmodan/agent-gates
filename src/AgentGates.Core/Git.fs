@@ -60,6 +60,11 @@ let private baseArgs () =
         "--literal-pathspecs"
         "-c"
         "core.fsmonitor=false"
+        // A repository can make git compare less than it does by default, so that it misses a change.
+        "-c"
+        "core.checkStat=default"
+        "-c"
+        "core.trustctime=true"
         "-c"
         $"core.hooksPath={noHooks}"
         "-c"
@@ -408,6 +413,32 @@ let listFiles (repo: Repo) (headSha: string option) : Async<Result<string list, 
             return
                 listed
                 |> Result.map (fun out -> out.Split('\000', StringSplitOptions.RemoveEmptyEntries) |> List.ofArray)
+    }
+
+/// Tracked files that git was told not to look at (`--skip-worktree`, `--assume-unchanged`): their changes
+/// in the working tree are in no diff.
+let hiddenFiles (repo: Repo) : Async<Result<string list, GitError>> =
+    async {
+        let! listed = exec repo [ "ls-files"; "-v"; "-z" ]
+
+        return
+            listed
+            |> Result.map (fun out ->
+                out.Split('\000', StringSplitOptions.RemoveEmptyEntries)
+                |> Seq.filter (fun entry -> entry[0] = 'S' || Char.IsAsciiLetterLower entry[0])
+                |> Seq.map _.Substring(2)
+                |> List.ofSeq)
+    }
+
+/// Whether `path` is an ordinary file in a commit, not a symbolic link or a submodule. False when it is not
+/// there.
+let isOrdinaryFile (repo: Repo) (sha: string) (path: RepoPath) : Async<Result<bool, GitError>> =
+    async {
+        match requireSha sha with
+        | Error e -> return Error e
+        | Ok sha ->
+            let! listed = exec repo [ "ls-tree"; "-z"; "--full-tree"; sha; "--"; path.Value ]
+            return listed |> Result.map _.StartsWith("100", StringComparison.Ordinal)
     }
 
 /// Runs `git grep` for texts, with more options for how they match.

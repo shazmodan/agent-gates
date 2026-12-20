@@ -45,6 +45,30 @@ let tests =
                     Expect.wantError (Config.read text (fun reader root -> reader.Object "" [] root)) "unknown"
 
                 Expect.isLessThan message.Length 5_000 "length"
+                let long = "{\"" + String('p', 100_000) + "\":1}"
+
+                let message =
+                    Expect.wantError (Config.read long (fun reader root -> reader.Object "" [] root)) "unknown"
+
+                Expect.isLessThan message.Length 500 "a long name"
+
+            testCase "text that is not Unicode is an error, not an exception"
+            <| fun () ->
+                let read =
+                    Config.read "{ \"a\": \"\\ud800\" }" (fun reader root -> reader.Text "a" (root.GetProperty "a"))
+
+                Expect.isError read "value"
+
+            testCase "too many items are an error"
+            <| fun () ->
+                let array n =
+                    "[" + String.Join(",", Array.create n "1") + "]"
+
+                let items text =
+                    Config.read text (fun reader root -> reader.Items "a" root |> List.length)
+
+                Expect.equal (items (array Config.maxItems)) (Ok Config.maxItems) "at the limit"
+                Expect.isError (items (array (Config.maxItems + 1))) "above it"
 
             testCase "globs that can match something"
             <| fun () ->

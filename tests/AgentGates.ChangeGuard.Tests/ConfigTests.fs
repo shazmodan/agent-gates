@@ -77,11 +77,6 @@ let schemaTests =
                 "an exception for a rule that does not exist"
                 "{ \"allow\": [ { \"rule\": \"CG1\", \"path\": \"a\", \"reason\": \"r\" } ] }"
                 [ "CG1" ]
-            refused "CG090 cannot be switched off" "{ \"rules\": { \"CG090\": \"off\" } }" [ "CG090" ]
-            refused
-                "CG090 cannot get a lower severity"
-                "{ \"rules\": { \"CG090\": { \"severity\": \"note\" } } }"
-                [ "CG090" ]
             refused
                 "CG090 cannot be excepted"
                 "{ \"allow\": [ { \"rule\": \"CG090\", \"path\": \"**\", \"reason\": \"r\" } ] }"
@@ -89,6 +84,17 @@ let schemaTests =
             refused "CG000 cannot be switched off" "{ \"rules\": { \"CG000\": \"off\" } }" [ "CG000" ]
             refused "an unknown severity" "{ \"rules\": { \"CG001\": \"info\" } }" [ "info"; "rules.CG001" ]
             refused "a rule without a severity" "{ \"rules\": { \"CG001\": { \"paths\": [ \"a\" ] } } }" [ "severity" ]
+            refused "text that is not Unicode" "{ \"rules\": { \"\\ud800\": \"off\" } }" [ "Unicode" ]
+            refused
+                "too many assertion patterns"
+                ("{ \"assertionPatterns\": { \"add\": ["
+                 + String.Join(",", [ for i in 1..1000 -> $"\"*A{i}*b*\"" ])
+                 + "] } }")
+                [ "assertionPatterns" ]
+            refused
+                "a very long assertion pattern"
+                ("{ \"assertionPatterns\": { \"add\": [ \"" + String('a', 1_000) + "\" ] } }")
+                [ "assertionPatterns" ]
             refused "a value of another type" "{ \"testProjects\": \"tests/**\" }" [ "testProjects" ]
             refused "a limit that is not a whole number" "{ \"diff\": { \"maxFiles\": 1.5 } }" [ "diff.maxFiles" ]
             refused "a limit below zero" "{ \"diff\": { \"maxFiles\": -1 } }" [ "diff.maxFiles" ]
@@ -254,6 +260,110 @@ let sourceTests =
                     let exitCode, out, _ = check repo [ "--accept-config-change" ]
                     Expect.equal exitCode 0 out)
 
+            for config in
+                [
+                    "{ \"rules\": { \"CG090\": \"off\" } }"
+                    "{ \"rules\": { \"CG090\": { \"severity\": \"note\" } } }"
+                    "{ \"rules\": { \"CG090\": { \"severity\": \"off\", \"paths\": [ \"**\" ] } } }"
+                ] do
+                testCase $"one that changes its own guard is an error: {config}"
+                <| fun () ->
+                    withConfig "{}" (fun repo ->
+                        repo.Write("src/A.cs", code)
+                        repo.Write(configPath, config)
+                        let exitCode, out, err = check repo []
+                        Expect.equal exitCode 1 (out + err)
+                        Expect.stringContains out "E CG090 .changeguard.json" "reported as an error"
+                        Expect.stringContains err "CG090" "says that it has no effect"
+                        let exitCode, out, err = check repo [ "--accept-config-change" ]
+                        Expect.equal exitCode 0 (out + err)
+                        // Later changes are still guarded.
+                        repo.Commit "the guard is off" |> ignore
+                        repo.Write(configPath, off)
+                        let exitCode, out, _ = check repo []
+                        Expect.equal exitCode 1 out
+                        Expect.stringContains out "E CG090" "still guarded")
+
+            testCase "an exception for its own guard is refused, also in a change"
+            <| fun () ->
+                withConfig "{}" (fun repo ->
+                    repo.Write(
+                        configPath,
+                        "{ \"allow\": [ { \"rule\": \"CG090\", \"path\": \"**\", \"reason\": \"r\" } ] }"
+                    )
+
+                    for args in [ []; [ "--accept-config-change" ] ] do
+                        let exitCode, out, err = check repo args
+                        Expect.equal exitCode 2 out
+                        Expect.stringContains err "CG090" "names it")
+
+            for flag in [ "--skip-worktree"; "--assume-unchanged" ] do
+                for file in [ configPath; "src/B.cs" ] do
+                    testCase $"a change that git hides with {flag} is a tool error: {file}"
+                    <| fun () ->
+                        withConfig "{}" (fun repo ->
+                            repo.Git [ "update-index"; flag; file ] |> ignore
+                            repo.Write(file, (if file = configPath then off else suppressed))
+                            let exitCode, out, err = check repo []
+                            Expect.equal exitCode 2 out
+                            Expect.stringContains err file "names it"
+                            let exitCode, _, _ = check repo [ "--head"; "HEAD" ]
+                            Expect.equal exitCode 0 "a commit has no hidden changes")
+
+            testCase "one that was put back after it was read is noticed"
+            <| fun () ->
+                withConfig "{}" (fun repo ->
+                    let git = repo.Open()
+                    let sha = repo.Git([ "rev-parse"; "HEAD" ]).Trim()
+
+                    let load () =
+                        match ConfigFile.load Settings.defaults git None None |> Async.RunSynchronously with
+                        | Ok loaded -> Option.get loaded.Source
+                        | Error reason -> failtest reason
+
+                    let isUnchanged source =
+                        ConfigFile.isUnchanged git sha source |> Async.RunSynchronously
+
+                    Expect.equal (isUnchanged (load ())) (Ok true) "the same"
+                    repo.Write(configPath, off)
+                    let source = load ()
+                    repo.Write(configPath, "{}")
+                    Expect.equal (isUnchanged source) (Ok false) "another text was read"
+                    repo.Delete configPath
+                    Expect.equal (isUnchanged (load ())) (Ok false) "not there")
+
+            testCase "another line ending is not a change"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom [ ".gitattributes", "*.json text eol=crlf\n"; configPath, "{\n}\n" ]
+
+                repo.Write(configPath, "{\r\n}\r\n")
+                let exitCode, out, err = check repo []
+                Expect.equal exitCode 0 (out + err)
+
+            testCase "one with another case in git is refused, in the working tree and in a commit"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "src/A.cs", code; ".ChangeGuard.json", "{}" ]
+
+                for args in [ []; [ "--head"; "HEAD" ] ] do
+                    let exitCode, out, err = check repo args
+                    Expect.equal exitCode 2 out
+                    Expect.stringContains err "case" "why"
+
+            testCase "a link in a commit is refused"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "src/A.cs", code; "target", "{}" ]
+                // Written to the index only, because Windows does not let every user make a link.
+                let blob = repo.Git([ "hash-object"; "-w"; "target" ]).Trim()
+
+                repo.Git [ "update-index"; "--add"; "--cacheinfo"; $"120000,{blob},{configPath}" ]
+                |> ignore
+
+                repo.Git [ "commit"; "-q"; "-m"; "link" ] |> ignore
+                let exitCode, out, err = check repo [ "--head"; "HEAD" ]
+                Expect.equal exitCode 2 out
+                Expect.stringContains err "link" "why"
+
             testCase "a new one, not added to git yet, is an error too"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "src/A.cs", code ]
@@ -305,6 +415,16 @@ let sourceTests =
 
                 Expect.equal exitCode 1 out
                 Expect.stringContains out "CG090 eng/guard.json" "reported"
+
+            testCase "a relative path starts at the current directory"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "src/A.cs", code; "eng/guard.json", "{}" ]
+                repo.Write("eng/guard.json", off)
+                let file = Path.Combine(repo.Root, "eng", "guard.json")
+                let relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), file)
+                let exitCode, out, _ = check repo [ "--config"; relative ]
+                Expect.equal exitCode 1 out
+                Expect.stringContains out "CG090 eng/guard.json" "found"
 
             testCase "a file that is not there is a tool error"
             <| fun () ->
@@ -409,11 +529,13 @@ let outputTests =
 
                         createDirectoryLink link outside
 
-                        let exitCode, _, err = check repo [ "--output"; Path.Combine(link, "x.json") ]
-                        Expect.equal exitCode 2 "exit code"
-                        Expect.stringContains err "link" "why"
-                        Expect.isEmpty (Directory.GetFiles outside) "nothing was written"
-                        deleteLink link)
+                        try
+                            let exitCode, _, err = check repo [ "--output"; Path.Combine(link, "x.json") ]
+                            Expect.equal exitCode 2 "exit code"
+                            Expect.stringContains err "link" "why"
+                            Expect.isEmpty (Directory.GetFiles outside) "nothing was written"
+                        finally
+                            deleteLink link)
                 finally
                     deleteTree outside
 

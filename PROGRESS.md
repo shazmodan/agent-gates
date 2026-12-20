@@ -64,6 +64,8 @@ Status: in review
 - M1 security: callers of `Sarif.read` must map locations through `Paths` and reject failures (plan 05 M1).
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
+- M6: on Windows a run with 50 changed files takes 6 to 12 s (Linux: under 1 s), because every file costs a git process. `git cat-file --batch` would need one.
+- M6: a sparse checkout can only be checked with `--head` (ADR-014).
 - M2: CG000 can only be excepted for a path (ADR-014); more than 2 000 open `<` in one statement also triggers it.
 
 - `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
