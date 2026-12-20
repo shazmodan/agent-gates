@@ -54,20 +54,47 @@ let allowBlockingTests () =
 let private settings =
     "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tsafecrlf = false\n"
 
+/// The files of an empty repository, made by git once. A copy of them saves a git process for each test.
+let private emptyRepository: Lazy<(string * byte array) list * string list> =
+    lazy
+        (let root = tempDirectory "agent-gates-template"
+
+         try
+             Git.execIn root [ "init"; "-q"; "-b"; "main" ]
+             |> Async.RunSynchronously
+             |> orFail "git init"
+             |> ignore
+
+             // Written directly, to save a git process per setting.
+             File.AppendAllText(Path.Combine(root, ".git", "config"), settings)
+             let all = SearchOption.AllDirectories
+
+             [
+                 for file in Directory.GetFiles(root, "*", all) do
+                     // Examples of hooks are not needed.
+                     if not (file.EndsWith(".sample", StringComparison.Ordinal)) then
+                         Path.GetRelativePath(root, file), File.ReadAllBytes file
+             ],
+             [
+                 for directory in Directory.GetDirectories(root, "*", all) -> Path.GetRelativePath(root, directory)
+             ]
+         finally
+             deleteTreeWithRetry root)
+
 /// A temporary git repository with `main` as the initial branch. Dispose to delete it.
 type FixtureRepo private (root: string) =
     /// Creates an empty repository.
     static member Create() =
         let root = tempDirectory "agent-gates-fixture"
 
-        let git args =
-            Git.execIn root args
-            |> Async.RunSynchronously
-            |> orFail (String.Join(" ", List.toArray args))
+        let files, directories = emptyRepository.Value
 
-        git [ "init"; "-q"; "-b"; "main" ] |> ignore
-        // Written directly, to save a git process per setting.
-        File.AppendAllText(Path.Combine(root, ".git", "config"), settings)
+        for directory in directories do
+            Directory.CreateDirectory(Path.Combine(root, directory)) |> ignore
+
+        for file, contents in files do
+            File.WriteAllBytes(Path.Combine(root, file), contents)
+
         new FixtureRepo(Paths.canonicalRoot root)
 
     /// The repository root (canonical).
@@ -96,7 +123,16 @@ type FixtureRepo private (root: string) =
     member this.Commit(message: string) =
         this.Git [ "add"; "-A" ] |> ignore
         this.Git [ "commit"; "-q"; "--allow-empty"; "-m"; message ] |> ignore
-        (this.Git [ "rev-parse"; "HEAD" ]).Trim()
+
+        // Read directly, to save a git process.
+        let gitDirectory = Path.Combine(root, ".git")
+        let head = File.ReadAllText(Path.Combine(gitDirectory, "HEAD")).Trim()
+        let branch = Path.Combine(gitDirectory, head.Replace("ref: ", ""))
+
+        if head.StartsWith("ref: ", StringComparison.Ordinal) && File.Exists branch then
+            File.ReadAllText(branch).Trim()
+        else
+            (this.Git [ "rev-parse"; "HEAD" ]).Trim()
 
     /// Opens the repository through the hardened runner.
     member _.Open() =

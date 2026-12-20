@@ -80,7 +80,15 @@ let private after (more: (string * string) list) (steps: Step list) : Finding li
             File.Move(repo.FullPath path, repo.FullPath target)
 
     // So that git sees what was moved.
-    repo.Git [ "add"; "-A" ] |> ignore
+    if
+        steps
+        |> List.exists (fun step ->
+            match step with
+            | Move _
+            | Delete _ -> true
+            | Write _ -> false)
+    then
+        repo.Git [ "add"; "-A" ] |> ignore
 
     analyze repo None
     |> List.filter (fun f -> f.RuleId.StartsWith "CG03" || f.RuleId = "CG000")
