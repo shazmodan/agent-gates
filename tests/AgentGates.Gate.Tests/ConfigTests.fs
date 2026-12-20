@@ -67,6 +67,16 @@ let private refusedByBoth =
         [ "baseline" ]
         "a result outside of {out}", command ", \"produces\": { \"sarif\": \"a.sarif\" }", [ "a.sarif" ]
         "a result that leaves {out}", command ", \"produces\": { \"sarif\": \"{out}/../a.sarif\" }", [ "../a.sarif" ]
+        "a result with a device name", command ", \"produces\": { \"sarif\": \"{out}/NUL.sarif\" }", [ "NUL" ]
+        "a result in a stream", command ", \"produces\": { \"sarif\": \"{out}/a:b\" }", [ "a:b" ]
+        "a result with {out} twice", command ", \"produces\": { \"sarif\": \"{out}/a/{out}\" }", [ "produces.sarif" ]
+        "a result with a backslash", command ", \"produces\": { \"sarif\": \"{out}/a\\\\b\" }", [ "produces.sarif" ]
+        "a result without a name", command ", \"produces\": { \"sarif\": \"{out}/\" }", [ "produces.sarif" ]
+        "a result that ends in a dot", command ", \"produces\": { \"sarif\": \"{out}/a.\" }", [ "produces.sarif" ]
+        "arguments for build",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"args\": [\"--no-restore\"] }",
+        [ "steps[0].args" ]
+        "a $schema that is no text", withTop "\"$schema\": 5", [ "$schema" ]
         "produces without a file", command ", \"produces\": { }", [ "sarif" ]
         "an argument that is no text", command ", \"args\": [1]", [ "steps[0].args[0]" ]
         "a solution that is none", withTop "\"solution\": \"README.md\"", [ "README.md" ]
@@ -75,9 +85,27 @@ let private refusedByBoth =
         "a score above 100", withTop "\"policy\": { \"newCode\": { \"mutationScore\": 101 } }", [ "mutationScore" ]
     ]
 
-/// What a schema cannot say.
+let private guard (args: string) =
+    steps $"{{ \"id\": \"a\", \"builtin\": \"change-guard\", \"args\": [{args}] }}"
+
+/// What the schema accepts, because it cannot say it or would be hard to read.
 let private refusedByTool =
     [
+        "change-guard that accepts its own configuration",
+        guard "\"--accept-config-change\"",
+        [ "--accept-config-change" ]
+        "change-guard with another base", guard "\"--since\", \"HEAD\"", [ "--since" ]
+        "change-guard with an option after a scope",
+        guard "\"--scope\", \"src/**\", \"--since=HEAD\"",
+        [ "--since=HEAD" ]
+        "change-guard with an option as a scope",
+        guard "\"--scope\", \"--accept-config-change\"",
+        [ "--accept-config-change" ]
+        "change-guard with a scope that is missing", guard "\"--scope\"", [ "--scope" ]
+        "change-guard with a scope outside of the repository", guard "\"--scope\", \"../x\"", [ "../x" ]
+        "a command with a control character",
+        steps "{ \"id\": \"a\", \"command\": \"x\\u0000\" }",
+        [ "steps[0].command" ]
         "the same id twice", steps $"{build}, {build}", [ "'build'" ]
         "a dependency that does not exist", command ", \"dependsOn\": [\"b\"]", [ "'b'"; "'a'" ]
         "a step that depends on itself", command ", \"dependsOn\": [\"a\"]", [ "circle"; "a -> a" ]
@@ -98,7 +126,6 @@ let private refusedByTool =
         "a base like an option", withTop "\"since\": \"--output=x\"", [ "since" ]
         "a property that is there twice", withTop "\"since\": \"a\", \"since\": \"b\"", [ "'since'" ]
         "a NUL in an argument", command ", \"args\": [\"a\\u0000\"]", [ "NUL" ]
-        "a comment", "{ } // x", []
     ]
 
 let private schema =
@@ -165,6 +192,20 @@ let tests =
                         })
                     "a command"
 
+            testCase "a comment is not JSON"
+            <| fun () -> Expect.isError (parse (steps build + " // x")) "accepted"
+
+            testCase "the solution is read in one form"
+            <| fun () ->
+                let config = accepted "solution" (withTop "\"solution\": \"./src\\\\A.slnx\"")
+                Expect.equal config.Solution (Some "src/A.slnx") "solution"
+
+            testCase "a result in a directory, with dots in its name"
+            <| fun () ->
+                let text = command ", \"produces\": { \"sarif\": \"{out}/a b/.x/con1.v1.sarif\" }"
+                Expect.isTrue (isValid text) "the schema"
+                accepted "result" text |> ignore
+
             testCase "what is not set"
             <| fun () ->
                 Expect.isTrue (isValid (steps build)) "the schema"
@@ -219,6 +260,10 @@ let tests =
 
                     for part in expected do
                         Expect.stringContains message part "names it"
+
+            for name, text, _ in refusedByTool do
+                testCase $"not refused by the schema: {name}"
+                <| fun () -> Expect.isTrue (isValid text) text
 
             for name, text, _ in refusedByBoth do
                 testCase $"refused by the schema too: {name}"

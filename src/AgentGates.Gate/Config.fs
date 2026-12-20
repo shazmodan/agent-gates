@@ -118,7 +118,7 @@ module internal Properties =
     let policy = [ "failOn"; "newCode"; "legacy" ]
     let newCode = [ "diffCoverage"; "mutationScore" ]
 
-/// Names that are devices on Windows, also as directories.
+/// Names that are devices on Windows, also as directories. In lower case, without an extension.
 let private isDeviceName (id: string) =
     List.contains id [ "con"; "prn"; "aux"; "nul" ]
     || (id.Length = 4
@@ -154,6 +154,34 @@ let private readArgument (reader: Config.Reader) (place: string, element: JsonEl
 
         text
 
+let private readExecutable (reader: Config.Reader) place element =
+    let text = reader.Text place element
+
+    if text |> Seq.exists Char.IsControl then
+        reader.Fail place "must not have control characters"
+
+    text
+
+/// The arguments that `gate.json` may give to a builtin. Most of their options decide what is checked, such
+/// as `--accept-config-change` and `--since` of change-guard, so every one has to be listed here.
+let private checkBuiltinArgs (reader: Config.Reader) place (builtin: Builtin) (args: string list) =
+    let rec checkScopes args =
+        match args with
+        | [] -> ()
+        | "--scope" :: glob :: rest ->
+            match Globs.validate glob with
+            | Ok() when not (glob.StartsWith '-') -> ()
+            | Ok() -> reader.Fail place $"'{glob}' is not a glob"
+            | Error reason -> reader.Fail place $"'{glob}' {reason}"
+
+            checkScopes rest
+        | other :: _ -> reader.Fail place $"'{other}' is not allowed here; change-guard takes only --scope <glob>"
+
+    match builtin, args with
+    | ChangeGuard, _ -> checkScopes args
+    | _, [] -> ()
+    | (Build | Format | Test | DiffCoverage | NugetAudit), _ :: _ -> reader.Fail place "this builtin takes no arguments"
+
 let private readFlag (reader: Config.Reader) place (element: JsonElement) =
     match element.ValueKind with
     | JsonValueKind.True -> true
@@ -180,20 +208,28 @@ let private readMode (reader: Config.Reader) (place: string, element: JsonElemen
         reader.Fail place $"'{other}' is not a mode (fast or full)"
         None
 
-/// The file that a command writes. It is in the output directory of the step, so that nothing else in the
-/// repository is taken for a result.
+/// A part of a path that means the same on every system, and only a name.
+let private isPlainName (name: string) =
+    let start = name.Split('.')[0]
+
+    name <> ""
+    && name.Trim('.') <> ""
+    && not (name.EndsWith '.' || name.EndsWith ' ' || name.StartsWith ' ')
+    && not (name |> Seq.exists (fun c -> Char.IsControl c || "\\:*?\"<>|{}".Contains c))
+    && not (isDeviceName (start.Trim().ToLowerInvariant()))
+
+/// The file that a command writes. It is in the output directory of the step, so that nothing else is taken
+/// for a result.
 let private readProduced (reader: Config.Reader) place element =
     let text = reader.Text place element
     let start = outPlaceholder + "/"
 
     let isInside =
         text.StartsWith(start, StringComparison.Ordinal)
-        && (match Paths.repoPath (text.Substring start.Length) with
-            | Ok _ -> not (text.Contains "..")
-            | Error _ -> false)
+        && text.Substring(start.Length).Split '/' |> Array.forall isPlainName
 
     if text <> "" && not isInside then
-        reader.Fail place $"'{text}' must be a file in {start}"
+        reader.Fail place $"'{text}' must be a file in {start}, with names that every system accepts"
 
     text
 
@@ -231,7 +267,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
 
             Command
                 {
-                    Executable = reader.Text (at "command") command
+                    Executable = readExecutable reader (at "command") command
                     Sarif =
                         match produces with
                         | None -> None
@@ -252,6 +288,13 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
     if work <> Builtin DiffCoverage then
         onlyFor "the builtin 'diff-coverage'" [ "threshold" ]
 
+    let args = list "args" (readArgument reader) |> Option.defaultValue []
+
+    match work with
+    | Builtin builtin when properties.ContainsKey "builtin" -> checkBuiltinArgs reader (at "args") builtin args
+    | Builtin _
+    | Command _ -> ()
+
     let modes =
         match list "modes" (readMode reader) with
         | None -> set [ Fast; Full ]
@@ -270,7 +313,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
 
                 ""
         Work = work
-        Args = list "args" (readArgument reader) |> Option.defaultValue []
+        Args = args
         Modes = modes
         DependsOn =
             list "dependsOn" (fun (place, item) -> reader.Text place item)
@@ -335,24 +378,28 @@ let private checkSteps (reader: Config.Reader) (steps: Step list) =
 /// What `dotnet build` accepts.
 let private buildable = [ ".sln"; ".slnx"; ".slnf"; ".csproj"; ".fsproj" ]
 
+/// The path in the form that the rest of the tool uses.
 let private readSolution (reader: Config.Reader) place element =
     let text = reader.Text place element
 
-    if text <> "" then
-        match Paths.repoPath text with
-        // It is an argument of dotnet, which would take it for an option.
-        | Ok path when path.Value.StartsWith '-' -> reader.Fail place "must not start with '-'"
-        | Ok path when
-            buildable
-            |> List.exists (fun e -> path.Value.EndsWith(e, StringComparison.OrdinalIgnoreCase))
-            ->
-            ()
-        | Ok _ ->
+    let isBuildable (path: string) =
+        buildable
+        |> List.exists (fun e -> path.EndsWith(e, StringComparison.OrdinalIgnoreCase))
+
+    match text, Paths.repoPath text with
+    | "", _ -> ""
+    | _, Error e ->
+        reader.Fail place (Paths.describe e)
+        text
+    | _, Ok path ->
+        if path.Value.StartsWith '-' then
+            // It is an argument of dotnet, which would take it for an option.
+            reader.Fail place "must not start with '-'"
+        elif not (isBuildable path.Value) then
             let known = String.Join(", ", buildable)
             reader.Fail place $"'{text}' is not a solution or project ({known})"
-        | Error e -> reader.Fail place (Paths.describe e)
 
-    text
+        path.Value
 
 let private readSince (reader: Config.Reader) place element =
     let text = reader.Text place element
@@ -431,6 +478,7 @@ let parse (text: string) : Result<GateConfig, string> =
                 []
 
         checkSteps reader steps
+        optional "$schema" reader.Text |> ignore
 
         {
             Solution = optional "solution" (readSolution reader)

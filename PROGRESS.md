@@ -77,6 +77,9 @@ Status: in review
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
 - M6: on Windows a run with 50 changed files takes 6 to 12 s (Linux: under 1 s), because every file costs a git process. `git cat-file --batch` would need one.
+- Plan 05 M0: what `since` names must be resolved with `Git.resolveCommit` (M1); `gate.json` is reported by CG091, also when it sets a weaker `since` or `threshold`.
+- Plan 05 M0: a `$schema` in `.changeguard.json` that is no text is accepted, unlike in `gate.json`.
+- Plan 05 M0: the project with the package tests is named after change-guard but tests gate too.
 - M6: a sparse checkout can only be checked with `--head` (ADR-014).
 - M2: CG000 can only be excepted for a path (ADR-014); more than 2 000 open `<` in one statement also triggers it.
 

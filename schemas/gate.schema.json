@@ -9,7 +9,8 @@
   ],
   "properties": {
     "$schema": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "solution": {
       "type": "string",
@@ -102,7 +103,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Passed on as they are. {out} stands for the output directory of the step; nothing else is replaced."
+          "description": "For a command: passed on as they are. {out} stands for the output directory of the step; nothing else is replaced. For change-guard: only --scope <glob>, repeatable. Other builtins take none."
         },
         "modes": {
           "type": "array",
@@ -113,14 +114,16 @@
               "full"
             ]
           },
-          "description": "Default: both."
+          "description": "Default: both.",
+          "maxItems": 1000
         },
         "dependsOn": {
           "type": "array",
           "items": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,49}$"
-          }
+          },
+          "maxItems": 1000
         },
         "timeoutSeconds": {
           "type": "integer",
@@ -143,7 +146,7 @@
           "properties": {
             "sarif": {
               "type": "string",
-              "pattern": "^\\{out\\}/(?!.*\\.\\.).+$",
+              "pattern": "^\\{out\\}(?:/(?!(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|(?:[cC][oO][mM]|[lL][pP][tT])[0-9])(?:\\.|/|$))(?!\\.+(?:/|$))[^\\\\:*?\"<>|{}/ ](?:[^\\\\:*?\"<>|{}/]*[^\\\\:*?\"<>|{}/. ])?)+$",
               "description": "The SARIF file that the command writes, in {out}/."
             }
           }
@@ -210,7 +213,30 @@
             "const": "diff-coverage"
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "not": {
+                  "const": "change-guard"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

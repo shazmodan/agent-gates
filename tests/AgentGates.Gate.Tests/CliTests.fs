@@ -61,6 +61,26 @@ let tests =
                     Expect.equal code 2 "exit code"
                     Expect.isFalse (err.Contains '\u001b') "no escape character")
 
+            testCase "a valid configuration is still a tool error, because no step can run yet"
+            <| fun () ->
+                withFile "{ \"steps\": [ { \"id\": \"a\", \"builtin\": \"build\" } ] }" (fun file ->
+                    let code, _, err = runCli [ "--config"; file ]
+                    Expect.equal code 2 "never a success for what did not run"
+                    Expect.stringContains err "cannot run steps" "why")
+
+            testCase "a file that is too large is a tool error"
+            <| fun () ->
+                withFile (System.String(' ', 5_000_000)) (fun file ->
+                    let code, _, err = runCli [ "--config"; file ]
+                    Expect.equal code 2 "exit code"
+                    Expect.stringContains err "too large" "why")
+
+            testCase "an argument cannot control the terminal"
+            <| fun () ->
+                let code, _, err = runCli [ "--x\u001b[2J" ]
+                Expect.equal code 2 "exit code"
+                Expect.isFalse (err.Contains '\u001b') "no escape character"
+
             testCase "a file that is not there is a tool error"
             <| fun () ->
                 let code, _, err = runCli [ "--config"; "no-such-gate.json" ]

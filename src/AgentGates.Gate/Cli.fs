@@ -18,7 +18,8 @@ type Arguments =
                 "configuration file, relative to the current directory (default: gate.json at the top of the repository)."
             | Version -> "print the version and exit."
 
-/// The file from `--config`, or the one at the top of the repository.
+/// The file from `--config`, or the one at the top of the repository. The latter must not be a link: a
+/// person chose the former, but the repository decides where a link leads.
 let private findConfig (args: ParseResults<Arguments>) : Result<string, string> =
     match args.TryGetResult Config with
     | Some path -> Ok path
@@ -26,19 +27,42 @@ let private findConfig (args: ParseResults<Arguments>) : Result<string, string> 
         Git.openRepo (Directory.GetCurrentDirectory())
         |> Async.RunSynchronously
         |> Result.mapError Git.describe
-        |> Result.map (fun repo -> Path.Combine(Git.repoRoot repo, Config.defaultName))
+        |> Result.bind (fun repo ->
+            let file = Path.Combine(Git.repoRoot repo, Config.defaultName)
+
+            if isNull (FileInfo file).LinkTarget then
+                Ok file
+            else
+                Error $"{file}: is a symbolic link")
+
+/// Reads a text file, but never more than the limit, whatever its size was a moment ago.
+let private readText (path: string) : Result<string, string> =
+    let limit = AgentGates.Core.Config.maxLength * 4
+    use stream = File.OpenRead path
+    use content = new MemoryStream()
+    let buffer = Array.zeroCreate<byte> 65_536
+
+    let rec copy () =
+        match stream.Read(buffer, 0, buffer.Length) with
+        | 0 -> true
+        | count ->
+            content.Write(buffer, 0, count)
+            content.Length <= int64 limit && copy ()
+
+    if copy () then
+        content.Position <- 0L
+        use reader = new StreamReader(content)
+        Ok(reader.ReadToEnd())
+    else
+        Error "is too large"
 
 let private readConfig (path: string) : Result<Config.GateConfig, string> =
     let result =
         try
-            let info = FileInfo path
-
-            if not info.Exists then
-                Error "there is no such file"
-            elif info.Length > int64 AgentGates.Core.Config.maxLength * 4L then
-                Error "is too large"
+            if File.Exists path then
+                readText path |> Result.bind Config.parse
             else
-                Config.parse (File.ReadAllText path)
+                Error "there is no such file"
         with
         | :? IOException
         | :? UnauthorizedAccessException
@@ -70,7 +94,9 @@ let run (out: TextWriter) (err: TextWriter) (argv: string array) : int =
                 err.WriteLine("gate: " + Text.sanitizeForTerminal message)
                 2
     with :? ArguParseException as ex ->
-        err.WriteLine ex.Message
+        for line in Text.splitLines ex.Message do
+            err.WriteLine(Text.sanitizeForTerminal line)
+
         2
 
 [<EntryPoint>]
