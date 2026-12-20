@@ -130,7 +130,7 @@ type MsBuildTarget =
         Name: string
         /// The targets before or after which it runs, in lower case.
         Hooks: string
-        /// Whether it does more than to set properties and items.
+        /// Whether it does more than to set properties and to add items.
         HasTasks: bool
         /// A hash of everything in it.
         Digest: string

@@ -491,6 +491,7 @@ let private placeTests
     let isRunSettings (path: string) =
         path.EndsWith(".runsettings", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith("testconfig.json", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".slnf", StringComparison.OrdinalIgnoreCase)
 
     // Files that no project or solution names, but that can change how tests are built and run.
     let settingsFiles =
@@ -558,7 +559,7 @@ let private placeTests
             let headSet = HashSet headProjects
 
             let inBase, inHead =
-                Compilation.solutionProjects solutionsBefore solutionsAfter newPath headSet.Contains
+                Solutions.solutionProjects solutionsBefore solutionsAfter newPath headSet.Contains
 
             let baseVersion: Compilation.Version =
                 {
@@ -688,7 +689,7 @@ let private placeTests
                     if
                         projects.IsEmpty
                         && not testProjects.IsEmpty
-                        && not (Compilation.newDecisions shared).IsEmpty
+                        && not (TestRunners.newDecisions shared).IsEmpty
                     then
                         // It may be the file that a test project imports by a computed path.
                         let mayBeImported =
@@ -700,7 +701,7 @@ let private placeTests
 
                         if mayBeImported then
                             fail shared.Change.Path message
-                        elif not (Compilation.isFoundByDirectory shared.Change.Path) then
+                        elif not (TestRunners.isFoundByDirectory shared.Change.Path) then
                             warn shared.Change.Path message
 
                     projects)
@@ -943,7 +944,7 @@ let private placeTests
                         hasTestProject.Value && not (hasEither MsBuildScan.isForSolution file)
 
                 if concernsTests then
-                    match Compilation.newTargets file with
+                    match TestRunners.newTargets file with
                     | [] -> ()
                     | names ->
                         warn path $"adds or changes targets, and what their tasks do is not checked: {nameSome names}"
@@ -964,7 +965,7 @@ let private placeTests
                         if settings was <> settings is && file.Head.Skipped.IsNone then
                             fail path "changes how dotnet test runs tests"
                     | _ ->
-                        match Compilation.newDecisions file with
+                        match TestRunners.newDecisions file with
                         | [] -> warn path "changes how everything is built, which is not checked"
                         | decisions -> fail path $"changes which tests are compiled or run: {nameSome decisions}"
 
@@ -983,7 +984,7 @@ let private placeTests
                         if isTestFile project && headSet.Contains path then
                             match current.TryGetValue path with
                             | true, project ->
-                                match Compilation.lostConfigurations old project with
+                                match Solutions.lostConfigurations old project with
                                 | [] -> ()
                                 | lost -> fail now $"no longer builds the test project {path} in {nameSome lost}"
                             | _ when inHead |> Option.exists (fun all -> all.Contains path) ->

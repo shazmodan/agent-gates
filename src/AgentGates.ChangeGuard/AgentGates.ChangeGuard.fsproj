@@ -24,6 +24,8 @@
     <Compile Include="FSharpScan.fs" />
     <Compile Include="MsBuildScan.fs" />
     <Compile Include="EditorConfigScan.fs" />
+    <Compile Include="TestRunners.fs" />
+    <Compile Include="Solutions.fs" />
     <Compile Include="Compilation.fs" />
     <Compile Include="Collect.fs" />
     <Compile Include="ProjectRules.fs" />

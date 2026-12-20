@@ -8,6 +8,7 @@ open System.Text.RegularExpressions
 open AgentGates.Core.Findings
 open AgentGates.ChangeGuard.Model
 open AgentGates.ChangeGuard.MsBuildScan
+open AgentGates.ChangeGuard.TestRunners
 
 /// The project files and solutions of one version of the repository.
 type Version =
@@ -57,149 +58,6 @@ let private elementsOf (scan: ProjectScan) : Element list =
     |> List.sortBy fst
     |> List.map snd
 
-// ---- What can keep tests from running ----
-
-/// A framework for tests, and the packages that find and run its tests.
-type private TestFramework =
-    {
-        Name: string
-        /// Packages that tests need to compile. With none of them, there are no such tests.
-        Library: string list
-        /// Each is enough: one package of every list in it.
-        Runners: string list list list
-        /// Enough in a project that is an executable.
-        Executable: string list list list
-    }
-
-let private testSdk = [ "microsoft.net.test.sdk" ]
-
-let private frameworks: TestFramework list =
-    let xunit3 =
-        [
-            "xunit.v3"
-            "xunit.v3.core"
-            "xunit.v3.mtp-v1"
-            "xunit.v3.mtp-v2"
-            "xunit.v3.mtp-off"
-            "xunit.v3.core.mtp-v1"
-            "xunit.v3.core.mtp-v2"
-            "xunit.v3.core.mtp-off"
-        ]
-
-    let xunit = [ "xunit"; "xunit.core" ] @ xunit3
-
-    [
-        {
-            Name = "xunit"
-            Library = xunit
-            Runners = [ [ testSdk; [ "xunit.runner.visualstudio" ]; xunit ] ]
-            Executable = [ [ xunit3 ] ]
-        }
-        {
-            Name = "NUnit"
-            Library = [ "nunit" ]
-            Runners = [ [ testSdk; [ "nunit3testadapter" ]; [ "nunit" ] ] ]
-            Executable = [ [ [ "nunit3testadapter" ]; [ "nunit" ] ] ]
-        }
-        {
-            Name = "MSTest"
-            Library = [ "mstest"; "mstest.testframework"; "sdk mstest.sdk" ]
-            Runners =
-                [
-                    [ [ "mstest"; "sdk mstest.sdk" ] ]
-                    [ testSdk; [ "mstest.testadapter" ]; [ "mstest.testframework" ] ]
-                ]
-            Executable = [ [ [ "mstest.testadapter" ]; [ "mstest.testframework" ] ] ]
-        }
-        {
-            Name = "Expecto"
-            Library = [ "expecto"; "yolodev.expecto.testsdk" ]
-            Runners = [ [ testSdk; [ "yolodev.expecto.testsdk" ] ] ]
-            Executable = [ [ [ "expecto" ] ] ]
-        }
-        {
-            Name = "TUnit"
-            Library = [ "tunit" ]
-            Runners = [ [ [ "tunit" ] ] ]
-            Executable = []
-        }
-    ]
-
-/// SDKs that build and test a project in the ordinary way.
-let private knownSdks =
-    set
-        [
-            "microsoft.net.sdk"
-            "microsoft.net.sdk.web"
-            "microsoft.net.sdk.razor"
-            "microsoft.net.sdk.worker"
-            "microsoft.net.sdk.windowsdesktop"
-            "microsoft.net.sdk.blazorwebassembly"
-            "mstest.sdk"
-        ]
-
-/// Properties of the SDK and the test platforms that decide what is compiled, imported and run. Those that
-/// are interpreted are not here.
-let private decisive =
-    Regex(
-        @"\A(vstest|testingplatform|istestingplatform|testplatform|runsettings|usemicrosofttestingplatform"
-        + "|importdirectory|directorybuild|directorypackages|custombefore|customafter|importbywildcard"
-        + "|importproject|importuser|excluderestorepackageimports|skipcompil|skipcopybuild|designtimebuild"
-        + "|buildingproject|startupobject|(initial|default)targets|treataslocalproperty)"
-        + @"|dependson\z|\Aenable.*runner\z",
-        RegexOptions.NonBacktracking ||| RegexOptions.CultureInvariant
-    )
-
-/// Decisive ones that only concern the output of a test run.
-let private harmless =
-    set
-        [
-            "vstestlogger"
-            "vstestresultsdirectory"
-            "vstestcollect"
-            "vstestblame"
-            "vstestverbosity"
-            "vstestnologo"
-            "vstestartifactsprocessingmode"
-        ]
-
-/// Whether a property decides which tests run, and is not known to be harmless.
-let isDecisive (name: string) (value: string) : bool =
-    decisive.IsMatch name
-    && not (harmless.Contains name)
-    && not (
-        value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)
-        && (name = "testingplatformdotnettestsupport"
-            || name = "usemicrosofttestingplatformrunner"
-            || name.StartsWith("importdirectory", StringComparison.Ordinal)
-            || name.StartsWith("enable", StringComparison.Ordinal))
-    )
-
-/// Whether taking a property away can keep tests from running.
-let private isNeeded (name: string) =
-    name.StartsWith("testingplatform", StringComparison.Ordinal)
-    || name.StartsWith("istestingplatform", StringComparison.Ordinal)
-    || name.StartsWith("usemicrosoft", StringComparison.Ordinal)
-    || name.StartsWith("enable", StringComparison.Ordinal)
-
-/// Properties that are interpreted, and that decide whether tests are compiled and run.
-let private interpreted =
-    set
-        [
-            "istestproject"
-            "enabledefaultitems"
-            "enabledefaultcompileitems"
-            "outputtype"
-        ]
-
-/// Whether MSBuild finds a file by its name and directory, so that it is known where it applies.
-let isFoundByDirectory (path: string) : bool =
-    match path.Substring(path.LastIndexOf '/' + 1).ToLowerInvariant() with
-    | "directory.build.props"
-    | "directory.build.targets"
-    | "directory.packages.props" -> true
-    | _ -> false
-
 /// The files with this name that MSBuild applies to a project in a directory: the nearest one, and those
 /// that it imports in turn. `read` gives the contents of the files that exist.
 let governing (read: string -> FileContents option) (name: string) (directory: string) : string list =
@@ -237,25 +95,6 @@ let governing (read: string -> FileContents option) (name: string) (directory: s
             | _ -> found
 
     nearest directory |> Option.map (follow []) |> Option.defaultValue []
-
-/// Whether a target replaces or comes between the ones that compile and run tests.
-let isDecisiveTarget (target: MsBuildTarget) : bool =
-    let own =
-        target.Name.Split([| ';'; ' ' |], StringSplitOptions.RemoveEmptyEntries)
-        |> Array.exists (fun name ->
-            // These are there to be defined by projects.
-            name <> "beforecompile"
-            && name <> "aftercompile"
-            && (name.Contains "test"
-                || name.Contains "compile"
-                || name.StartsWith '_'
-                || name.StartsWith("resolve", StringComparison.Ordinal)
-                || List.contains name [ "build"; "corebuild"; "rebuild"; "restore"; "copyfilestooutputdirectory" ]))
-
-    // The properties and items in it are read, but not its tasks.
-    own
-    || (target.HasTasks
-        && (target.Hooks.Contains "test" || target.Hooks.Contains "compile"))
 
 /// Something that may keep tests from running.
 type Doubt =
@@ -456,6 +295,58 @@ let private hasAssets (includes: string) (excludes: string) =
     && not (List.exists excludes.Contains needed)
     && not (Seq.exists isUnknown (Seq.append includes excludes))
 
+let private nameMethod =
+    Regex(
+        @"\$\(MSBuildProjectName\.(EndsWith|StartsWith|Contains)\(\s*['""`]([^'""`()]*)['""`]\s*\)\)",
+        RegexOptions.NonBacktracking
+        ||| RegexOptions.CultureInvariant
+        ||| RegexOptions.IgnoreCase
+    )
+
+let private nameComparison =
+    Regex(
+        @"'\$\(MSBuildProjectName\)'\s*[!=]=\s*'([^'$@%]*)'",
+        RegexOptions.NonBacktracking
+        ||| RegexOptions.CultureInvariant
+        ||| RegexOptions.IgnoreCase
+    )
+
+let private aboutProject =
+    Regex(
+        @"\$\(\s*MSBuildProject(Name|File|FullPath|Directory)",
+        RegexOptions.NonBacktracking
+        ||| RegexOptions.CultureInvariant
+        ||| RegexOptions.IgnoreCase
+    )
+
+/// The answers to what a text asks about the name of the project; the project itself when it asks something
+/// else. So a new name only makes a difference when an answer is another one.
+let private answersAbout (project: string) (text: string) : string list =
+    if not (aboutProject.IsMatch text) then
+        []
+    else
+        let file = project.Substring(project.LastIndexOf '/' + 1)
+        let name = file.Substring(0, max 0 (file.LastIndexOf '.'))
+
+        [
+            for m in nameMethod.Matches text do
+                let part = m.Groups[2].Value
+
+                match m.Groups[1].Value.ToLowerInvariant() with
+                | "endswith" -> name.EndsWith(part, StringComparison.Ordinal)
+                | "startswith" -> name.StartsWith(part, StringComparison.Ordinal)
+                | _ -> name.Contains(part, StringComparison.Ordinal)
+                |> string
+
+            for m in nameComparison.Matches text do
+                string (name.Equals(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase))
+
+            let rest = nameComparison.Replace(nameMethod.Replace(text, ""), "")
+
+            if aboutProject.IsMatch rest then
+                project
+        ]
+
 /// Answers questions about one version. Keeps what it worked out, so make a new one when more files have
 /// been read.
 type Projects(version: Version, isLenient: string -> bool) =
@@ -625,6 +516,10 @@ type Projects(version: Version, isLenient: string -> bool) =
             while waiting.Count > 0 && not isTooMuch do
                 let text = waiting.Dequeue()
                 spend (1 + text.Length / 100)
+
+                // What depends on the name of the project can change when it is renamed.
+                for answer in answersAbout project text do
+                    sb.Append('\002').Append answer |> ignore
 
                 let names =
                     Seq.append
@@ -862,7 +757,7 @@ type Projects(version: Version, isLenient: string -> bool) =
                         name.Trim().ToLowerInvariant())
 
                 let describe =
-                    $"{i.Include}|{i.Update}|{i.Remove}|{i.IncludeAssets}|{i.ExcludeAssets}|{condition}"
+                    $"{i.Include}|{i.Exclude}|{i.Update}|{i.Remove}|{i.IncludeAssets}|{i.ExcludeAssets}|{condition}"
 
                 /// Changes what is known about the packages that a name means.
                 let change (name: string) (presence: Presence) =
@@ -883,7 +778,10 @@ type Projects(version: Version, isLenient: string -> bool) =
                         doubt $"assets {describe}" "leaves out parts of every package"
                 else
                     for name in names i.Include do
-                        if isUnknown name then
+                        if i.Exclude <> "" then
+                            // What is left is not worked out.
+                            doubt ("package " + closure describe) $"refers to {show name} with an Exclude"
+                        elif isUnknown name then
                             doubt ("package " + closure describe) $"refers to packages by the computed name {show name}"
                         else
                             let now =
@@ -1487,145 +1385,3 @@ let stamp (membership: Membership) (scan: FileScan) : FileScan =
         { scan with
             Tests = List.map place scan.Tests
         }
-
-// ---- Solutions ----
-
-/// The projects that the solutions of both versions contain. In the head, a solution counts when the base
-/// had it. A new one only counts when it replaces one that is gone: it must have all projects of that one,
-/// so that a project cannot get a solution of its own. None when there are no solutions at all.
-let solutionProjects
-    (inBase: (string * FileContents) list)
-    (inHead: (string * FileContents) list)
-    (newPath: string -> string)
-    (existsInHead: string -> bool)
-    : HashSet<string> option * HashSet<string> option =
-    let projectsOf contents =
-        match contents with
-        | Solution projects -> projects |> List.map (fun p -> p.Path)
-        | _ -> []
-
-    let union solutions =
-        if List.isEmpty solutions then
-            None
-        else
-            Some(HashSet(Seq.collect (snd >> projectsOf) solutions, StringComparer.OrdinalIgnoreCase))
-
-    let before = inBase |> List.map fst |> set
-    let after = inHead |> List.map fst |> set
-
-    let gone =
-        inBase
-        |> List.filter (fun (path, _) -> not (after.Contains path))
-        |> List.map (fun (_, contents) -> projectsOf contents |> List.map newPath |> List.filter existsInHead)
-        |> List.filter (List.isEmpty >> not)
-
-    let counts (path, contents) =
-        before.Contains path
-        || (not gone.IsEmpty
-            && (let projects = HashSet(projectsOf contents, StringComparer.OrdinalIgnoreCase)
-                gone |> List.exists (List.forall projects.Contains)))
-
-    let counted =
-        match union (List.filter counts inHead) with
-        | None when not inHead.IsEmpty && not inBase.IsEmpty -> Some(HashSet())
-        | counted -> counted
-
-    union inBase, (if inBase.IsEmpty then None else counted)
-
-/// The configurations in which a solution built a project, and does not any more.
-let lostConfigurations (before: SolutionProject) (after: SolutionProject) : string list =
-    let wasBuilt configuration =
-        if before.Built.IsEmpty then
-            not (List.contains configuration before.NotBuilt)
-        else
-            List.contains configuration before.Built
-
-    after.NotBuilt |> List.filter wasBuilt
-
-// ---- Files that apply to no project that is known ----
-
-/// What in a file decides which tests are compiled and run, one text for each.
-let private decisions (contents: FileContents) : string list =
-    match contents with
-    | MsBuild scan ->
-        [
-            for p in scan.Properties do
-                if
-                    interpreted.Contains p.Name
-                    || p.Name.StartsWith("defaultitemexcludes", StringComparison.Ordinal)
-                    || isDecisive p.Name p.Value
-                then
-                    $"{p.Name}={p.Value} if {p.Condition}"
-
-            for i in scan.Items do
-                if
-                    i.Kind.StartsWith("compile", StringComparison.Ordinal)
-                    && i.Exclude + i.Remove <> ""
-                then
-                    $"{i.Kind} {i.Exclude}|{i.Remove} if {i.Condition}"
-                elif i.Kind = "packagereference" && i.Remove + i.ExcludeAssets <> "" then
-                    $"{i.Kind} {i.Include}|{i.Update}|{i.Remove}|{i.ExcludeAssets} if {i.Condition}"
-
-            for t in scan.Targets do
-                if isDecisiveTarget t then
-                    $"target {t.Name} {t.Hooks} {t.Digest}"
-        ]
-    | Options lines ->
-        [
-            for line in lines do
-                let line = line.TrimStart('-', '/')
-
-                let name, value =
-                    match line.IndexOf ':' with
-                    | -1 -> line.ToLowerInvariant(), ""
-                    | i -> line.Substring(0, i).ToLowerInvariant(), line.Substring(i + 1)
-
-                match name with
-                | "p"
-                | "property" ->
-                    for assignment in value.Split([| ';'; ',' |], StringSplitOptions.RemoveEmptyEntries) do
-                        let name = assignment.Split('=')[0]
-                        let name = name.Trim([| ' '; '"' |]).ToLowerInvariant()
-                        let value = assignment.Substring(assignment.IndexOf '=' + 1)
-                        let value = value.Trim([| ' '; '"' |])
-
-                        if
-                            interpreted.Contains name
-                            || name.StartsWith("defaultitemexcludes", StringComparison.Ordinal)
-                            || name = "defineconstants"
-                            || isDecisive name value
-                        then
-                            line
-                | "t"
-                | "target"
-                | "ignoreprojectextensions"
-                | "ignore"
-                | "noautoresponse"
-                | "noautorsp" -> line
-                | _ when not (line.Contains ':') && not (Seq.forall (fun c -> Char.IsAsciiLetter c) line) ->
-                    // The name of a project or a file with more options.
-                    line
-                | _ -> ()
-        ]
-    | _ -> []
-
-/// What a change of a file adds to what decides which tests are compiled and run.
-let newDecisions (file: ChangedFile) : string list =
-    decisions file.Head.Contents
-    |> List.except (decisions file.Base.Contents)
-    |> List.distinct
-
-/// Targets that a change of a file adds or changes and that are not decisive by their name.
-let newTargets (file: ChangedFile) : string list =
-    let targets contents =
-        match contents with
-        | MsBuild scan ->
-            scan.Targets
-            |> List.filter (fun t -> t.HasTasks && not (isDecisiveTarget t))
-            |> List.map (fun t -> t.Name, (t.Hooks, t.Digest))
-        | _ -> []
-
-    targets file.Head.Contents
-    |> List.except (targets file.Base.Contents)
-    |> List.map fst
-    |> List.distinct

@@ -307,6 +307,14 @@ let scan: Scanner =
                     if frame.Value name <> "" then
                         addProperty frame name (frame.Value name)
             | "sdk", "project" -> addSdk frame (frame.Value "name") (frame.Value "version")
+            | "usingtask", _ ->
+                // A name that is already used replaces the task of the SDK.
+                addProperty
+                    frame
+                    ("usingtask " + (frame.Value "taskname").Trim().ToLowerInvariant())
+                    (frame.Value "assemblyfile"
+                     + frame.Value "assemblyname"
+                     + frame.Value "taskfactory")
             | "target", _ ->
                 targets.Add
                     {
@@ -326,6 +334,22 @@ let scan: Scanner =
 
                 if frame.Value "sdk" <> "" then
                     addSdk frame (frame.Value "sdk") (frame.Value "version")
+
+                    // Another file than the usual ones is found from the directory of the SDK.
+                    match project.Trim().ToLowerInvariant() with
+                    | ""
+                    | "sdk.props"
+                    | "sdk.targets" -> ()
+                    | _ ->
+                        imports.Add
+                            {
+                                Project = "$(SdkDirectory)/" + project
+                                Sdk = ""
+                                SdkVersion = ""
+                                Condition = frame.Condition
+                                Location = frame.Location
+                                Order = next ()
+                            }
                 elif project <> "" then
                     imports.Add
                         {
@@ -363,6 +387,10 @@ let scan: Scanner =
                     |> List.map (fun part -> frame.Value part)
 
                 addProperty frame ("@" + name) (String.Join("|", parts))
+
+                // What the SDK collected, such as the files to copy, can be changed there.
+                if not (isNull frame.Target) && frame.Value "remove" <> "" then
+                    frame.Target.HasTasks <- true
             | ("version" | "versionoverride" | "nowarn" | "includeassets" | "excludeassets" as name), parent when
                 keptItems.Contains parent
                 ->

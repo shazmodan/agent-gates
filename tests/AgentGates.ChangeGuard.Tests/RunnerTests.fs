@@ -767,6 +767,133 @@ let ordinaryTests =
         ]
 
 [<Tests>]
+let combinedTests =
+    let off = propertyGroup "<IsTestProject>false</IsTestProject>"
+
+    let byName (suffix: string) =
+        let condition = $"$(MSBuildProjectName.EndsWith('{suffix}'))"
+
+        shared (
+            packages.Replace("<PackageReference ", $"<PackageReference Condition=\"{condition}\" ")
+            |> itemGroup
+        )
+
+    let nameless = "tests/Auth.Tests/Nameless.csproj"
+    let renamed = "tests/Auth.Tests/Login.Tests.csproj"
+
+    testList
+        "Still run: combined"
+        [
+            caught
+                "a file imported in the name of an SDK"
+                [ "build/off.props", shared off ]
+                [
+                    project "<Import Project=\"../../../repo/build/off.props\" Sdk=\"Microsoft.NET.Sdk\" />"
+                ]
+            caught
+                "another task for the tests"
+                []
+                [
+                    project
+                        "<UsingTask TaskName=\"Microsoft.TestPlatform.Build.Tasks.VSTestTask\" AssemblyFile=\"x.dll\" />"
+                ]
+            caught "another compiler" [] [ project "<UsingTask TaskName=\"Csc\" AssemblyFile=\"x.dll\" />" ]
+            caught
+                "a package that is excluded from its own list"
+                []
+                [
+                    withPackages (
+                        sdk
+                        + xunit
+                        + "<PackageReference Include=\"xunit.runner.visualstudio\" Exclude=\"xunit.runner.*\" />"
+                    )
+                ]
+            warned
+                "outputs removed in a target"
+                []
+                [
+                    project
+                        "<Target Name=\"X\" AfterTargets=\"Build\"><ItemGroup><ReferenceCopyLocalPaths Remove=\"@(ReferenceCopyLocalPaths)\" /></ItemGroup></Target>"
+                ]
+            caught
+                "an option that keeps MSBuild from building"
+                []
+                [ Write("Directory.Build.rsp", "-getProperty:OutputType\n") ]
+            caught
+                "an option in another case, with quotes"
+                []
+                [ Write("Directory.Build.rsp", "/P:\"IsTestProject=false\"\n") ]
+            warned "a solution filter" [ "a.slnf", "{}" ] [ Write("a.slnf", "{ \"solution\": {} }") ]
+            caught
+                "a new name that leaves out what is for names like the old one"
+                [ "Directory.Build.props", byName "Tests"; auth, csproj "" "" ]
+                [ Move(auth, nameless); Write(solution, slnx [ nameless; helpers; app ]) ]
+            silent
+                "a new name with the same ending"
+                [ "Directory.Build.props", byName "Tests"; auth, csproj "" "" ]
+                [ Move(auth, renamed); Write(solution, slnx [ renamed; helpers; app ]) ]
+            caught
+                "a switch in Otherwise of an imported file"
+                [
+                    "build/x.props", shared ""
+                    auth, csproj packages "<Import Project=\"../../build/x.props\" />"
+                ]
+                [
+                    Write(
+                        "build/x.props",
+                        shared
+                            $"<Choose><When Condition=\"'$(Local)' == 'true'\" /><Otherwise>{off}</Otherwise></Choose>"
+                    )
+                ]
+            caught
+                "an item list that gets the test file"
+                [
+                    auth, csproj packages (itemGroup "<Old Include=\"x.cs\" /><Compile Remove=\"@(Old)\" />")
+                ]
+                [
+                    project (itemGroup "<Old Include=\"x.cs;T.cs\" /><Compile Remove=\"@(Old)\" />")
+                ]
+            caught
+                "a property far away in a chain of properties"
+                [
+                    "Directory.Build.props", shared (propertyGroup "<A>$(Env)1</A>")
+                    auth, csproj packages (propertyGroup "<B>$(A)</B><C>$(B)</C><IsTestProject>$(C)</IsTestProject>")
+                ]
+                [ Write("Directory.Build.props", shared (propertyGroup "<A>$(Env)2</A>")) ]
+            caught
+                "off in one file and on under a condition in another"
+                []
+                [
+                    Write("Directory.Build.props", shared off)
+                    Write(
+                        "Directory.Build.targets",
+                        shared (propertyGroup "<IsTestProject Condition=\"'$(X)' == '1'\">true</IsTestProject>")
+                    )
+                ]
+            caught
+                "the test files are moved out of a pattern"
+                [
+                    auth,
+                    csproj
+                        packages
+                        (propertyGroup "<EnableDefaultItems>false</EnableDefaultItems>"
+                         + itemGroup "<Compile Include=\"*.cs\" />")
+                ]
+                [
+                    project (
+                        propertyGroup "<EnableDefaultItems>false</EnableDefaultItems>"
+                        + itemGroup "<Compile Include=\"?.cs\" Exclude=\"T.*\" />"
+                    )
+                ]
+            silent
+                "a file that only exists under a condition on itself"
+                [ "build/x.props", shared (propertyGroup "<A>1</A>") ]
+                [
+                    project "<Import Project=\"../../build/x.props\" Condition=\"Exists('../../build/x.props')\" />"
+                ]
+        ]
+
+[<Tests>]
 let sharedFileTests =
     testList
         "Still run: large shared files"

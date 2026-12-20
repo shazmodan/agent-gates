@@ -33,7 +33,7 @@ let private oldPath (change: Diff.FileChange) =
 /// Whether what a file says also holds for the projects that another one applies to: MSBuild finds it by
 /// its directory, and it lies above. Other files only apply to the projects that import them.
 let private covers (shared: string) (path: string) =
-    Compilation.isFoundByDirectory shared
+    TestRunners.isFoundByDirectory shared
     && path.StartsWith(directoryOf shared, StringComparison.Ordinal)
 
 /// The contents of the project files that are known in one version, by path.
@@ -630,7 +630,7 @@ let private cutOff (files: ChangedFile list) (surrounding: (string * ProjectScan
         for file in files do
             let path = file.Change.Path
 
-            if Compilation.isFoundByDirectory path && file.Head.Contents <> NoContents then
+            if TestRunners.isFoundByDirectory path && file.Head.Contents <> NoContents then
                 let name = path.Substring((directoryOf path).Length)
 
                 let governing read =
