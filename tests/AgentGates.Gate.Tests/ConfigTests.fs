@@ -1,0 +1,226 @@
+module AgentGates.Gate.Tests.ConfigTests
+
+open System
+open System.IO
+open System.Text.Json
+open Expecto
+open Json.Schema
+open AgentGates.Core.Findings
+open AgentGates.Gate.Config
+
+/// The example of the plan.
+let example =
+    """{
+  "$schema": "https://raw.githubusercontent.com/shazmodan/agent-gates/main/schemas/gate.schema.json",
+  "solution": "MySolution.sln",
+  "since": "main",
+  "steps": [
+    { "id": "build", "builtin": "build", "modes": ["fast", "full"] },
+    { "id": "format", "builtin": "format", "modes": ["fast", "full"] },
+    { "id": "change-guard", "builtin": "change-guard", "args": ["--scope", "src/Auth/**"] },
+    { "id": "test", "builtin": "test", "modes": ["full"], "dependsOn": ["build"] },
+    { "id": "diff-coverage", "builtin": "diff-coverage", "modes": ["full"], "dependsOn": ["test"], "threshold": 85 },
+    { "id": "nuget-audit", "builtin": "nuget-audit", "modes": ["full"] },
+    { "id": "arch", "command": "dotnet", "args": ["run", "--", "--sarif", "{out}/arch.sarif"],
+      "produces": { "sarif": "{out}/arch.sarif" }, "modes": ["full"], "baseline": true, "timeoutSeconds": 300 }
+  ],
+  "policy": { "failOn": "warning", "newCode": { "diffCoverage": 90, "mutationScore": 60 }, "legacy": "count-only" }
+}"""
+
+let private steps (text: string) = $"{{ \"steps\": [ {text} ] }}"
+let private build = "{ \"id\": \"build\", \"builtin\": \"build\" }"
+let private withTop (text: string) = $"{{ {text}, \"steps\": [ {build} ] }}"
+
+let private command (more: string) =
+    steps $"{{ \"id\": \"a\", \"command\": \"x\"{more} }}"
+
+/// What is wrong, a text, and what the message must name.
+let private refusedByBoth =
+    [
+        "no steps", "{ }", [ "steps" ]
+        "an empty list of steps", "{ \"steps\": [] }", [ "steps" ]
+        "an unknown property", withTop "\"solutions\": \"a.sln\"", [ "solutions" ]
+        "an unknown property of a step", command ", \"timeout\": 3", [ "timeout"; "steps[0]" ]
+        "an unknown builtin", steps "{ \"id\": \"a\", \"builtin\": \"biuld\" }", [ "biuld"; "steps[0].builtin" ]
+        "a step without an id", steps "{ \"builtin\": \"build\" }", [ "id"; "steps[0]" ]
+        "a step without work", steps "{ \"id\": \"a\" }", [ "builtin"; "command" ]
+        "a step with two kinds of work", command ", \"builtin\": \"build\"", [ "builtin"; "command" ]
+        "an id that is a path", steps "{ \"id\": \"../a\", \"builtin\": \"build\" }", [ "../a" ]
+        "an id in upper case", steps "{ \"id\": \"Build\", \"builtin\": \"build\" }", [ "Build" ]
+        "an id like an option", steps "{ \"id\": \"-a\", \"builtin\": \"build\" }", [ "-a" ]
+        "an unknown mode", command ", \"modes\": [\"quick\"]", [ "quick"; "steps[0].modes[0]" ]
+        "no mode", command ", \"modes\": []", [ "steps[0].modes" ]
+        "a timeout of 0", command ", \"timeoutSeconds\": 0", [ "timeoutSeconds" ]
+        "a timeout that is too long", command ", \"timeoutSeconds\": 86401", [ "timeoutSeconds" ]
+        "a threshold above 100",
+        steps "{ \"id\": \"a\", \"builtin\": \"diff-coverage\", \"threshold\": 101 }",
+        [ "threshold" ]
+        "a threshold for another builtin",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"threshold\": 1 }",
+        [ "threshold" ]
+        "a threshold for a command", command ", \"threshold\": 1", [ "threshold" ]
+        "a builtin that produces",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"produces\": { \"sarif\": \"{out}/a\" } }",
+        [ "produces" ]
+        "a builtin with a baseline",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"baseline\": true }",
+        [ "baseline" ]
+        "a result outside of {out}", command ", \"produces\": { \"sarif\": \"a.sarif\" }", [ "a.sarif" ]
+        "a result that leaves {out}", command ", \"produces\": { \"sarif\": \"{out}/../a.sarif\" }", [ "../a.sarif" ]
+        "produces without a file", command ", \"produces\": { }", [ "sarif" ]
+        "an argument that is no text", command ", \"args\": [1]", [ "steps[0].args[0]" ]
+        "a solution that is none", withTop "\"solution\": \"README.md\"", [ "README.md" ]
+        "an unknown severity", withTop "\"policy\": { \"failOn\": \"note\" }", [ "note"; "policy.failOn" ]
+        "an unknown way for old findings", withTop "\"policy\": { \"legacy\": \"fail\" }", [ "policy.legacy" ]
+        "a score above 100", withTop "\"policy\": { \"newCode\": { \"mutationScore\": 101 } }", [ "mutationScore" ]
+    ]
+
+/// What a schema cannot say.
+let private refusedByTool =
+    [
+        "the same id twice", steps $"{build}, {build}", [ "'build'" ]
+        "a dependency that does not exist", command ", \"dependsOn\": [\"b\"]", [ "'b'"; "'a'" ]
+        "a step that depends on itself", command ", \"dependsOn\": [\"a\"]", [ "circle"; "a -> a" ]
+        "a circle of dependencies",
+        steps
+            "{ \"id\": \"a\", \"command\": \"x\", \"dependsOn\": [\"b\"] },
+             { \"id\": \"b\", \"command\": \"x\", \"dependsOn\": [\"c\"] },
+             { \"id\": \"c\", \"command\": \"x\", \"dependsOn\": [\"b\"] }",
+        [ "circle"; "b -> c -> b" ]
+        "a dependency that does not run in the same mode",
+        steps
+            "{ \"id\": \"a\", \"command\": \"x\", \"modes\": [\"full\"] },
+             { \"id\": \"b\", \"command\": \"x\", \"dependsOn\": [\"a\"] }",
+        [ "'a'"; "'b'"; "fast" ]
+        "an id that is a device", steps "{ \"id\": \"com1\", \"builtin\": \"build\" }", [ "com1" ]
+        "a solution outside of the repository", withTop "\"solution\": \"../a.sln\"", [ "solution" ]
+        "a solution like an option", withTop "\"solution\": \"-a.sln\"", [ "solution" ]
+        "a base like an option", withTop "\"since\": \"--output=x\"", [ "since" ]
+        "a property that is there twice", withTop "\"since\": \"a\", \"since\": \"b\"", [ "'since'" ]
+        "a NUL in an argument", command ", \"args\": [\"a\\u0000\"]", [ "NUL" ]
+        "a comment", "{ } // x", []
+    ]
+
+let private schema =
+    lazy
+        (use stream =
+            Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream "gate.schema.json"
+
+         use reader = new StreamReader(stream)
+         JsonSchema.FromText(reader.ReadToEnd()))
+
+let private isValid (text: string) =
+    use document = JsonDocument.Parse text
+    schema.Value.Evaluate(document.RootElement).IsValid
+
+let private accepted what text =
+    match parse text with
+    | Ok config -> config
+    | Error message -> failtest $"{what}: {message}"
+
+[<Tests>]
+let tests =
+    testList
+        "Configuration"
+        [
+            testCase "the example of the plan"
+            <| fun () ->
+                Expect.isTrue (isValid example) "the schema"
+                let config = accepted "example" example
+                Expect.equal config.Solution (Some "MySolution.sln") "solution"
+                Expect.equal config.Policy.FailOn Severity.Warning "failOn"
+                Expect.equal (config.Policy.DiffCoverage, config.Policy.MutationScore) (90, 60) "policy"
+
+                Expect.equal
+                    (config.Steps |> List.map _.Id)
+                    [
+                        "build"
+                        "format"
+                        "change-guard"
+                        "test"
+                        "diff-coverage"
+                        "nuget-audit"
+                        "arch"
+                    ]
+                    "the order of the file"
+
+                let step id =
+                    config.Steps |> List.find (fun s -> s.Id = id)
+
+                Expect.equal (step "change-guard").Args [ "--scope"; "src/Auth/**" ] "arguments"
+                Expect.equal (step "change-guard").Modes (set [ Fast; Full ]) "both modes by default"
+                Expect.equal (step "test").Modes (set [ Full ]) "one mode"
+                Expect.equal (step "test").DependsOn [ "build" ] "dependencies"
+                Expect.equal (step "diff-coverage").Threshold (Some 85) "threshold"
+                Expect.equal (step "build").Timeout (TimeSpan.FromMinutes 10.0) "the usual time"
+                Expect.equal (step "arch").Timeout (TimeSpan.FromMinutes 5.0) "another time"
+
+                Expect.equal
+                    (step "arch").Work
+                    (Command
+                        {
+                            Executable = "dotnet"
+                            Sarif = Some "{out}/arch.sarif"
+                            Baseline = true
+                        })
+                    "a command"
+
+            testCase "what is not set"
+            <| fun () ->
+                Expect.isTrue (isValid (steps build)) "the schema"
+                let config = accepted "shortest" (steps build)
+                Expect.equal (config.Solution, config.Since, config.Policy) (None, "main", defaultPolicy) "defaults"
+
+            testCase "the schema has the builtins of the tool"
+            <| fun () ->
+                for name, builtin in builtins do
+                    let text = steps $"{{ \"id\": \"a\", \"builtin\": \"{name}\" }}"
+                    Expect.isTrue (isValid text) name
+                    Expect.equal (accepted name text).Steps[0].Work (Builtin builtin) name
+
+            testCase "a step can depend on a later one"
+            <| fun () ->
+                let text =
+                    steps $"{{ \"id\": \"a\", \"command\": \"x\", \"dependsOn\": [\"build\"] }}, {build}"
+
+                Expect.equal (accepted "later" text).Steps.Length 2 "steps"
+
+            testCase "many steps that depend on many others are checked in time"
+            <| fun () ->
+                let all =
+                    [
+                        for i in 0..199 ->
+                            let before = String.Join(",", [ for j in 0 .. i - 1 -> $"\"s{j}\"" ])
+                            $"{{ \"id\": \"s{i}\", \"command\": \"x\", \"dependsOn\": [{before}] }}"
+                    ]
+
+                let watch = Diagnostics.Stopwatch.StartNew()
+                let config = accepted "many" (steps (String.Join(",", all)))
+                Expect.equal config.Steps.Length 200 "steps"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 10.0) "time"
+
+            testCase "only {out} is replaced in arguments"
+            <| fun () ->
+                let text =
+                    steps
+                        "{ \"id\": \"a\", \"command\": \"x\", \"args\": [\"$HOME\", \"%PATH%\", \"{other}\", \"\", \"--o={out}/a\", \"{OUT}\"] }"
+
+                let args = (accepted "arguments" text).Steps[0].Args
+
+                Expect.equal
+                    (args |> List.map (expand "C:/repo/.gate/run/a"))
+                    [ "$HOME"; "%PATH%"; "{other}"; ""; "--o=C:/repo/.gate/run/a/a"; "{OUT}" ]
+                    "arguments"
+
+            for name, text, expected in refusedByBoth @ refusedByTool do
+                testCase $"refused: {name}"
+                <| fun () ->
+                    let message = Expect.wantError (parse text) "accepted"
+
+                    for part in expected do
+                        Expect.stringContains message part "names it"
+
+            for name, text, _ in refusedByBoth do
+                testCase $"refused by the schema too: {name}"
+                <| fun () -> Expect.isFalse (isValid text) text
+        ]

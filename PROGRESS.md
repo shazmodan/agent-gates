@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 01 M6 — Config, SARIF, polish, release prep
-Status: merged; the tags `core-v0.1.0` and `change-guard-v0.1.0` complete plan 01
+Milestone: plan 05 M0 — Skeleton of the gate runner (branch feature/gate-m0-skeleton)
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -49,6 +49,18 @@ Status: merged; the tags `core-v0.1.0` and `change-guard-v0.1.0` complete plan 0
   - [x] T6.4 The gate runs on this repository in CI and in the fast checks
   - [x] T6.5 Speed test
   - [x] T6.6 Tags `core-v0.1.0` and `change-guard-v0.1.0`
+
+## Milestones (plan 05 — gate runner)
+- [ ] M0 — Skeleton
+  - [x] T0.1 Project, tests, package, `--help`, `--version`
+  - [x] T0.2 `gate.json`: strict reading, validation, schema
+  - [x] T0.3 Plan 05 in docs/plan.md
+- [ ] M1 — Step runner, command steps, SARIF ingestion, basic report
+- [ ] M2 — Builtins: build, format, change-guard
+- [ ] M3 — Tests and diff coverage
+- [ ] M4 — Baseline and ratchet
+- [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
+- [ ] M6 — Integration docs, dogfooding, release prep
 
 ## Follow-ups (non-blocking review findings, ideas)
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
