@@ -135,6 +135,7 @@ type TestCollector() =
     let markers = Dictionary<struct (string * int * int), Occurrence>()
     let mutable parses = 0
     let mutable hasUnchecked = false
+    let comments = Dictionary<int, int>()
 
     let combine (a: TestInfo) (b: TestInfo) =
         { a with
@@ -190,6 +191,16 @@ type TestCollector() =
     member _.AddUnchecked() = hasUnchecked <- true
 
     member _.HasUnchecked = hasUnchecked
+
+    /// Adds the comments of one parse: where each starts and ends.
+    member _.AddComments(found: struct (int * int) seq) =
+        for struct (first, last) in found do
+            comments[first] <- last
+
+    /// The comments that some parse saw, in source order.
+    member _.Comments: struct (int * int) array =
+        [| for KeyValue(first, last) in comments -> struct (first, last) |]
+        |> Array.sort
 
     member _.Markers: Occurrence list = List.ofSeq markers.Values
 

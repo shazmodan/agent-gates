@@ -265,5 +265,11 @@ let tests =
                     Expect.equal found expected "whole words"
 
                 Expect.isEmpty (containing None [ "o.e"; "ONE" ]) "nothing found"
+
+                Expect.equal
+                    (Git.filesContainingAnyCase repo None [ "o.e"; "ONE" ] |> sorted "any case")
+                    [ "c.bin" ]
+                    "whatever the case, and not a regex"
+
                 Expect.isError (Git.filesContaining repo (Some "-O") false [ "one" ] |> sync) "not a commit"
         ]

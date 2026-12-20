@@ -242,6 +242,7 @@ let mergeBase (repo: Repo) (since: string) (head: string) : Async<Result<string,
         | Ok a ->
             match! resolveCommit repo head with
             | Error e -> return Error e
+            | Ok b when a = b -> return Ok a
             | Ok b ->
                 match! exec repo [ "merge-base"; a; b ] with
                 | Error e -> return Error e
@@ -409,12 +410,11 @@ let listFiles (repo: Repo) (headSha: string option) : Async<Result<string list, 
                 |> Result.map (fun out -> out.Split('\000', StringSplitOptions.RemoveEmptyEntries) |> List.ofArray)
     }
 
-/// The tracked files that contain one of the texts, or one of them as a whole word, in a commit or in the
-/// working tree when None. Reads the files without filters and textconv. The paths are as git reports them.
-let filesContaining
+/// Runs `git grep` for texts, with more options for how they match.
+let private search
+    (matching: string list)
     (repo: Repo)
     (headSha: string option)
-    (wholeWords: bool)
     (texts: string list)
     : Async<Result<string list, GitError>> =
     async {
@@ -431,8 +431,7 @@ let filesContaining
                     "--text"
                     "--fixed-strings"
                     "-z"
-                    if wholeWords then
-                        "--word-regexp"
+                    yield! matching
                 ]
 
             let patterns = texts |> List.collect (fun text -> [ "-e"; text ])
@@ -452,3 +451,12 @@ let filesContaining
                     |> List.ofSeq
                     |> Ok
     }
+
+/// The tracked files that contain one of the texts, or one of them as a whole word, in a commit or in the
+/// working tree when None. Reads the files without filters and textconv. The paths are as git reports them.
+let filesContaining (repo: Repo) (headSha: string option) (wholeWords: bool) (texts: string list) =
+    search (if wholeWords then [ "--word-regexp" ] else []) repo headSha texts
+
+/// Like `filesContaining`, whatever the case of the texts.
+let filesContainingAnyCase (repo: Repo) (headSha: string option) (texts: string list) =
+    search [ "--ignore-case" ] repo headSha texts

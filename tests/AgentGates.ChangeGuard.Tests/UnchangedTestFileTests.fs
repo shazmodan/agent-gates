@@ -131,9 +131,11 @@ let unchangedTests =
                 Expect.equal (ids (Some sha)) expected "committed"
 
                 // The project list is that of the head, not of the working tree.
-                repo.Write("tests/Archive/Archive.csproj", "<Project />\n")
+                repo.Write("tests/Archive/Archive.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n")
                 Expect.equal (ids (Some sha)) expected "still not in the commit"
-                Expect.isEmpty (ids None) "an untracked project compiles it"
+                let f = analyze repo None |> List.exactlyOne
+                Expect.equal (f.RuleId, f.Severity) ("CG030", Severity.Warning) "an untracked project compiles it"
+                Expect.stringContains f.Message "a project which is new" "but it is new"
 
             testCase "a copy in an unchanged file only counts when a project can compile it"
             <| fun () ->
@@ -243,8 +245,13 @@ let unchangedTests =
                 let f = analyze repo (Some removed) |> List.exactlyOne
                 Expect.equal f.RuleId "CG030" "the copy does not count"
                 Expect.stringContains f.Message "path is too long" "says why"
+                Expect.stringContains f.Message "/My.Tests/Copy.cs" "names it"
 
-                for path in [ deep + "New.cs"; deep + "New.csproj" ] do
+                for path, shown in
+                    [
+                        deep + "Ne\u202ew.cs", "/My.Tests/New.cs"
+                        deep + "New.csproj", "/My.Tests/New.csproj"
+                    ] do
                     add path
                     let sha = commit "deep"
 
@@ -255,5 +262,6 @@ let unchangedTests =
                     | Error(Collect.PathTooDeep found as e) ->
                         Expect.stringStarts found deep "the path"
                         Expect.isLessThan (Collect.describe e).Length 300 "a short message"
+                        Expect.stringEnds (Collect.describe e) shown "names the path, safe to print"
                     | other -> failtestf "expected an error, got %A" other
         ]

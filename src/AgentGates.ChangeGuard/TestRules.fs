@@ -49,7 +49,7 @@ let private matchBy (baseKey: 'B -> 'K) (headKey: 'H -> 'K) (inBase: 'B list) (i
 /// 1. The same identity and the same code.
 /// 2. The same identity, the strongest first: compiled always, not skipped, most assertions.
 /// 3. The same name and code under another namespace, class or module: a test that was moved.
-/// A test that a project could compile only matches one that a project can compile now.
+/// A test only matches one that is at least as likely to run (`Home`).
 let compare (files: ChangedFile list) : Comparison =
     let inBase =
         [
@@ -89,27 +89,34 @@ let compare (files: ChangedFile list) : Comparison =
 
         pairs, List.map snd inBase, List.map snd inHead
 
-    let compiledBase, otherBase = inBase |> List.partition (fun (t, _) -> t.IsInProject)
-    let compiledHead, otherHead = inHead |> List.partition (fun t -> t.IsInProject)
-    let compiledPairs, removed, added = matchAll compiledBase compiledHead
-    let otherPairs, otherRemoved, added = matchAll otherBase (added @ otherHead)
+    // From the best home to the worst: what is left in the head can also stand for a test with a worse one.
+    let pairs, removed, added =
+        [ InProject; NotInSolution; SwitchedOff; NoProject ]
+        |> List.fold
+            (fun (pairs, removed, left) home ->
+                let before = inBase |> List.filter (fun (t, _) -> t.Home = home)
+                let after = inHead |> List.filter (fun t -> t.Home = home)
+                let found, gone, left = matchAll before (left @ after)
+                pairs @ found, removed @ gone, left)
+            ([], [], [])
+
     let path (_, path) = path
 
     {
-        Pairs = compiledPairs @ otherPairs
+        Pairs = pairs
         Removed =
-            removed @ otherRemoved
+            removed
             |> List.sortBy (fun item -> path item, (fst item).Location.StartLine, (fst item).Location.StartColumn)
         Added = added
     }
 
 /// Whether a test in an unchanged file is a copy of a removed one, so that the same code still runs. The
 /// copy was there before the change too. The code must be equal, otherwise another test with the same
-/// name would hide the removal, and a project must be able to compile the copy.
+/// name would hide the removal, and the copy must be as likely to run.
 let isSameTest (removed: TestInfo) (other: TestInfo) : bool =
     removed.Identity = other.Identity
     && removed.Body = other.Body
-    && (other.IsInProject || not removed.IsInProject)
+    && other.Home >= removed.Home
     && (other.Condition = "" || other.Condition = removed.Condition)
     && (other.Skipped.IsNone || removed.Skipped.IsSome)
 
@@ -141,23 +148,27 @@ let private finding ruleId (location: Location) (symbol: string) (message: strin
         Message = message
     }
 
-/// CG030 for tests that are gone, or that are no longer compiled in every combination of `#if` symbols.
+/// Finds the copy in an unchanged file that stands for a removed test.
+let private copyOf (unchanged: UnchangedSearch) : TestInfo -> TestInfo option =
+    let twins = unchanged.Tests |> List.groupBy (fun t -> t.Identity) |> dict
+
+    fun test ->
+        match twins.TryGetValue test.Identity with
+        | true, tests -> tests |> List.filter (isSameTest test) |> List.tryHead
+        | _ -> None
+
+/// CG030 for tests that are gone, or that are no longer compiled under every condition.
 let private removals (unchanged: UnchangedSearch) (comparison: Comparison) : TestFinding list =
     let note =
         match unchanged.Incomplete with
         | None -> ""
         | Some reason -> $" (unchanged test files were not all searched for it: {reason})"
 
-    let twins = unchanged.Tests |> List.groupBy (fun t -> t.Identity) |> dict
-
-    let isElsewhere (test: TestInfo) =
-        match twins.TryGetValue test.Identity with
-        | true, tests -> List.exists (isSameTest test) tests
-        | _ -> false
+    let copyOf = copyOf unchanged
 
     [
         for test, path in comparison.Removed do
-            if not (isElsewhere test) then
+            if (copyOf test).IsNone then
                 finding "CG030" (fileLocation path) test.Identity $"test removed: {nameOf test}{note}"
 
         for before, after in comparison.Pairs do
@@ -275,26 +286,197 @@ let private deletions (isCode: string -> bool) (files: ChangedFile list) : TestF
                     (fileLocation file.Change.Path)
                     old
                     $"test file{contained} renamed to a file that is not compiled: {old}"
-            | status when file.IsTestFile && file.LeftProjects ->
+            | status when file.IsTestFile && file.NotRun.IsSome ->
                 let from =
                     match status with
-                    | Diff.Renamed old -> $", moved from {old}"
+                    | Diff.Renamed old -> $"; moved from {old}"
                     | _ -> ""
 
                 finding
                     "CG034"
                     (fileLocation file.Change.Path)
                     ""
-                    $"test file{contained} is not below a project any more{from}"
+                    $"test file{contained} does not run any more: {file.NotRun.Value}{from}"
             | _ -> ()
     ]
+
+/// The start of a list, and how many items are left out.
+let private summarize (limit: int) (items: string list) =
+    let shown = items |> List.truncate limit |> String.concat ", "
+
+    if items.Length > limit then
+        $"{shown} and {items.Length - limit} more"
+    else
+        shown
+
+/// CG034 for unchanged test files that are not compiled or run as before: one finding for each project and
+/// reason, with the tests that have no copy elsewhere.
+let private stopped (changes: ChangeSet) (comparison: Comparison) : TestFinding list =
+    let copyOf = copyOf changes.Unchanged
+
+    let lost =
+        [
+            for test, path in comparison.Removed do
+                if (copyOf test).IsNone then
+                    path, test
+
+            for before, after in comparison.Pairs do
+                if after.Condition <> before.Condition && after.Condition <> "" then
+                    after.Location.Path, after
+        ]
+        |> List.groupBy fst
+        |> dict
+
+    [
+        for (project, reason, isCertain), files in
+            changes.Projects.Affected
+            |> List.groupBy (fun a -> a.Project, a.Reason, a.IsCertain) do
+            let described =
+                [
+                    for a in files do
+                        let path = a.File.Change.Path
+
+                        let tests =
+                            if not isCertain then
+                                a.File.Base.Tests
+                            else
+                                match lost.TryGetValue path with
+                                | true, tests -> List.map snd tests
+                                | _ -> []
+
+                        if not tests.IsEmpty then
+                            tests.Length, $"{path} ({summarize 5 (List.map nameOf tests)})"
+                        elif a.File.Base.Tests.IsEmpty then
+                            // The scan failed, so there may be tests.
+                            0, $"{path} (could not be read)"
+                ]
+
+            if not described.IsEmpty then
+                let count = List.sumBy fst described
+                let tests = if count = 1 then "1 test" else $"{count} tests"
+                let names = summarize 10 (List.map snd described)
+
+                let title =
+                    if isCertain then
+                        "tests in unchanged files do not run as before"
+                    else
+                        "nothing shows that tests in unchanged files still run"
+
+                finding "CG034" (fileLocation project) reason $"{title}: {reason}; {tests}: {names}"
+    ]
+
+/// The tests that are in another project than before, also those for which a copy stands there.
+let private moved (unchanged: UnchangedSearch) (comparison: Comparison) : (TestInfo * TestInfo) list =
+    let copyOf = copyOf unchanged
+
+    comparison.Pairs
+    @ (comparison.Removed
+       |> List.choose (fun (test, _) -> copyOf test |> Option.map (fun copy -> test, copy)))
+    |> List.filter (fun (before, after) ->
+        before.Project <> "" && after.Project <> "" && before.Project <> after.Project)
+
+/// The projects between which tests moved.
+let projectsOfMoves (files: ChangedFile list) (unchanged: UnchangedSearch) : (string * string) list =
+    moved unchanged (compare files)
+    |> List.map (fun (before, after) -> before.Project, after.Project)
+    |> List.distinct
+
+/// CG030 for tests that moved to a project of which something must be said.
+let private movedElsewhere (changes: ChangeSet) (comparison: Comparison) : TestFinding list =
+    [
+        for (project, remark), tests in
+            moved changes.Unchanged comparison
+            |> List.groupBy (fun (before, after) ->
+                after.Project, changes.Projects.Moves.TryFind(before.Project, after.Project)) do
+            match remark with
+            | Some(severity, remark) ->
+                let names = tests |> List.map (fst >> nameOf) |> summarize 10
+
+                let count =
+                    if tests.Length = 1 then
+                        "1 test"
+                    else
+                        $"{tests.Length} tests"
+
+                { finding "CG030" (fileLocation project) "moved" $"{count} moved to a project {remark}: {names}" with
+                    Severity = Some severity
+                }
+            | None -> ()
+    ]
+
+/// Which of the changed files outside of the test projects lost tests, or have weaker ones. The names by
+/// path.
+let weakenedOutside (files: ChangedFile list) : Map<string, string list> =
+    let files =
+        files
+        |> List.filter (fun f -> not (f.Base.UncheckedTests.IsEmpty && f.Head.UncheckedTests.IsEmpty))
+        |> List.map (fun f ->
+            { f with
+                Base =
+                    { f.Base with
+                        Tests = f.Base.UncheckedTests
+                    }
+                Head =
+                    { f.Head with
+                        Tests = f.Head.UncheckedTests
+                    }
+            })
+        |> List.append (
+            // A test can move into a test project.
+            files
+            |> List.filter (fun f -> not f.Head.Tests.IsEmpty)
+            |> List.map (fun f -> { f with Base = emptyScan })
+        )
+
+    let comparison = compare files
+
+    [
+        for test, path in comparison.Removed do
+            yield path, nameOf test
+
+        for before, after in comparison.Pairs do
+            let isWeaker =
+                after.AssertionCount < before.AssertionCount
+                || after.MaxAssertionCount < before.MaxAssertionCount
+                || (after.Skipped.IsSome && before.Skipped.IsNone)
+                || (after.IsAlwaysSkipped && not before.IsAlwaysSkipped)
+                || (after.Focused.IsSome && before.Focused.IsNone)
+                || (after.Condition <> before.Condition && after.Condition <> "")
+
+            if isWeaker then
+                yield after.Location.Path, nameOf after
+    ]
+    |> List.groupBy fst
+    |> List.map (fun (path, found) -> path, List.map snd found)
+    |> Map.ofList
 
 /// The findings about tests. `isCode` tells whether a path has the extension of source code or of a
 /// project.
 let evaluate (isCode: string -> bool) (changes: ChangeSet) : TestFinding list =
-    let comparison = compare changes.Files
+    let affected = changes.Projects.Affected |> List.map (fun a -> a.File)
+    let comparison = compare (changes.Files @ affected)
 
-    removals changes.Unchanged comparison
-    @ markers changes.Files comparison
-    @ assertions comparison
+    // What unchanged files lost is summed up for each project.
+    let isAffected = affected |> List.map (fun f -> f.Change.Path) |> HashSet
+
+    let ofChanged =
+        { comparison with
+            Pairs =
+                comparison.Pairs
+                |> List.filter (fun (_, after) -> not (isAffected.Contains after.Location.Path))
+            Removed =
+                comparison.Removed
+                |> List.filter (fun (_, path) -> not (isAffected.Contains path))
+        }
+
+    removals changes.Unchanged ofChanged
+    @ markers changes.Files ofChanged
+    @ assertions ofChanged
     @ deletions isCode changes.Files
+    @ stopped changes comparison
+    @ movedElsewhere changes comparison
+    @ (changes.Projects.Notes
+       |> List.map (fun note ->
+           { finding "CG034" (fileLocation note.Path) note.Message note.Message with
+               Severity = Some note.Severity
+           }))

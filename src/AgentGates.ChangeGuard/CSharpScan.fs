@@ -418,6 +418,8 @@ type private Contents =
         Marks: List<Mark>
         /// Whether there are tests in a file that is not a test file.
         HasUncheckedTests: bool
+        /// Where the comments start and end.
+        Comments: List<struct (int * int)>
     }
 
 /// Walks the tree once.
@@ -429,7 +431,7 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
     let marks = List<Mark>()
     let pending = Stack<struct (SyntaxNodeOrToken * Context)>()
 
-    let mutable hasUncheckedTests = false
+    let comments = List<struct (int * int)>()
     let aliases = aliases root
 
     let isTest (a: AttributeSyntax) name =
@@ -474,52 +476,40 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
         let scope = nestedSymbol context.Scope name
         let inside = { context with Scope = scope }
 
-        if not options.IsTestFile then
-            match node with
-            | :? MethodDeclarationSyntax as m when not hasUncheckedTests ->
-                hasUncheckedTests <-
-                    m.AttributeLists
-                    |> Seq.exists (fun list ->
-                        isOnDeclaration list
-                        && list.Attributes |> Seq.exists (fun a -> isTest a (attributeName aliases a)))
-            | _ -> ()
+        match node with
+        | :? BaseTypeDeclarationSyntax as t ->
+            let _, skip = readAttributes t.AttributeLists false name scope
 
-            inside
-        else
-            match node with
-            | :? BaseTypeDeclarationSyntax as t ->
-                let _, skip = readAttributes t.AttributeLists false name scope
+            { inside with
+                Owner = name
+                Skip = Option.orElse context.Skip skip
+                IsInInterface = t :? InterfaceDeclarationSyntax
+            }
+        | :? MethodDeclarationSyntax as m ->
+            let isTest, skip =
+                readAttributes m.AttributeLists (not context.IsInInterface) name scope
+
+            if isTest then
+                let test =
+                    {
+                        Identity = scope
+                        Name = name
+                        Anchor = m.Identifier.Span
+                        Body = m.FullSpan
+                        Assertions = HashSet()
+                        Skip = Option.orElse context.Skip skip
+                        Focus = None
+                    }
+
+                tests.Add test
 
                 { inside with
                     Owner = name
-                    Skip = Option.orElse context.Skip skip
-                    IsInInterface = t :? InterfaceDeclarationSyntax
+                    Test = Some test
                 }
-            | :? MethodDeclarationSyntax as m ->
-                let isTest, skip =
-                    readAttributes m.AttributeLists (not context.IsInInterface) name scope
-
-                if isTest then
-                    let test =
-                        {
-                            Identity = scope
-                            Name = name
-                            Anchor = m.Identifier.Span
-                            Body = m.FullSpan
-                            Assertions = HashSet()
-                            Skip = Option.orElse context.Skip skip
-                            Focus = None
-                        }
-
-                    tests.Add test
-
-                    { inside with
-                        Owner = name
-                        Test = Some test
-                    }
-                else
-                    { inside with Owner = name }
-            | _ -> inside
+            else
+                { inside with Owner = name }
+        | _ -> inside
 
     /// Assertions and skips inside a test, and skips in other methods, which a test may call.
     let call (context: Context) (i: InvocationExpressionSyntax) =
@@ -591,6 +581,14 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
                 | :? UndefDirectiveTriviaSyntax -> conditionals.Add(d :?> DirectiveTriviaSyntax)
                 | _ -> ()
 
+            for list in [ token.LeadingTrivia; token.TrailingTrivia ] do
+                for trivia in list do
+                    if
+                        trivia.IsKind SyntaxKind.SingleLineCommentTrivia
+                        || trivia.IsKind SyntaxKind.MultiLineCommentTrivia
+                    then
+                        comments.Add(struct (trivia.SpanStart, trivia.Span.End))
+
             if token.Span.Length > 0 then
                 tokens.Add token
         else
@@ -604,7 +602,7 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
             report context.Scope (nodeRules node)
 
             match node with
-            | :? InvocationExpressionSyntax as i when options.IsTestFile -> call context i
+            | :? InvocationExpressionSyntax as i -> call context i
             // [assembly: Ignore]
             | :? CompilationUnitSyntax as unit when options.IsTestFile ->
                 for list in unit.AttributeLists do
@@ -627,7 +625,8 @@ let private walk (cancellation: CancellationToken) (options: ScanOptions) (root:
         Conditionals = conditionals
         Tests = tests
         Marks = marks
-        HasUncheckedTests = hasUncheckedTests
+        HasUncheckedTests = not options.IsTestFile && tests.Count > 0
+        Comments = comments
     }
 
 // ---- Nesting limits ----
@@ -816,11 +815,20 @@ let private scanParsed
                     Focused = None
                     Condition = ""
                     Body = body t.Body
-                    IsInProject = scanOptions.IsInProject
+                    Home = if scanOptions.IsInProject then InProject else NoProject
+                    Project = ""
                 }
         ]
 
-    collector.Add(tests, List.ofSeq markers.Values)
+    collector.Add(
+        tests,
+        (if scanOptions.IsTestFile then
+             List.ofSeq markers.Values
+         else
+             [])
+    )
+
+    collector.AddComments contents.Comments
 
     if contents.HasUncheckedTests then
         collector.AddUnchecked()
@@ -969,10 +977,15 @@ let internal scanTextWith
         let conditionAt = lazy (Conditional.conditionAt directives.Value)
         let starts = lineStarts text
 
+        let tests =
+            collector.Tests(fun l -> conditionAt.Value(starts[l.StartLine - 1] + l.StartColumn - 1))
+
         { scan with
-            Tests = collector.Tests(fun l -> conditionAt.Value(starts[l.StartLine - 1] + l.StartColumn - 1))
+            Tests = if scanOptions.IsTestFile then tests else []
             Markers = collector.Markers
             HasUncheckedTests = collector.HasUnchecked
+            UncheckedTests = if scanOptions.IsTestFile then [] else tests
+            Comments = Comments.read "/*" "*/" text starts collector.Comments
         }
 
 /// `scanTextWith` the default settings.

@@ -13,18 +13,30 @@
     <MinVerTagPrefix>change-guard-v</MinVerTagPrefix>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Model.fs" />
     <Compile Include="Settings.fs" />
+    <Compile Include="Model.fs" />
     <Compile Include="TestRules.fs" />
-    <Compile Include="Collect.fs" />
     <Compile Include="Scanning.fs" />
+    <Compile Include="Comments.fs" />
     <Compile Include="Conditional.fs" />
     <Compile Include="TestDiscovery.fs" />
     <Compile Include="CSharpScan.fs" />
     <Compile Include="FSharpScan.fs" />
+    <Compile Include="MsBuildScan.fs" />
+    <Compile Include="EditorConfigScan.fs" />
+    <Compile Include="TestRunners.fs" />
+    <Compile Include="Solutions.fs" />
+    <Compile Include="Compilation.fs" />
+    <Compile Include="Collect.fs" />
+    <Compile Include="ProjectRules.fs" />
+    <Compile Include="ConfigRules.fs" />
+    <Compile Include="ShapeRules.fs" />
     <Compile Include="Rules.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="SdkTargets.txt" LogicalName="SdkTargets.txt" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Argu" />

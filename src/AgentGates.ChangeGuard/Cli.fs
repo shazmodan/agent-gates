@@ -24,6 +24,8 @@ type Arguments =
     | Repo of path: string
     | Format of OutputFormat
     | [<CustomCommandLine "--fail-on">] Fail_On of FailOn
+    | Scope of glob: string
+    | [<CustomCommandLine "--accept-config-change">] Accept_Config_Change
     | Version
 
     interface IArgParserTemplate with
@@ -34,6 +36,8 @@ type Arguments =
             | Repo _ -> "repository directory (default: the current directory)."
             | Format _ -> "output format (default: text)."
             | Fail_On _ -> "exit with 1 for findings of this severity or above (default: error)."
+            | Scope _ -> "expected area of the change, such as src/Auth/**; repeatable. Enables CG050."
+            | Accept_Config_Change -> "a person confirms that .changeguard.json changed; turns CG090 off."
             | Version -> "print the version and exit."
 
 let private version () =
@@ -48,36 +52,48 @@ let private analyze (unicode: bool) (out: TextWriter) (err: TextWriter) (args: P
     let since = args.GetResult(Since, "main")
     let directory = args.GetResult(Repo, Directory.GetCurrentDirectory())
 
-    match Git.openRepo directory |> Async.RunSynchronously with
-    | Result.Error e -> fail (Git.describe e)
-    | Ok repo ->
-        match
-            Collect.run Settings.defaults Rules.scannerFor repo since (args.TryGetResult Head)
-            |> Async.RunSynchronously
-        with
-        | Result.Error e -> fail (Collect.describe e)
-        | Ok changes ->
-            let findings = Rules.evaluate changes
+    let scope = args.GetResults Scope
 
-            let info: Report.ReportInfo =
-                {
-                    Version = version ()
-                    Since = since
-                    BaseSha = changes.BaseSha
-                    HeadSha = changes.HeadSha
-                }
+    let settings =
+        { Settings.defaults with
+            Scope = scope
+            AcceptConfigChange = args.Contains Accept_Config_Change
+        }
 
-            match args.GetResult(Format, Text) with
-            | Text -> out.Write(Report.text unicode info findings)
-            | Json -> out.Write(Report.json info findings)
+    if List.exists String.IsNullOrWhiteSpace scope then
+        fail "--scope needs a glob, such as src/Auth/**"
+    else
 
-            let failing (f: Finding) =
-                match args.GetResult(Fail_On, FailOn.Error), f.Severity with
-                | _, Severity.Error -> true
-                | FailOn.Warning, Severity.Warning -> true
-                | _ -> false
+        match Git.openRepo directory |> Async.RunSynchronously with
+        | Result.Error e -> fail (Git.describe e)
+        | Ok repo ->
+            match
+                Collect.run settings Rules.scannerFor repo since (args.TryGetResult Head)
+                |> Async.RunSynchronously
+            with
+            | Result.Error e -> fail (Collect.describe e)
+            | Ok changes ->
+                let findings = Rules.evaluate changes
 
-            if List.exists failing findings then 1 else 0
+                let info: Report.ReportInfo =
+                    {
+                        Version = version ()
+                        Since = since
+                        BaseSha = changes.BaseSha
+                        HeadSha = changes.HeadSha
+                    }
+
+                match args.GetResult(Format, Text) with
+                | Text -> out.Write(Report.text unicode info findings)
+                | Json -> out.Write(Report.json info findings)
+
+                let failing (f: Finding) =
+                    match args.GetResult(Fail_On, FailOn.Error), f.Severity with
+                    | _, Severity.Error -> true
+                    | FailOn.Warning, Severity.Warning -> true
+                    | _ -> false
+
+                if List.exists failing findings then 1 else 0
 
 let private runWith (unicode: bool) (out: TextWriter) (err: TextWriter) (argv: string array) : int =
     let parser = ArgumentParser.Create<Arguments>(programName = "change-guard")
