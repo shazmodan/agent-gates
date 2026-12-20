@@ -63,12 +63,13 @@ let private onDisk (root: string) : string list =
         else
             [])
 
-/// The base is that of change-guard. `otherwise` is for a repository where that has none: there is no main
-/// branch, or it is checked out and only uncommitted changes can be seen.
-let private findBase (repo: Git.Repo) (chosen: string option) (otherwise: string) =
+/// Whether names that differ in case only mean one file, as these systems commonly have it.
+let ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+
+/// The base is that of change-guard, and there is no other: `since` of `gate.json` is part of what is checked.
+let private findBase (repo: Git.Repo) (chosen: string option) =
     async {
         match! ChangeGuardStep.findBase repo chosen with
-        | Error _ when chosen.IsNone -> return Ok otherwise
         | Error reason -> return Error reason
         | Ok since ->
             let! sha = Git.mergeBase repo since "HEAD"
@@ -77,9 +78,9 @@ let private findBase (repo: Git.Repo) (chosen: string option) (otherwise: string
 
 /// A result with an error for each guarded file that the change touches, or that git does not know. None when
 /// there is nothing to say.
-let check (repo: Git.Repo) (chosen: string option) (otherwise: string) : Async<Result<StepResult option, string>> =
+let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult option, string>> =
     async {
-        match! findBase repo chosen otherwise with
+        match! findBase repo chosen with
         | Error reason -> return Error reason
         | Ok baseSha ->
             let! changed = Git.nameStatus repo baseSha None
@@ -101,12 +102,18 @@ let check (repo: Git.Repo) (chosen: string option) (otherwise: string) : Async<R
                     |> List.distinct
                     |> List.filter isGuarded
 
+                let comparison =
+                    if ignoreCase then
+                        StringComparison.OrdinalIgnoreCase
+                    else
+                        StringComparison.Ordinal
+
                 // In no diff, so that nobody would see what is in it.
                 let ignored =
                     onDisk (Git.repoRoot repo)
                     |> List.filter (fun path ->
                         tracked @ untracked
-                        |> List.exists (fun known -> known.Equals(path, StringComparison.OrdinalIgnoreCase))
+                        |> List.exists (fun known -> known.Equals(path, comparison))
                         |> not)
 
                 let findings =
@@ -128,4 +135,16 @@ let check (repo: Git.Repo) (chosen: string option) (otherwise: string) : Async<R
                                     FailOn = Some Severity.Error
                                 }
                         )
+    }
+
+/// What a person accepted. It stays in the SARIF report, as warnings that fail nothing.
+let accepted (result: StepResult) : StepResult =
+    { result with
+        Findings =
+            result.Findings
+            |> List.map (fun f ->
+                { f with
+                    Severity = Severity.Warning
+                    Message = f.Message + "; accepted with --accept-gate-change"
+                })
     }

@@ -37,7 +37,7 @@ let findBase (repo: Git.Repo) (chosen: string option) : Async<Result<string, str
                     | Ok head when head = sha ->
                         return
                             Error
-                                $"'{ref}' is what is checked out, so commits on it would not be checked; give a base with --since (HEAD for uncommitted changes only)"
+                                $"'{ref}' is the same commit as HEAD, so commits on it would not be checked; give a base with --since (HEAD for uncommitted changes only)"
                     | _ -> return Ok sha
         }
 

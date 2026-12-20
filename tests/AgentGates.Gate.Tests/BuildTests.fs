@@ -4,6 +4,7 @@ module AgentGates.Gate.Tests.BuildTests
 open System
 open System.IO
 open Expecto
+open AgentGates.Core
 open AgentGates.Core.Findings
 open AgentGates.Gate
 open AgentGates.Gate.Config
@@ -97,6 +98,33 @@ let tests =
                     Expect.stringStarts reason "GATE001" "reason"
                     Expect.exists output (fun line -> line.Contains "MSB1003") "output"
                 | other -> failtest $"{other}"
+
+            testCase "a log that was cut off is an error"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "a.proj",
+                            "<Project><Target Name=\"T\"><Warning Code=\"W1\" Text=\"text\" /></Target></Project>"
+                        ]
+
+                let log = repo.FullPath "a.binlog"
+
+                let spec =
+                    Process.spec
+                        "dotnet"
+                        [ "msbuild"; "a.proj"; "-nologo"; "-nodeReuse:false"; "-bl:a.binlog" ]
+                        repo.Root
+
+                let result = Process.run spec |> Async.RunSynchronously
+                Expect.isOk result "the build"
+                let found = Expect.wantOk (BuildStep.readLog log) "the whole log"
+                Expect.equal (found |> List.map _.Code) [ "W1" ] "the warning"
+                let bytes = File.ReadAllBytes log
+
+                for part in [ 2; 4; 10 ] do
+                    File.WriteAllBytes(log, bytes[.. bytes.Length * (part - 1) / part])
+                    Expect.isError (BuildStep.readLog log) $"without 1/{part}"
 
             testCase "a file that is no log is an error"
             <| fun () ->

@@ -31,10 +31,10 @@ let private format (repo: FixtureRepo) =
 let private csproj =
     $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net{Environment.Version.Major}.0</TargetFramework></PropertyGroup></Project>"
 
-/// The manifest with Fantomas of this repository, whose tools are restored before the tests.
-let private manifest =
+/// A file at the top of this repository, whose tools are restored before the tests.
+let private ofThisRepository name =
     let rec find (directory: string) =
-        let file = Path.Combine(directory, "dotnet-tools.json")
+        let file = Path.Combine(directory, name)
 
         if File.Exists file then
             File.ReadAllText file
@@ -46,7 +46,9 @@ let private manifest =
 let private both (csharp: string) (fsharp: string) =
     FixtureRepo.CreateFrom
         [
-            ".config/dotnet-tools.json", manifest
+            ".config/dotnet-tools.json", ofThisRepository "dotnet-tools.json"
+            // Tools are restored for one SDK, and another one does not find them.
+            "global.json", ofThisRepository "global.json"
             ".gitignore", "obj/\nbin/\nignored/\n"
             ".editorconfig", "root = true\n"
             "cs/Cs.csproj", csproj
@@ -90,7 +92,12 @@ let tests =
             testCase "a file that Fantomas cannot read fails the step"
             <| fun () ->
                 use repo =
-                    FixtureRepo.CreateFrom [ ".config/dotnet-tools.json", manifest; "B.fs", "module B\nlet (((\n" ]
+                    FixtureRepo.CreateFrom
+                        [
+                            ".config/dotnet-tools.json", ofThisRepository "dotnet-tools.json"
+                            "global.json", ofThisRepository "global.json"
+                            "B.fs", "module B\nlet (((\n"
+                        ]
 
                 match (format repo).Outcome with
                 | Failed(reason, _) -> Expect.stringContains reason "could not read 1 files" "reason"
@@ -136,7 +143,8 @@ let tests =
                 use repo =
                     FixtureRepo.CreateFrom
                         [
-                            "dotnet-tools.json", manifest
+                            "dotnet-tools.json", ofThisRepository "dotnet-tools.json"
+                            "global.json", ofThisRepository "global.json"
                             "A.fs", "module A\n\nlet   f x =   x\n"
                             "B.fs", "module B\nlet (((\n"
                         ]

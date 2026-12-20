@@ -69,7 +69,12 @@ let tests =
                     use err = new StringWriter()
 
                     let code =
-                        Cli.runIn repo.Root System.Threading.CancellationToken.None out err [| "--config"; file |]
+                        Cli.runIn
+                            repo.Root
+                            System.Threading.CancellationToken.None
+                            out
+                            err
+                            [| "--config"; file; "--since"; "HEAD" |]
 
                     Expect.equal code 1 "never a success for what did not run"
                     Expect.stringContains (out.ToString()) "cannot run the builtin 'nuget-audit'" "why")

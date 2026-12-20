@@ -540,7 +540,8 @@ let gateTests =
                 use err = new StringWriter()
 
                 let run =
-                    Threading.Tasks.Task.Run(fun () -> Cli.runIn repo.Root cancellation.Token out err [||])
+                    Threading.Tasks.Task.Run(fun () ->
+                        Cli.runIn repo.Root cancellation.Token out err [| "--accept-gate-change" |])
 
                 let waitFor (condition: unit -> bool) =
                     let watch = Stopwatch.StartNew()

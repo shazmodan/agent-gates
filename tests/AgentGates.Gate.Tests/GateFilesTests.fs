@@ -30,12 +30,12 @@ let private gate (repo: FixtureRepo) args =
     let code = Cli.runIn repo.Root CancellationToken.None out err (Array.ofList args)
     code, out.ToString() + err.ToString()
 
+/// The paths that the gate reports for uncommitted changes.
 let private touched (repo: FixtureRepo) =
     async {
         let! opened = Git.openRepo repo.Root
         let opened = Expect.wantOk opened "the repository"
-        let! head = Git.resolveCommit opened "HEAD"
-        return! GateFiles.check opened None (Expect.wantOk head "HEAD")
+        return! GateFiles.check opened (Some "HEAD")
     }
     |> Async.RunSynchronously
     |> fun result -> Expect.wantOk result "a result"
@@ -100,9 +100,11 @@ let tests =
             testCase "a change cannot remove the check, also not with its own base, and a person can accept it"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "gate.json", config "main" ]
+                git repo [ "checkout"; "-b"; "work" ]
+                repo.Write("a.txt", "a")
+                commit repo
                 let code, output = gate repo []
                 Expect.equal code 0 output
-                git repo [ "checkout"; "-b"; "work" ]
                 repo.Write("gate.json", config "HEAD")
                 commit repo
                 let code, output = gate repo []
@@ -110,4 +112,37 @@ let tests =
                 Expect.stringContains output "error (gate) GATE003 gate.json: " "why"
                 let code, output = gate repo [ "--accept-gate-change" ]
                 Expect.equal code 0 output
+                Expect.stringContains output "1 notes" "it is counted"
+                let sarif = File.ReadAllText(repo.FullPath ".gate/last.sarif")
+                Expect.stringContains sarif "accepted with --accept-gate-change" "it stays in the SARIF report"
+                let code, output = gate repo [ "--accept-gate-change"; "--since"; "main" ]
+                Expect.equal code 0 output
+
+            testCase "without a branch to compare with, the base of gate.json is not used"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "gate.json", config "main" ]
+                repo.Write("gate.json", config "HEAD")
+                commit repo
+                let code, output = gate repo []
+                Expect.equal code 2 output
+                Expect.stringContains output "--since" "what to do"
+                let code, output = gate repo [ "--since"; "HEAD~1" ]
+                Expect.equal code 1 output
+                Expect.stringContains output "GATE003 gate.json" "why"
+                let code, output = gate repo [ "--since"; "HEAD" ]
+                Expect.equal code 0 output
+
+                git repo [ "branch"; "-m"; "other" ]
+                let code, output = gate repo []
+                Expect.equal code 2 output
+
+            testCase "an ignored file that differs in case from a tracked one"
+            <| fun () ->
+                // Where that is one file, there is nothing to report.
+                if not GateFiles.ignoreCase then
+                    use repo =
+                        FixtureRepo.CreateFrom [ "NuGet.Config", "<configuration />"; ".gitignore", "nuget.config\n" ]
+
+                    repo.Write("nuget.config", "<configuration />")
+                    Expect.equal (touched repo) [ "nuget.config" ] "the second file"
         ]

@@ -37,7 +37,8 @@ let private maxLog = 200L * 1024L * 1024L
 /// Longest message that is kept.
 let private maxMessage = 10_000
 
-/// The warnings and errors in a binary log, in the order of the build.
+/// The warnings and errors in a binary log, in the order of the build. An error when a part of it was not read:
+/// the library goes on without that part, and what was in it would look like a build without warnings.
 let readLog (path: string) : Result<Diagnostic list, string> =
     let found = ResizeArray<Diagnostic>()
 
@@ -67,9 +68,23 @@ let readLog (path: string) : Result<Diagnostic list, string> =
         reader.add_ErrorRaised (fun _ e ->
             add Severity.Error e.Code e.File e.LineNumber e.ColumnNumber e.ProjectFile e.Message)
 
+        let mutable problem = None
+        let mutable ended = false
+
+        let report (reason: string) =
+            if problem.IsNone then
+                problem <- Some reason
+
+        reader.add_OnException (fun ex -> report ex.Message)
+        reader.add_RecoverableReadError (fun e -> report $"{e.ErrorType}: {e.GetFormattedMessage()}")
+        reader.add_BuildFinished (fun _ _ -> ended <- true)
         reader.Replay path
 
-        if found.Count > SarifInput.maxFindings then
+        if problem.IsSome then
+            Error $"could not read all of the log of the build: {shorten maxMessage problem.Value}"
+        elif reader.HasEncounteredTruncation || not ended then
+            Error "the log of the build has no end"
+        elif found.Count > SarifInput.maxFindings then
             Error $"more than {SarifInput.maxFindings} warnings and errors"
         else
             Ok(List.ofSeq found)

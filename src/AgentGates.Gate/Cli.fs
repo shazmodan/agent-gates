@@ -92,9 +92,6 @@ let private readConfig (root: string) (chosen: string option) : Result<GateConfi
 
     result |> Result.mapError (fun reason -> $"{path}: {reason}")
 
-/// Whether names that differ in case only mean one file, as these systems commonly have it.
-let private ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-
 /// What changed since the base, before a step can change anything.
 let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string * Classify.Changes, string>> =
     async {
@@ -119,7 +116,7 @@ let private findChanges (repo: Git.Repo) (since: string) : Async<Result<string *
                 return
                     Diff.parse diff
                     |> Result.map (fun diff ->
-                        baseSha, Classify.changesOf ignoreCase diff (untracked |> List.map _.Value))
+                        baseSha, Classify.changesOf GateFiles.ignoreCase diff (untracked |> List.map _.Value))
     }
 
 /// What a run needs, when everything that the person gave can be used.
@@ -199,10 +196,17 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                     let accept = args.Contains Accept_Gate_Change
 
                     let! gateFiles =
-                        match changes with
-                        | Ok(baseSha, _) when not accept -> GateFiles.check repo (args.TryGetResult Since) baseSha
-                        | Ok _
-                        | Error _ -> async.Return(Ok None)
+                        async {
+                            let! found = GateFiles.check repo (args.TryGetResult Since)
+
+                            return
+                                match found with
+                                | Ok found when accept -> Ok(Option.map GateFiles.accepted found)
+                                // Without a base, what is accepted cannot be listed.
+                                | Error _ when accept -> Ok None
+                                | Ok _
+                                | Error _ -> found
+                        }
 
                     return
                         changes
