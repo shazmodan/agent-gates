@@ -346,7 +346,24 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
     file.Head.Occurrences
     |> List.filter (fun o -> not o.CountOnly && grew o && (isOnAddedLine o.Location || appearedByDeletion o))
 
-/// Evaluates every rule. Findings are sorted by severity, then by path and position.
+/// Findings are sorted by severity, then by path and position.
+let sort (findings: Finding list) : Finding list =
+    findings
+    |> List.sortBy (fun f ->
+        let rank =
+            match f.Severity with
+            | Severity.Error -> 0
+            | Severity.Warning -> 1
+            | Severity.Note -> 2
+
+        let path, line, column =
+            match f.Location with
+            | Some l -> l.Path, l.StartLine, l.StartColumn
+            | None -> "", 0, 0
+
+        rank, path, line, column, f.RuleId)
+
+/// Evaluates every rule. The findings are sorted.
 let evaluate (changes: ChangeSet) : Finding list =
     let weakened = TestRules.weakenedOutside changes.Files
 
@@ -362,20 +379,6 @@ let evaluate (changes: ChangeSet) : Finding list =
         let key = struct (o.RuleId, o.Snippet)
         headCounts[key] > baseCounts.GetValueOrDefault key
 
-    let order (f: Finding) =
-        let rank =
-            match f.Severity with
-            | Severity.Error -> 0
-            | Severity.Warning -> 1
-            | Severity.Note -> 2
-
-        let path, line, column =
-            match f.Location with
-            | Some l -> l.Path, l.StartLine, l.StartColumn
-            | None -> "", 0, 0
-
-        rank, path, line, column, f.RuleId
-
     changes.Files
     |> List.collect (fun file ->
         (newOccurrences grew file |> List.map toFinding)
@@ -388,4 +391,4 @@ let evaluate (changes: ChangeSet) : Finding list =
         @ ShapeRules.evaluate changes
         |> toTestFindings
     )
-    |> List.sortBy order
+    |> sort

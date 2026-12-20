@@ -9,6 +9,7 @@
     <Compile Include="TextTests.fs" />
     <Compile Include="PathsTests.fs" />
     <Compile Include="GlobsTests.fs" />
+    <Compile Include="ConfigTests.fs" />
     <Compile Include="ProcessTests.fs" />
     <Compile Include="GitTests.fs" />
     <Compile Include="DiffTests.fs" />

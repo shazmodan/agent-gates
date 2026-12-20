@@ -1,0 +1,273 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/shazmodan/agent-gates/main/schemas/changeguard.schema.json",
+  "title": "Configuration of change-guard (.changeguard.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "testProjects": {
+      "description": "Globs for test files; replaces the default. A glob that ends in 'proj' names project files, and everything in or below their directories counts.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000,
+        "description": "A glob for paths from the top of the repository, with '/' between directories."
+      }
+    },
+    "rules": {
+      "description": "Other severities for rules. CG090 and CG000 cannot be changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "CG001": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG002": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG003": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG004": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG005": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG010": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG011": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG012": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG013": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG014": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG015": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG020": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG021": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG022": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG023": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG024": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG025": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG030": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG031": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG032": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG033": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG034": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG035": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG036": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG040": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG041": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG042": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG050": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG051": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG060": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG061": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG091": {
+          "$ref": "#/definitions/rule"
+        },
+        "CG092": {
+          "$ref": "#/definitions/rule"
+        }
+      }
+    },
+    "allow": {
+      "description": "Findings that are fine in some files.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rule",
+          "path",
+          "reason"
+        ],
+        "properties": {
+          "rule": {
+            "enum": [
+              "CG000",
+              "CG001",
+              "CG002",
+              "CG003",
+              "CG004",
+              "CG005",
+              "CG010",
+              "CG011",
+              "CG012",
+              "CG013",
+              "CG014",
+              "CG015",
+              "CG020",
+              "CG021",
+              "CG022",
+              "CG023",
+              "CG024",
+              "CG025",
+              "CG030",
+              "CG031",
+              "CG032",
+              "CG033",
+              "CG034",
+              "CG035",
+              "CG036",
+              "CG040",
+              "CG041",
+              "CG042",
+              "CG050",
+              "CG051",
+              "CG060",
+              "CG061",
+              "CG091",
+              "CG092"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "A glob for paths from the top of the repository, with '/' between directories."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Why this is fine, for the person who reviews it."
+          }
+        }
+      }
+    },
+    "assertionPatterns": {
+      "description": "Calls that count as assertions. '*' stands for any text.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "add": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "diff": {
+      "description": "The size of a change above which CG051 reports it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxFiles": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647,
+          "default": 25
+        },
+        "maxChangedLines": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647,
+          "default": 800
+        }
+      }
+    }
+  },
+  "definitions": {
+    "severity": {
+      "enum": [
+        "error",
+        "warning",
+        "note",
+        "off"
+      ]
+    },
+    "rule": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/severity"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "severity"
+          ],
+          "properties": {
+            "severity": {
+              "$ref": "#/definitions/severity"
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "A glob for paths from the top of the repository, with '/' between directories."
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -51,6 +51,33 @@ let allowBlockingTests () =
     let _, completionPort = Threading.ThreadPool.GetMinThreads()
     Threading.ThreadPool.SetMinThreads(64, max 64 completionPort) |> ignore
 
+/// Creates a directory link. Uses a symbolic link; on Windows without the privilege to create
+/// one, falls back to a junction, which is the reparse point any user can create.
+let createDirectoryLink (link: string) (target: string) =
+    try
+        Directory.CreateSymbolicLink(link, target) |> ignore
+    with
+    | :? UnauthorizedAccessException
+    | :? IOException when OperatingSystem.IsWindows() ->
+        let psi =
+            Diagnostics.ProcessStartInfo("cmd.exe", UseShellExecute = false, CreateNoWindow = true)
+
+        for a in [ "/c"; "mklink"; "/J"; link; target ] do
+            psi.ArgumentList.Add a
+
+        use p = Diagnostics.Process.Start psi
+        p.WaitForExit()
+
+        if p.ExitCode <> 0 then
+            failwith "could not create a junction"
+
+/// Removes a directory link (symlink or junction) without touching its target, dangling or not.
+let deleteLink (link: string) =
+    if OperatingSystem.IsWindows() then
+        Directory.Delete link
+    else
+        File.Delete link
+
 /// Without maintenance: a commit starts it in the background, where it changes files while they are copied.
 let private settings =
     "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tsafecrlf = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"

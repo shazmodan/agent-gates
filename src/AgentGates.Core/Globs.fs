@@ -34,6 +34,27 @@ and private PathFile(name: string, parent: DirectoryInfoBase) =
     override _.FullName = name
     override _.ParentDirectory = parent
 
+/// Longest pattern, in characters.
+let private maxPatternLength = 1_000
+
+/// Whether a person can have meant a pattern: one that matches nothing in a repository, whatever is in it,
+/// is an error. The reason continues a sentence that starts with the pattern.
+let validate (pattern: string) : Result<unit, string> =
+    if String.IsNullOrWhiteSpace pattern then
+        Error "is empty"
+    elif pattern.Length > maxPatternLength then
+        Error $"is longer than {maxPatternLength} characters"
+    elif pattern |> Seq.exists Char.IsControl then
+        Error "has control characters"
+    elif pattern.Contains '\\' then
+        Error "has a '\\'; use '/' between directories"
+    elif pattern.StartsWith '/' || (pattern.Length > 1 && pattern[1] = ':') then
+        Error "must be relative to the top of the repository"
+    elif pattern.Split '/' |> Array.exists (fun part -> part = ".." || part = ".") then
+        Error "must not have '.' or '..' as a directory"
+    else
+        Ok()
+
 /// Prepares patterns such as `tests/**` or `**/*.Tests/**`. Case is ignored on every platform, so that
 /// a check gives the same result everywhere.
 let create (patterns: string seq) : Globs =

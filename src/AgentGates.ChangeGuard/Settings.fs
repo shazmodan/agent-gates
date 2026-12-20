@@ -22,6 +22,9 @@ type Settings =
         MaxFiles: int
         /// Most added and removed lines before CG051.
         MaxChangedLines: int
+        /// The path of the configuration file when it is a file of the repository with another name
+        /// (`--config`); "" otherwise. A change of it is reported like one of `.changeguard.json`.
+        ConfigPath: string
         /// A person confirmed that the configuration file changed (`--accept-config-change`).
         AcceptConfigChange: bool
     }
@@ -63,6 +66,7 @@ let defaults: Settings =
         Scope = []
         MaxFiles = 25
         MaxChangedLines = 800
+        ConfigPath = ""
         AcceptConfigChange = false
     }
 
