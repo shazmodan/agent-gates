@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M0 — Skeleton of the gate runner (branch feature/gate-m0-skeleton)
-Status: in review
+Milestone: plan 05 M1 — Step runner, command steps, SARIF ingestion, basic report (branch feature/gate-m1-step-runner)
+Status: in progress
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -51,7 +51,7 @@ Status: in review
   - [x] T6.6 Tags `core-v0.1.0` and `change-guard-v0.1.0`
 
 ## Milestones (plan 05 — gate runner)
-- [ ] M0 — Skeleton
+- [x] M0 — Skeleton (merged 2026-12-20; reviewer approved in round 1, security in round 2)
   - [x] T0.1 Project, tests, package, `--help`, `--version`
   - [x] T0.2 `gate.json`: strict reading, validation, schema
   - [x] T0.3 Plan 05 in docs/plan.md
