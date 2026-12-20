@@ -32,11 +32,16 @@
     <Compile Include="ConfigRules.fs" />
     <Compile Include="ShapeRules.fs" />
     <Compile Include="Rules.fs" />
+    <Compile Include="Policy.fs" />
+    <Compile Include="ConfigFile.fs" />
+    <Compile Include="RuleDocs.fs" />
     <Compile Include="Report.fs" />
+    <Compile Include="Output.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="SdkTargets.txt" LogicalName="SdkTargets.txt" />
+    <EmbeddedResource Include="..\..\docs\rules\*.md" LogicalName="rules/%(Filename)" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Argu" />

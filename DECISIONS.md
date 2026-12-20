@@ -1,5 +1,18 @@
 # Decisions
 
+## ADR-014 — Configuration file, output files and running on this repository (2026-12-20)
+Context: M6 adds `.changeguard.json`, SARIF, `--output`, and the gate on its own repository. The change that is checked can contain the configuration.
+Decision:
+- **The configuration comes from the version that is checked,** as §5 says, not from the base. Both are safe, because every change of the file is an error (CG090); with the base, a person could not try a change out. Therefore git has to see the file: one that is ignored, has another case in git, or is a link is a tool error. A file of the repository that `--config` names is guarded in the same way; one from outside is the business of the person who names it.
+- **CG090 in `rules` has no effect, and the run says so on the standard error.** Refusing it would end the run without the CG090 finding that the plan asks for. An exception for it is refused. CG000 cannot be switched off, because "not checked" would become "fine" everywhere; it can be excepted for a path. This is beyond the plan, which only protects CG090.
+- **Git can be made to miss a change.** Files with `--skip-worktree` or `--assume-unchanged` are a tool error for the working tree, also in a sparse checkout, which has to use `--head`: the flags would hide any edit from every rule. And when git reports no change of the configuration, the text that was used is compared with the base.
+- **A severity in the configuration replaces every severity of the rule,** also of findings that are a warning or a note by default. One value for a rule is what people expect; the alternative, a cap, would need a second setting.
+- **Exceptions leave a trace:** the summary and the JSON report say how many findings they cover.
+- **Strict reading** is in `Config.fs` of Core, so that the gate runner can use it. All errors are collected, at most 20. Globs that cannot match anything are errors, also for `--scope`.
+- **`--output` does not go through a link in the repository,** nor into `.git`: the change could point the link anywhere. The summary goes to the standard error, so that a log says why a run failed.
+- **The gate on this repository** runs in CI for every branch but main, with the tool built from that branch, and without a configuration file: adding one would itself be an error. The 17 CG025 errors in the code of M5 are in main already and are not reported again. New code has to name its cases, or say what is ignored. A branch could weaken the tool that checks it; its own tests and the review are what guards against that.
+Consequences: a repository that adopts the tool needs one run with `--accept-config-change` when it adds the file. Deviation from plan: yes (CG000; `allowed` in the reports; a summary line with `--output`).
+
 ## ADR-013 — Project files, solutions, analyzer configuration and change shape (2026-12-19)
 Context: CG003–CG005, CG040–CG042, CG050, CG051, CG060, CG061 and CG090–CG092, and the M4 findings that tests can be switched off in project files and solutions without a report (S8, S9). MSBuild must never be run on the code of a change, so nothing is evaluated.
 Decision:

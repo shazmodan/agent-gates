@@ -10,9 +10,81 @@ Quality gates for .NET repositories that are changed by coding agents.
 
 ## Change guard
 
+### Install
+
+The package is not on nuget.org yet. Build it and install it from the directory:
+
 ```
-dotnet change-guard [--since <ref>] [--head <ref>] [--repo <path>] [--format text|json] [--fail-on error|warning] [--scope <glob>]... [--accept-config-change]
+dotnet pack src/AgentGates.ChangeGuard -c Release -o artifacts/packages
+dotnet new tool-manifest
+dotnet tool install AgentGates.ChangeGuard --prerelease --add-source <path to agent-gates>/artifacts/packages
 ```
+
+Run the last two in the repository that you want to check. It needs git and the .NET 8 or 10 runtime.
+
+### Quick start
+
+```
+dotnet change-guard                         # working tree against the merge-base with main
+dotnet change-guard --since origin/main     # in CI
+dotnet change-guard --explain CG001         # what a rule is about, and how to fix it
+```
+
+```
+E CG001 src/Auth/TokenService.cs:42:1  new suppression: #pragma warning disable CS8602
+W CG040 src/Auth/Auth.csproj:14:5  new dependency: Newtonsoft.Json 13.0.3
+1 error, 1 warning, 0 notes (base 4f2a91c = merge-base of main)
+```
+
+| Option | Meaning |
+|---|---|
+| `--since <ref>` | The base: its merge-base with the head is used (default `main`). |
+| `--head <ref>` | Check this commit instead of the working tree. |
+| `--repo <path>` | The repository (default: the current directory). |
+| `--config <path>` | Configuration file (default: `.changeguard.json` at the top of the repository). See [docs/configuration.md](docs/configuration.md). |
+| `--format text\|json\|sarif` | The report (default `text`). |
+| `--output <path>` | Write the report to a file; the summary goes to the standard error. |
+| `--fail-on error\|warning` | Exit with 1 for findings of this severity or above (default `error`). |
+| `--scope <glob>` | Where the change is expected; repeatable (CG050). |
+| `--accept-config-change` | A person has looked at the change of the configuration (CG090). |
+| `--list-rules`, `--explain <rule>` | Print the rules, or the document of one. |
+
+### With coding agents
+
+A line for `CLAUDE.md` or `AGENTS.md`:
+
+```
+Run `dotnet change-guard --since main` before you say that work is done, and fix what it reports. Never change `.changeguard.json` and never pass `--accept-config-change`.
+```
+
+A hook for Claude Code in `.claude/settings.json`, which runs it after every edit. Exit code 2 shows the report to the agent:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [ { "type": "command", "command": "dotnet change-guard --since main >&2 || exit 2" } ]
+      }
+    ]
+  }
+}
+```
+
+The agent can change these files too. So run it in CI as well, where its result is needed for a merge:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0   # the merge-base is needed
+- run: dotnet tool restore
+- run: dotnet change-guard --since origin/main
+```
+
+A change can also edit the workflow that runs the check. That is reported (CG092, a warning), but only a rule of the hosting service, such as a required review for `.github/`, prevents it.
+
+### What it does
 
 Compares the working tree, including untracked files, with the merge-base of `--since` (default `main`) and reports constructs that the change added. It reads the repository and runs `git`; it never builds or runs repository code. Exit codes: 0 clean, 1 findings at or above `--fail-on` (default `error`), 2 tool error.
 
@@ -20,7 +92,7 @@ A changed file that cannot be scanned is an error (CG000), not a pass. A file wi
 
 Occurrences are counted across the whole change, so that moved code is not reported. The other side of this: adding a suppression while deleting an identical one elsewhere in the same change is not reported.
 
-Tests are compared by name between the two versions: removed, skipped and focused tests, deleted test files, and tests that lose assertions are reported (CG030–CG036). Only files in test projects count: `tests/**`, `**/*.Tests/**`, `**/*.Test/**`, and the directory of every project whose name ends in the word `Tests` or `Test`. A changed file with tests elsewhere gets a note (CG000), or a warning when tests were removed or weakened there; the configuration file will make the globs and the assertion patterns configurable.
+Tests are compared by name between the two versions: removed, skipped and focused tests, deleted test files, and tests that lose assertions are reported (CG030–CG036). Only files in test projects count: `tests/**`, `**/*.Tests/**`, `**/*.Test/**`, and the directory of every project whose name ends in the word `Tests` or `Test`. A changed file with tests elsewhere gets a note (CG000), or a warning when tests were removed or weakened there; the globs and the assertion patterns can be [configured](docs/configuration.md).
 
 - A renamed test looks like a removed and an added one, so it is reported.
 - A test with a computed name is matched by its literal parts.
@@ -42,7 +114,53 @@ Use `--fail-on warning` where nobody reads the output of a run that passes. Chan
 
 The change as a whole is checked too: `--scope` says where it is expected (CG050), more than 25 files or 800 lines are reported (CG051), and so are new `TODO` comments (CG060) and commented-out code (CG061).
 
-Implemented so far: see [docs/rules](docs/rules).
+### Rules
+
+| Rule | Default | |
+|---|---|---|
+| [CG000](docs/rules/CG000.md) | error | File not scanned |
+| [CG001](docs/rules/CG001.md) | error | New warning suppression |
+| [CG002](docs/rules/CG002.md) | error | New SuppressMessage attribute |
+| [CG003](docs/rules/CG003.md) | error | Weaker build settings |
+| [CG004](docs/rules/CG004.md) | error | Analyzer severity lowered |
+| [CG005](docs/rules/CG005.md) | warning | Warning suppressed for one reference |
+| [CG010](docs/rules/CG010.md) | warning | New null-forgiving operator |
+| [CG011](docs/rules/CG011.md) | warning | New dynamic type |
+| [CG012](docs/rules/CG012.md) | error | New sync-over-async |
+| [CG013](docs/rules/CG013.md) | error | New async void |
+| [CG014](docs/rules/CG014.md) | error | New empty catch block |
+| [CG015](docs/rules/CG015.md) | warning | Nullable analysis turned off |
+| [CG020](docs/rules/CG020.md) | error | New unchecked default value |
+| [CG021](docs/rules/CG021.md) | warning | New downcast |
+| [CG022](docs/rules/CG022.md) | warning | New mutable value |
+| [CG023](docs/rules/CG023.md) | note | New exception |
+| [CG024](docs/rules/CG024.md) | warning | New use of obj |
+| [CG025](docs/rules/CG025.md) | error | New wildcard case that hides missing cases |
+| [CG030](docs/rules/CG030.md) | error | Test removed |
+| [CG031](docs/rules/CG031.md) | error | Test skipped |
+| [CG032](docs/rules/CG032.md) | error | Test focused |
+| [CG033](docs/rules/CG033.md) | warning | Fewer assertions in a test |
+| [CG034](docs/rules/CG034.md) | error | Test file deleted or not run any more |
+| [CG035](docs/rules/CG035.md) | error | Test without assertions left |
+| [CG036](docs/rules/CG036.md) | warning | New test without assertions |
+| [CG040](docs/rules/CG040.md) | warning | New dependency |
+| [CG041](docs/rules/CG041.md) | warning | Package downgraded |
+| [CG042](docs/rules/CG042.md) | warning | New project reference |
+| [CG050](docs/rules/CG050.md) | warning | Change outside of its scope |
+| [CG051](docs/rules/CG051.md) | warning | Large change |
+| [CG060](docs/rules/CG060.md) | note | Unfinished work in a comment |
+| [CG061](docs/rules/CG061.md) | warning | Commented-out code |
+| [CG090](docs/rules/CG090.md) | error | Configuration of change-guard changed |
+| [CG091](docs/rules/CG091.md) | error | Configuration of the gate changed |
+| [CG092](docs/rules/CG092.md) | warning | CI workflow changed |
+
+### Limitations
+
+- It reads syntax, not types: `.Result` on something that is not a task is reported too (CG012).
+- It only looks at what changed. What was there before is not reported.
+- It does not judge whether code or tests are right, and it is no replacement for a review.
+- VB.NET and Razor are not read.
+- Each document of a rule lists what that rule does not see.
 
 Shared library: `AgentGates.Core`.
 

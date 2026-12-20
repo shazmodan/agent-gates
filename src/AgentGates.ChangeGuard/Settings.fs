@@ -22,6 +22,9 @@ type Settings =
         MaxFiles: int
         /// Most added and removed lines before CG051.
         MaxChangedLines: int
+        /// The path of the configuration file when it is a file of the repository with another name
+        /// (`--config`); "" otherwise. A change of it is reported like one of `.changeguard.json`.
+        ConfigPath: string
         /// A person confirmed that the configuration file changed (`--accept-config-change`).
         AcceptConfigChange: bool
     }
@@ -63,6 +66,7 @@ let defaults: Settings =
         Scope = []
         MaxFiles = 25
         MaxChangedLines = 800
+        ConfigPath = ""
         AcceptConfigChange = false
     }
 
@@ -110,6 +114,20 @@ let isAssertion (patterns: string list) : string -> bool =
             )
 
         regex.IsMatch
+
+/// Longest assertion pattern of a configuration, in characters.
+let private maxPatternLength = 200
+
+/// Whether assertion patterns can be used. The library refuses a set that needs too much memory.
+let validatePatterns (patterns: string list) : Result<unit, string> =
+    match patterns |> List.tryFind (fun p -> p.Length > maxPatternLength) with
+    | Some _ -> Error $"has a pattern that is longer than {maxPatternLength} characters"
+    | None ->
+        try
+            isAssertion patterns "Assert.Equal" |> ignore
+            Ok()
+        with :? NotSupportedException ->
+            Error "has too many patterns, or too complex ones"
 
 /// What a scanner needs to know about one version of a file.
 type ScanOptions =

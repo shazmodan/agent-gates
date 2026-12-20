@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: plan 01 M6 — Config, SARIF, polish, release prep
-Status: not started
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -42,7 +42,13 @@ Status: not started
     - [x] S11: the error for a path that is too deep must name the path.
     - [x] N1: `*Test.csproj` and `*Test.fsproj` ignore case, so `Contest.csproj` and `Latest.csproj` count as test projects and CG023 is not reported there.
     - [x] Measure the search times in ADR-012 again; F# files outside of the test projects are now scanned for tests too.
-- [ ] M6 — Config, SARIF, polish, release prep
+- [ ] M6 — Config, SARIF, polish, release prep (in review)
+  - [x] T6.1 `.changeguard.json`, `allow`, severities, JSON schema (ADR-014)
+  - [x] T6.2 `--format sarif`, `--output`, `--list-rules`, `--explain`, `--config`
+  - [x] T6.3 README and docs/configuration.md
+  - [x] T6.4 The gate runs on this repository in CI and in the fast checks
+  - [x] T6.5 Speed test
+  - [ ] T6.6 Tags, after the merge
 
 ## Follow-ups (non-blocking review findings, ideas)
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
@@ -58,22 +64,19 @@ Status: not started
 - M1 security: callers of `Sarif.read` must map locations through `Paths` and reject failures (plan 05 M1).
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
-- M2: CG000 is an error with no exemption until `allow` entries exist (M6); more than 2 000 open `<` in one statement also triggers it.
+- M6: on Windows a run with 50 changed files takes 6 to 12 s (Linux: under 1 s), because every file costs a git process. `git cat-file --batch` would need one.
+- M6: a sparse checkout can only be checked with `--head` (ADR-014).
+- M2: CG000 can only be excepted for a path (ADR-014); more than 2 000 open `<` in one statement also triggers it.
 
 - `#if` coverage: the limit of 256 combinations was measured on only 12 C# files with `#if` (ADR-011); measure again on larger C# repositories.
 
 - M4: not seen are the removal of `[<Tests>]`, of a test from an Expecto list, of an `[InlineData]` line, and a class that becomes abstract or private (docs/rules/CG030.md).
 - M4 security (S12, for M6): equal test findings are numbered in source order, so an `allow` entry cannot tell two tests with the same identity apart.
-- M4: the CG000 note for tests outside of the test projects cannot be switched off until `allow` entries exist (M6).
-- M5 (for M6): `scope`, `maxFiles` and `maxChangedLines` are typed settings without a file yet.
-- M5 (for M6): decide about the 17 CG025 errors (wildcard match cases) of the gate on its own code before it runs on this repository.
 - M5: `packages.config` and `nuget.config` sources are not read; see docs/rules CG034 and CG040.
 - M5: run the tests on net8.0 too before a push: its `RegexOptions.NonBacktracking` refuses larger patterns than net10.0 does.
 
 ## Notes for the next session
-- M6: fill `Settings.Settings` from `.changeguard.json`; reject bad globs there (`Globs.create` accepts anything).
 - FCS must be called with `Async.StartImmediateAsTask` from `onParserThread`, or it parses on a small stack (ADR-010).
 - Run the hostile-input tests with `DOTNET_GCHeapHardLimit=0x100000000` when changing the limits, so that a mistake cannot exhaust the machine's memory.
-- `Config.fs` from plan 01 §7 is not in M1's tasks; add it in M6.
 - The tool-install integration test packs with `--no-build`: build the whole solution in the same configuration first.
 - Expecto is 10.2.3 (ADR-003); FCS must be 43.13.405 to match FSharp.Core 10.1.405 (ADR-002).

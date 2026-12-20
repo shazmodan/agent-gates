@@ -7,33 +7,6 @@ open AgentGates.Core
 open AgentGates.Core.Paths
 open AgentGates.TestSupport.FixtureRepo
 
-/// Creates a directory link. Uses a symbolic link; on Windows without the privilege to create
-/// one, falls back to a junction, which is the reparse point any user can create.
-let private createDirectoryLink (link: string) (target: string) =
-    try
-        Directory.CreateSymbolicLink(link, target) |> ignore
-    with
-    | :? UnauthorizedAccessException
-    | :? IOException when OperatingSystem.IsWindows() ->
-        let psi =
-            Diagnostics.ProcessStartInfo("cmd.exe", UseShellExecute = false, CreateNoWindow = true)
-
-        for a in [ "/c"; "mklink"; "/J"; link; target ] do
-            psi.ArgumentList.Add a
-
-        use p = Diagnostics.Process.Start psi
-        p.WaitForExit()
-
-        if p.ExitCode <> 0 then
-            failwith "could not create a junction"
-
-/// Removes a directory link (symlink or junction) without touching its target, dangling or not.
-let private deleteLink (link: string) =
-    if OperatingSystem.IsWindows() then
-        Directory.Delete link
-    else
-        File.Delete link
-
 let private isError result =
     match result with
     | Error _ -> true

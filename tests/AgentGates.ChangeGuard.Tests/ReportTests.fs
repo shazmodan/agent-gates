@@ -11,6 +11,7 @@ let private info: Report.ReportInfo =
         Since = "main"
         BaseSha = "4f2a91c0000000000000000000000000000000ab"
         HeadSha = None
+        Allowed = 0
     }
 
 let private finding severity rule location message : Finding =

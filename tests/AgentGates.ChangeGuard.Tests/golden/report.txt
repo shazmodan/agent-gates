@@ -1,0 +1,6 @@
+E CG001 src/App/Token.cs:3:1  new suppression: #pragma warning disable CS8602
+E CG031 tests/App.Tests/TokenTests.cs:3:6  test skipped: TokenTests.Expires (Fact(Skip = "later"))
+W CG040 src/App/App.csproj:3:5  new dependency: Newtonsoft.Json 13.0.3
+W CG010 src/App/Token.cs:7:24  null-forgiving operator: name!
+N CG060 src/App/Token.cs:6:5  new TODO comment: TODO: å "quoted" <text>
+2 errors, 2 warnings, 1 note (base <base> = merge-base of main)

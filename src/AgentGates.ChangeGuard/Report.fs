@@ -16,6 +16,8 @@ type ReportInfo =
         BaseSha: string
         /// None means the working tree.
         HeadSha: string option
+        /// The findings that the configuration excepts, which are not in the report.
+        Allowed: int
     }
 
 let private count (severity: Severity) (findings: Finding list) =
@@ -29,6 +31,26 @@ let private marker (unicode: bool) (severity: Severity) =
     | Severity.Error, false -> "E"
     | Severity.Warning, false -> "W"
     | Severity.Note, false -> "N"
+
+/// The numbers of findings, and what the change was compared with.
+let summary (info: ReportInfo) (findings: Finding list) : string =
+    let counted severity noun =
+        match count severity findings with
+        | 1 -> $"1 {noun}"
+        | n -> $"{n} {noun}s"
+
+    let counts =
+        [
+            counted Severity.Error "error"
+            counted Severity.Warning "warning"
+            counted Severity.Note "note"
+            if info.Allowed > 0 then
+                $"{info.Allowed} allowed"
+        ]
+        |> String.concat ", "
+
+    let shortSha = info.BaseSha.Substring(0, min 7 info.BaseSha.Length)
+    $"{counts} (base {shortSha} = merge-base of {Text.sanitizeForTerminal info.Since})\n"
 
 /// One line per finding, then a summary line. Text from the repository is sanitized.
 let text (unicode: bool) (info: ReportInfo) (findings: Finding list) : string =
@@ -51,24 +73,34 @@ let text (unicode: bool) (info: ReportInfo) (findings: Finding list) : string =
             .Append('\n')
         |> ignore
 
-    let counted severity noun =
-        match count severity findings with
-        | 1 -> $"1 {noun}"
-        | n -> $"{n} {noun}s"
+    sb.Append(summary info findings).ToString()
 
-    let summary =
-        [
-            counted Severity.Error "error"
-            counted Severity.Warning "warning"
-            counted Severity.Note "note"
-        ]
-        |> String.concat ", "
+/// The SARIF 2.1.0 report, with every rule.
+let sarif (info: ReportInfo) (findings: Finding list) : string =
+    let rules: Sarif.RuleDescriptor list =
+        Rules.all
+        |> List.map (fun rule ->
+            {
+                Id = rule.Id
+                ShortDescription = RuleDocs.title rule.Id
+                HelpUri = Some(RuleDocs.url rule.Id)
+                HelpText = None
+                DefaultLevel = rule.Severity
+            })
 
-    let shortSha = info.BaseSha.Substring(0, min 7 info.BaseSha.Length)
+    let run: Sarif.Run =
+        {
+            ToolName = Rules.toolName
+            ToolVersion = info.Version
+            InformationUri = Some "https://github.com/shazmodan/agent-gates"
+            Rules = rules
+            Findings = findings
+        }
 
-    sb.Append(summary).Append($" (base {shortSha} = merge-base of {Text.sanitizeForTerminal info.Since})\n").ToString()
+    Sarif.write [ run ] + "\n"
 
-let private severityName (severity: Severity) =
+/// The name of a severity in reports and in the configuration.
+let severityName (severity: Severity) =
     match severity with
     | Severity.Error -> "error"
     | Severity.Warning -> "warning"
@@ -122,6 +154,7 @@ let json (info: ReportInfo) (findings: Finding list) : string =
     writer.WriteNumber("errors", count Severity.Error findings)
     writer.WriteNumber("warnings", count Severity.Warning findings)
     writer.WriteNumber("notes", count Severity.Note findings)
+    writer.WriteNumber("allowed", info.Allowed)
     writer.WriteEndObject()
     writer.WriteEndObject()
     writer.Flush()

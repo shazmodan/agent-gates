@@ -1,0 +1,102 @@
+{
+  "tool": "change-guard",
+  "version": "<version>",
+  "base": "<base>",
+  "head": "working-tree",
+  "findings": [
+    {
+      "tool": "change-guard",
+      "ruleId": "CG001",
+      "severity": "error",
+      "message": "new suppression: #pragma warning disable CS8602",
+      "location": {
+        "path": "src/App/Token.cs",
+        "startLine": 3,
+        "startColumn": 1,
+        "endLine": 3,
+        "endColumn": 31
+      },
+      "fingerprint": "bc4c11d232e85209",
+      "properties": {
+        "enclosingSymbol": "App.Token",
+        "snippet": "#pragma warning disable CS8602"
+      }
+    },
+    {
+      "tool": "change-guard",
+      "ruleId": "CG031",
+      "severity": "error",
+      "message": "test skipped: TokenTests.Expires (Fact(Skip = \u0022later\u0022))",
+      "location": {
+        "path": "tests/App.Tests/TokenTests.cs",
+        "startLine": 3,
+        "startColumn": 6,
+        "endLine": 3,
+        "endColumn": 26
+      },
+      "fingerprint": "a7a5fc119383120b",
+      "properties": {
+        "enclosingSymbol": "TokenTests.Expires"
+      }
+    },
+    {
+      "tool": "change-guard",
+      "ruleId": "CG040",
+      "severity": "warning",
+      "message": "new dependency: Newtonsoft.Json 13.0.3",
+      "location": {
+        "path": "src/App/App.csproj",
+        "startLine": 3,
+        "startColumn": 5,
+        "endLine": 3,
+        "endColumn": 22
+      },
+      "fingerprint": "39b640d504de1ff9",
+      "properties": {
+        "enclosingSymbol": "newtonsoft.json"
+      }
+    },
+    {
+      "tool": "change-guard",
+      "ruleId": "CG010",
+      "severity": "warning",
+      "message": "null-forgiving operator: name!",
+      "location": {
+        "path": "src/App/Token.cs",
+        "startLine": 7,
+        "startColumn": 24,
+        "endLine": 7,
+        "endColumn": 25
+      },
+      "fingerprint": "6db365719b1bda74",
+      "properties": {
+        "enclosingSymbol": "App.Token.Name",
+        "snippet": "name !"
+      }
+    },
+    {
+      "tool": "change-guard",
+      "ruleId": "CG060",
+      "severity": "note",
+      "message": "new TODO comment: TODO: \u00E5 \u0022quoted\u0022 \u003Ctext\u003E",
+      "location": {
+        "path": "src/App/Token.cs",
+        "startLine": 6,
+        "startColumn": 5,
+        "endLine": 6,
+        "endColumn": 28
+      },
+      "fingerprint": "4ed4efa4b537cb12",
+      "properties": {
+        "enclosingSymbol": "",
+        "snippet": "TODO: \u00E5 \u0022quoted\u0022 \u003Ctext\u003E"
+      }
+    }
+  ],
+  "summary": {
+    "errors": 2,
+    "warnings": 2,
+    "notes": 1,
+    "allowed": 0
+  }
+}

@@ -17,6 +17,7 @@
     <Compile Include="Findings.fs" />
     <Compile Include="Sarif.fs" />
     <Compile Include="Globs.fs" />
+    <Compile Include="Config.fs" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AgentGates.TestSupport" />

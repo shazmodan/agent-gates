@@ -27,6 +27,8 @@
     <Compile Include="CollectTests.fs" />
     <Compile Include="ReportTests.fs" />
     <Compile Include="CliTests.fs" />
+    <Compile Include="ConfigTests.fs" />
+    <Compile Include="ReleaseTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>

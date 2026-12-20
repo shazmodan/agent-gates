@@ -18,6 +18,7 @@ type CollectError =
     | InvalidDiff of string
     | TooManyFiles of count: int
     | PathTooDeep of path: string
+    | HiddenFiles of count: int * first: string
 
 /// Largest file scanned, in bytes (00 §12.3).
 let maxFileSize = 2 * 1024 * 1024
@@ -81,6 +82,9 @@ let describe (error: CollectError) : string =
     | InvalidDiff reason -> $"could not read the diff: {Text.sanitizeForTerminal reason}"
     | TooManyFiles count -> $"{count} changed files; at most {maxFiles} can be analyzed"
     | PathTooDeep path -> $"path is too long or has too many directories to be analyzed: {nameLongPath path}"
+    | HiddenFiles(count, first) ->
+        $"git was told to ignore changes of {count} tracked files, such as {nameLongPath first}; "
+        + "undo that with git update-index --no-skip-worktree --no-assume-unchanged, or check a commit with --head"
 
 /// The content of one version of a file.
 type private Content =
@@ -1417,6 +1421,12 @@ let internal runWith
         | Ok headSha, Ok baseSha ->
             let! diff = orGit (Git.unifiedDiff repo baseSha headSha [])
 
+            let! hidden =
+                if headSha.IsSome then
+                    async.Return(Ok [])
+                else
+                    orGit (Git.hiddenFiles repo)
+
             let! untrackedPaths =
                 if headSha.IsSome then
                     async.Return(Ok [])
@@ -1424,6 +1434,12 @@ let internal runWith
                     orGit (Git.untrackedFiles repo)
 
             let! listed = orGit (Git.listFiles repo headSha)
+
+            let diff =
+                hidden
+                |> Result.bind (function
+                    | [] -> diff
+                    | first :: _ as all -> Error(HiddenFiles(all.Length, first)))
 
             match diff |> Result.bind (Diff.parse >> Result.mapError InvalidDiff), untrackedPaths, listed with
             | Error e, _, _

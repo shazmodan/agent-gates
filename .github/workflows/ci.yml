@@ -28,8 +28,12 @@ jobs:
             10.0.4xx
       - run: dotnet tool restore
       - run: dotnet build -c Release
-      - run: dotnet test -c Release --no-build --logger trx --results-directory TestResults
+      # One project and framework at a time: together they are slow enough on Windows for git to time out.
+      - run: dotnet test -c Release --no-build -m:1 --logger trx --results-directory TestResults
       - run: dotnet fantomas --check .
+      - name: change-guard on this repository
+        if: matrix.os == 'ubuntu-latest' && github.ref != 'refs/heads/main'
+        run: dotnet src/AgentGates.ChangeGuard/bin/Release/net10.0/AgentGates.ChangeGuard.dll --since origin/main
       - run: dotnet pack -c Release --no-build -o artifacts/packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

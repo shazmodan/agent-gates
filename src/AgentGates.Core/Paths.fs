@@ -214,3 +214,19 @@ let toRepoPath (root: string) (fullPath: string) : Result<RepoPath, PathError> =
         Error(OutsideRoot fullPath)
     else
         repoPath (Path.GetRelativePath(root, full))
+
+/// The repository-relative path for a path that a person gave, as written below the root: links inside of
+/// the repository are kept, so that the caller can refuse them, and links on the way to it do not matter.
+/// None when the path is not in the repository.
+let findInRepository (root: string) (path: string) : RepoPath option =
+    let full = Path.GetFullPath path
+
+    let rec look (directory: string) =
+        if String.IsNullOrEmpty directory then
+            None
+        elif String.Equals(canonicalRoot directory, root, pathComparison) then
+            repoPath (Path.GetRelativePath(directory, full)) |> Result.toOption
+        else
+            look (Path.GetDirectoryName directory)
+
+    look (Path.GetDirectoryName full)

@@ -1,0 +1,522 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "change-guard",
+          "version": "<version>",
+          "informationUri": "https://github.com/shazmodan/agent-gates",
+          "rules": [
+            {
+              "id": "CG000",
+              "shortDescription": {
+                "text": "File not scanned"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG000.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG001",
+              "shortDescription": {
+                "text": "New warning suppression"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG001.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG002",
+              "shortDescription": {
+                "text": "New SuppressMessage attribute"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG002.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG003",
+              "shortDescription": {
+                "text": "Weaker build settings"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG003.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG004",
+              "shortDescription": {
+                "text": "Analyzer severity lowered"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG004.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG005",
+              "shortDescription": {
+                "text": "Warning suppressed for one reference"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG005.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG010",
+              "shortDescription": {
+                "text": "New null-forgiving operator"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG010.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG011",
+              "shortDescription": {
+                "text": "New dynamic type"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG011.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG012",
+              "shortDescription": {
+                "text": "New sync-over-async"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG012.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG013",
+              "shortDescription": {
+                "text": "New async void"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG013.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG014",
+              "shortDescription": {
+                "text": "New empty catch block"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG014.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG015",
+              "shortDescription": {
+                "text": "Nullable analysis turned off"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG015.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG020",
+              "shortDescription": {
+                "text": "New unchecked default value"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG020.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG021",
+              "shortDescription": {
+                "text": "New downcast"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG021.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG022",
+              "shortDescription": {
+                "text": "New mutable value"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG022.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG023",
+              "shortDescription": {
+                "text": "New exception"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG023.md",
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "CG024",
+              "shortDescription": {
+                "text": "New use of obj"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG024.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG025",
+              "shortDescription": {
+                "text": "New wildcard case that hides missing cases"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG025.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG030",
+              "shortDescription": {
+                "text": "Test removed"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG030.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG031",
+              "shortDescription": {
+                "text": "Test skipped"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG031.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG032",
+              "shortDescription": {
+                "text": "Test focused"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG032.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG033",
+              "shortDescription": {
+                "text": "Fewer assertions in a test"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG033.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG034",
+              "shortDescription": {
+                "text": "Test file deleted or not run any more"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG034.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG035",
+              "shortDescription": {
+                "text": "Test without assertions left"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG035.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG036",
+              "shortDescription": {
+                "text": "New test without assertions"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG036.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG040",
+              "shortDescription": {
+                "text": "New dependency"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG040.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG041",
+              "shortDescription": {
+                "text": "Package downgraded"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG041.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG042",
+              "shortDescription": {
+                "text": "New project reference"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG042.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG050",
+              "shortDescription": {
+                "text": "Change outside of its scope"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG050.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG051",
+              "shortDescription": {
+                "text": "Large change"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG051.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG060",
+              "shortDescription": {
+                "text": "Unfinished work in a comment"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG060.md",
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "CG061",
+              "shortDescription": {
+                "text": "Commented-out code"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG061.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "CG090",
+              "shortDescription": {
+                "text": "Configuration of change-guard changed"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG090.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG091",
+              "shortDescription": {
+                "text": "Configuration of the gate changed"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG091.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "CG092",
+              "shortDescription": {
+                "text": "CI workflow changed"
+              },
+              "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG092.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "CG001",
+          "ruleIndex": 1,
+          "level": "error",
+          "message": {
+            "text": "new suppression: #pragma warning disable CS8602"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/App/Token.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 1,
+                  "endLine": 3,
+                  "endColumn": 31
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "agentGates/v1": "bc4c11d232e85209"
+          },
+          "properties": {
+            "enclosingSymbol": "App.Token",
+            "snippet": "#pragma warning disable CS8602"
+          }
+        },
+        {
+          "ruleId": "CG031",
+          "ruleIndex": 19,
+          "level": "error",
+          "message": {
+            "text": "test skipped: TokenTests.Expires (Fact(Skip = \u0022later\u0022))"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tests/App.Tests/TokenTests.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 6,
+                  "endLine": 3,
+                  "endColumn": 26
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "agentGates/v1": "a7a5fc119383120b"
+          },
+          "properties": {
+            "enclosingSymbol": "TokenTests.Expires"
+          }
+        },
+        {
+          "ruleId": "CG040",
+          "ruleIndex": 25,
+          "level": "warning",
+          "message": {
+            "text": "new dependency: Newtonsoft.Json 13.0.3"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/App/App.csproj",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 5,
+                  "endLine": 3,
+                  "endColumn": 22
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "agentGates/v1": "39b640d504de1ff9"
+          },
+          "properties": {
+            "enclosingSymbol": "newtonsoft.json"
+          }
+        },
+        {
+          "ruleId": "CG010",
+          "ruleIndex": 6,
+          "level": "warning",
+          "message": {
+            "text": "null-forgiving operator: name!"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/App/Token.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 7,
+                  "startColumn": 24,
+                  "endLine": 7,
+                  "endColumn": 25
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "agentGates/v1": "6db365719b1bda74"
+          },
+          "properties": {
+            "enclosingSymbol": "App.Token.Name",
+            "snippet": "name !"
+          }
+        },
+        {
+          "ruleId": "CG060",
+          "ruleIndex": 30,
+          "level": "note",
+          "message": {
+            "text": "new TODO comment: TODO: \u00E5 \u0022quoted\u0022 \u003Ctext\u003E"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/App/Token.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 6,
+                  "startColumn": 5,
+                  "endLine": 6,
+                  "endColumn": 28
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "agentGates/v1": "4ed4efa4b537cb12"
+          },
+          "properties": {
+            "enclosingSymbol": "",
+            "snippet": "TODO: \u00E5 \u0022quoted\u0022 \u003Ctext\u003E"
+          }
+        }
+      ]
+    }
+  ]
+}

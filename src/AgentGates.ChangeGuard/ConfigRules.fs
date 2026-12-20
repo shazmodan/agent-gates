@@ -245,11 +245,11 @@ let private analyzerConfigs (changes: ChangeSet) : TestFinding list =
 // ---- CG090–CG092 ----
 
 /// The rule for a changed path, if it configures a gate.
-let private gateFile (path: string) : (string * string) option =
+let private gateFile (configPath: string) (path: string) : (string * string) option =
     let is name =
         path.Equals(name, StringComparison.OrdinalIgnoreCase)
 
-    if is ".changeguard.json" then
+    if is ".changeguard.json" || (configPath <> "" && is configPath) then
         Some("CG090", "configuration of change-guard")
     elif is "gate.json" then
         Some("CG091", "configuration of the gate")
@@ -259,6 +259,8 @@ let private gateFile (path: string) : (string * string) option =
         None
 
 let private gateFiles (changes: ChangeSet) : TestFinding list =
+    let config = changes.Settings.ConfigPath
+
     [
         for file in changes.Files do
             let path, old = file.Change.Path, oldPath file.Change
@@ -270,7 +272,7 @@ let private gateFiles (changes: ChangeSet) : TestFinding list =
                 | Diff.Modified -> "changed"
                 | Diff.Renamed _ -> $"renamed from {old}"
 
-            for rule, title in [ gateFile old; gateFile path ] |> List.choose id |> List.distinct do
+            for rule, title in [ gateFile config old; gateFile config path ] |> List.choose id |> List.distinct do
                 // Never depends on what the file says.
                 if not (rule = "CG090" && changes.Settings.AcceptConfigChange) then
                     {
