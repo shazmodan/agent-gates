@@ -312,7 +312,7 @@ let isUnchanged (repo: Git.Repo) (baseSha: string) (source: Source) : Async<Resu
     async {
         // Git may convert the line endings of the working tree.
         let normalize (text: string option) =
-            text |> Option.map _.ReplaceLineEndings("\n")
+            text |> Option.map _.Replace("\r\n", "\n")
 
         let! text = readCommitted repo baseSha source.Path
         return text |> Result.map (fun text -> normalize text = normalize source.Text)

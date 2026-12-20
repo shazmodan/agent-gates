@@ -21,7 +21,7 @@
       }
     },
     "rules": {
-      "description": "Other severities for rules. CG090 and CG000 cannot be changed.",
+      "description": "Other severities for rules. CG000 cannot be changed. CG090 cannot either: the tool reads it without any effect and says so, so that the run still reports the change of this file, but it is an error here.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

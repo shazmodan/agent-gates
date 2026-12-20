@@ -341,6 +341,18 @@ let sourceTests =
                 let exitCode, out, err = check repo []
                 Expect.equal exitCode 0 (out + err)
 
+            testCase "a byte-order mark does not matter, in the working tree and in a commit"
+            <| fun () ->
+                withConfig ("\uFEFF" + off) (fun repo ->
+                    let bytes = File.ReadAllBytes(repo.FullPath configPath)
+                    Expect.equal bytes[0..2] [| 0xEFuy; 0xBBuy; 0xBFuy |] "the file has one"
+                    let exitCode, out, err = check repo []
+                    Expect.equal exitCode 0 (out + err)
+                    repo.Git [ "switch"; "-q"; "-c"; "work" ] |> ignore
+                    let sha = repo.Commit "change"
+                    let exitCode, out, err = check repo [ "--head"; sha ]
+                    Expect.equal exitCode 0 (out + err))
+
             testCase "one with another case in git is refused, in the working tree and in a commit"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "src/A.cs", code; ".ChangeGuard.json", "{}" ]

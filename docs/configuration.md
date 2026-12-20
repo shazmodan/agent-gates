@@ -30,7 +30,7 @@ The file is read strictly. An unknown or repeated property, a rule that does not
 
 ## What guards the file
 
-- Every change of it is an error ([CG090](rules/CG090.md)), whatever it says. The same holds for a file of the repository that `--config` names. What `rules` says about CG090 has no effect, and the run says so; an exception for it is a tool error. Only `--accept-config-change` turns it off, which is for a person who looked at the change.
+- Every change of it is an error ([CG090](rules/CG090.md)), whatever it says. The same holds for a file of the repository that `--config` names. What `rules` says about CG090 has no effect, and the run says so. Ending the run there would hide the CG090 error itself, so the tool accepts here what the schema does not; an exception for it is a tool error. Only `--accept-config-change` turns it off, which is for a person who looked at the change.
 - The file is read from the version that is checked: the working tree, or the commit of `--head`. A change has an effect at once, but the run fails because of CG090.
 - A file that git ignores, that has another case in git, or that is a symbolic link is a tool error. Git would not show that it changed.
 - Files that git was told not to look at (`git update-index --skip-worktree` or `--assume-unchanged`) are a tool error when the working tree is checked, whichever file it is. A sparse checkout has such files: check a commit there, with `--head`.
