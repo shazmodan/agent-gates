@@ -49,8 +49,20 @@ let private run (workDir: string) (env: (string * string) list) (fileName: strin
 
     p.ExitCode, stdout.Result, stderr.Result
 
-/// Packs a tool, installs it from a directory, and runs it.
-let private installAndRun (package: string) (command: string) : unit =
+/// What an installed tool did.
+type private Installed =
+    {
+        /// The version in the name of the package file.
+        PackageVersion: string
+        ExitCode: int
+        Output: string
+        Errors: string
+        /// Whether the PATH of the user's account now has the directory of the test.
+        IsInUserPath: bool
+    }
+
+/// Packs a tool, installs it from a directory, and runs it with `--version`.
+let private installAndRun (package: string) (command: string) : Installed =
     let root = findRepoRoot (DirectoryInfo AppContext.BaseDirectory)
 
     let temp =
@@ -111,18 +123,20 @@ let private installAndRun (package: string) (command: string) : unit =
         Expect.equal code 0 $"tool install failed: {out} {err}"
 
         let code, out, err = run work env "dotnet" [ command; "--version" ]
-        Expect.equal code 0 $"{command} --version failed: {err}"
-        // The file-name version equals the informational version because source revision
-        // metadata is disabled (IncludeSourceRevisionInInformationalVersion=false).
-        Expect.equal (out.Trim()) version "--version prints the package version"
 
-        if OperatingSystem.IsWindows() then
-            let userPath =
-                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)
-                |> Option.ofObj
-                |> Option.defaultValue ""
+        // Always empty on other systems than Windows.
+        let userPath =
+            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)
+            |> Option.ofObj
+            |> Option.defaultValue ""
 
-            Expect.isFalse (userPath.Contains(Path.GetFileName temp)) "the user's PATH is left alone"
+        {
+            PackageVersion = version
+            ExitCode = code
+            Output = out.Trim()
+            Errors = err
+            IsInUserPath = userPath.Contains(Path.GetFileName temp)
+        }
     finally
         try
             Directory.Delete(temp, true)
@@ -136,8 +150,18 @@ let tests =
         "Tool package"
         [
             testCase "installed from a local feed, --version prints the package version"
-            <| fun () -> installAndRun "AgentGates.ChangeGuard" "change-guard"
+            <| fun () ->
+                let tool = installAndRun "AgentGates.ChangeGuard" "change-guard"
+                Expect.equal tool.ExitCode 0 $"change-guard --version failed: {tool.Errors}"
+                // The file-name version equals the informational version because source revision
+                // metadata is disabled (IncludeSourceRevisionInInformationalVersion=false).
+                Expect.equal tool.Output tool.PackageVersion "--version prints the package version"
+                Expect.isFalse tool.IsInUserPath "the user's PATH is left alone"
 
             testCase "gate: installed from a local feed, --version prints the package version"
-            <| fun () -> installAndRun "AgentGates.Gate" "gate"
+            <| fun () ->
+                let tool = installAndRun "AgentGates.Gate" "gate"
+                Expect.equal tool.ExitCode 0 $"gate --version failed: {tool.Errors}"
+                Expect.equal tool.Output tool.PackageVersion "--version prints the package version"
+                Expect.isFalse tool.IsInUserPath "the user's PATH is left alone"
         ]
