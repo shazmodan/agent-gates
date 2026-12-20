@@ -39,7 +39,10 @@ let readReport (json: string) : Result<string list, string> =
             [
                 for file in document.RootElement.EnumerateArray() do
                     if file.GetProperty("FileChanges").GetArrayLength() > 0 then
-                        file.GetProperty("FilePath").GetString()
+                        match file.GetProperty("FilePath").GetString() with
+                        | null
+                        | "" -> invalidOp "a file has no path"
+                        | path -> path
             ]
     with
     | :? JsonException
@@ -55,7 +58,7 @@ let readFantomas (output: string) : string list * string list =
             let found = Regex.Match(line, pattern, RegexOptions.CultureInvariant)
             if found.Success then Some found.Groups[1].Value else None)
 
-    files @"^! (.+) needs formatting\.$", files @"^x (.+) could not be parsed"
+    files @"^! (.+) needs formatting\.$", files @"^x (.+?)(?: could not be parsed.*)?$"
 
 let private runDotnet (root: string) (step: Step) (args: string list) =
     let spec = Process.spec "dotnet" args root
@@ -107,13 +110,13 @@ let private checkFSharp redact root (isKnown: string -> bool) (step: Step) : Asy
             match result.ExitCode, unreadable |> List.filter isKnown with
             | 0, _ -> return Ok []
             | _, [] when not unformatted.IsEmpty || not unreadable.IsEmpty -> return Ok unformatted
-            | _, [] ->
+            | _, [] when isMissingTool "fantomas" result ->
                 return
                     Error(
-                        "GATE002: Fantomas did not run; if it is not installed, use `dotnet tool restore` or "
-                        + "`dotnet tool install fantomas`",
+                        "GATE002: Fantomas is not installed; use `dotnet tool restore` or `dotnet tool install fantomas`",
                         lastLines redact result
                     )
+            | code, [] -> return Error($"Fantomas ended with exit code {code}", lastLines redact result)
             | _, files ->
                 return
                     Error($"Fantomas could not read {files.Length} files", files |> List.truncate 20 |> List.map redact)
@@ -153,7 +156,8 @@ let run (repo: Git.Repo) (solution: string option) (step: Step) : Async<StepResu
             let isKnown (path: string) =
                 match Paths.repoPath path with
                 | Ok path -> known.Contains path.Value
-                | Error _ -> false
+                // Not understood is not ignored.
+                | Error _ -> true
 
             let! csharp =
                 if files |> List.exists (hasExtension [ ".cs" ]) then
@@ -214,7 +218,8 @@ let run (repo: Git.Repo) (solution: string option) (step: Step) : Async<StepResu
                                 Failed(problems |> List.map fst |> String.concat "; ", problems |> List.collect snd)
                         Findings =
                             placed.Findings
-                            |> List.filter (fun f -> f.Location |> Option.exists (fun l -> isKnown l.Path))
+                            |> List.filter (fun f -> f.Location |> Option.forall (fun l -> isKnown l.Path))
+                        Unplaced = placed.Unplaced
                         Rules = placed.Rules
                     }
                     |> redactResult redact

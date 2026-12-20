@@ -20,6 +20,14 @@ let main (args: string list) : int =
     | [ "print"; text; exitCode ] ->
         Console.Error.WriteLine text
         int exitCode
+    // Stands in for change-guard, with the arguments that it gets.
+    | "guard" :: source :: exitCode :: rest ->
+        let output = rest |> List.skipWhile ((<>) "--output")
+
+        if source <> "" then
+            File.Copy(source, output[1])
+
+        int exitCode
     | [ "sleep" ] ->
         Thread.Sleep(TimeSpan.FromMinutes 2.0)
         0

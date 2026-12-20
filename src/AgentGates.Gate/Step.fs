@@ -65,6 +65,14 @@ let lastLines (redact: string -> string) (result: Process.ProcessResult) : strin
     |> List.ofSeq
     |> List.rev
 
+/// Whether `dotnet` did not find the tool for a command. It names the program that it looked for, or the command
+/// that restores the tools of a manifest; the rest of its text depends on the language of the user.
+let isMissingTool (command: string) (result: Process.ProcessResult) : bool =
+    let says (text: string) =
+        result.StdErr.Contains text || result.StdOut.Contains text
+
+    result.ExitCode = 1 && (says $"dotnet-{command}" || says "dotnet tool restore")
+
 /// Tools can repeat what they were given, so values of the environment are removed from every text of theirs.
 /// Not from paths: those are still compared with the changed files (`Report.redactPlace` does it after that).
 let redactResult (redact: string -> string) (result: StepResult) : StepResult =

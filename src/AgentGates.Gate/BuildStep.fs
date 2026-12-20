@@ -31,6 +31,12 @@ let private maxErrors = 20
 
 let private textOf (text: string) = if isNull text then "" else text
 
+/// Largest log that is read, in bytes. It is compressed.
+let private maxLog = 200L * 1024L * 1024L
+
+/// Longest message that is kept.
+let private maxMessage = 10_000
+
 /// The warnings and errors in a binary log, in the order of the build.
 let readLog (path: string) : Result<Diagnostic list, string> =
     let found = ResizeArray<Diagnostic>()
@@ -46,10 +52,13 @@ let readLog (path: string) : Result<Diagnostic list, string> =
                     Line = line
                     Column = column
                     Project = textOf project
-                    Message = textOf message
+                    Message = textOf message |> shorten maxMessage
                 }
 
     try
+        if FileInfo(path).Length > maxLog then
+            failwith $"it is larger than {maxLog / 1024L / 1024L} MB"
+
         let reader = Microsoft.Build.Logging.StructuredLogger.BinLogReader()
 
         reader.add_WarningRaised (fun _ e ->
@@ -152,7 +161,10 @@ let run (root: string) (solution: string option) (step: Step) : Async<StepResult
                     }
 
             match outcome with
-            | Error e -> return failed (Process.describe e) []
+            | Error e ->
+                // What was written until then is of no use.
+                OutputDirectory.forStep root step.Id |> ignore
+                return failed (Process.describe e) []
             | Ok result ->
                 let read =
                     OutputDirectory.findResult root step.Id "build.binlog"

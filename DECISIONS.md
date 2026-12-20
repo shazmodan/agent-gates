@@ -6,8 +6,10 @@ Decision:
 - `dotnet format --verify-no-changes --report` ends with 2 when files would change, and the report has their full paths. One `GATE010` error for each file, without a line, so that it is new when the change touches the file.
 - `dotnet fantomas --check .` has no report for programs: lines that start with `!` are files to format, with `x` files that it cannot read. It also looks at files that git ignores, so only files that git knows count. A known file that it cannot read fails the step.
 - Change-guard runs as the installed tool and writes SARIF. All of its findings are new (§7.2): its errors fail the gate, its warnings only with `policy.failOn: warning`. Those that do not fail are in the count of notes.
-- **Its base is `--since` of the person, or else the main branch** (`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists), never `since` of `gate.json`: a change that sets that to HEAD would hide itself.
-- `GATE002` is the reason of a failed step when a tool is not installed, and not a finding, as `GATE001` in ADR-017.
+- **Its base is `--since` of the person, or else the main branch** (`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists), never `since` of `gate.json`: a change that sets that to HEAD would hide itself. A local main branch that is HEAD is refused, because commits on it would not be checked; `--since HEAD` says that only uncommitted changes matter. A branch of the server that is HEAD is fine: that work was pushed.
+- **`GATE003`: the gate itself reports a change of the tool manifests at the top of the repository and of `.fantomasignore`,** as an error of the change-guard step. The manifest says which program `change-guard` is, so change-guard cannot guard it. As with CG091, a person has to look at such a change. A version of the tool is not compared: another program could print any version.
+- The exit code of change-guard has to fit its result: 1 with an error, 0 without.
+- `GATE002` is the reason of a failed step when `dotnet` says that it does not find the tool, and not a finding, as `GATE001` in ADR-017.
 Consequences: a repository whose changes start from another branch than its main one gets more findings from change-guard, unless `--since` is given. Deviation from plan: yes (base; `GATE002` is no finding).
 
 ## ADR-017 — How the build step reads a build (2026-12-20)

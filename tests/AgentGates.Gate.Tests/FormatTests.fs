@@ -109,6 +109,31 @@ let tests =
                     Expect.stringContains reason "dotnet tool install fantomas" "how"
                 | other -> failtest $"{other}"
 
+            testCase "what Fantomas says about files, on every system"
+            <| fun () ->
+                let output =
+                    "! .\\a b.fs needs formatting.\n! ./c.fs needs formatting.\n\n"
+                    + "x ./d.fs could not be parsed by Fantomas:\nx ./e.fs is wrong in a new way\n"
+
+                Expect.equal
+                    (FormatStep.readFantomas output)
+                    ([ ".\\a b.fs"; "./c.fs" ], [ "./d.fs"; "./e.fs is wrong in a new way" ])
+                    "files"
+
+            testCase "an unformatted file does not hide one that cannot be read"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "dotnet-tools.json", manifest
+                            "A.fs", "module A\n\nlet   f x =   x\n"
+                            "B.fs", "module B\nlet (((\n"
+                        ]
+
+                match (format repo).Outcome with
+                | Failed(reason, _) -> Expect.stringContains reason "could not read 1 files" "reason"
+                | other -> failtest $"{other}"
+
             testCase "nothing runs without files of a language"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "README.md", "x" ]
@@ -116,6 +141,6 @@ let tests =
 
             testCase "a report that is not understood is an error"
             <| fun () ->
-                for text in [ ""; "{}"; "[{}]"; "[1]" ] do
+                for text in [ ""; "{}"; "[{}]"; "[1]"; "[{\"FileChanges\":[1],\"FilePath\":null}]" ] do
                     Expect.isError (FormatStep.readReport text) text
         ]

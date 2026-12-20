@@ -148,7 +148,8 @@ let private shortSha (sha: string) = sha.Substring(0, min 7 sha.Length)
 
 /// Findings about places outside of the repository. They cannot be on a changed line, so they are old ones; a
 /// tool that names its files wrongly would go unnoticed without this number.
-let private unplaced (report: GateReport) : int = report.Steps |> List.sumBy _.Unplaced
+let private unplaced (report: GateReport) : int =
+    report.Steps |> List.filter _.FailOn.IsNone |> List.sumBy _.Unplaced
 
 /// Findings that name no place at all, which count as old ones too.
 let private withoutPlace (report: GateReport) : int =
