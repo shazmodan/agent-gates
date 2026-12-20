@@ -153,6 +153,16 @@ let tests =
                 let pair = String('a', 298) + "\U0001F600" + "bc"
                 Expect.equal (withHint pair) (Some(String('a', 298) + "…")) "a pair of surrogates"
 
+            testCase "a very long message is cut"
+            <| fun () ->
+                let long = finding "A1" Severity.Error "src/A.cs" 1 (String('m', 5000))
+
+                let report = reportOf [ { steps[0] with Findings = [ long ] } ] 50
+
+                for text in [ text report; agent report ] do
+                    Expect.stringContains text (String('m', 1999) + "…") "cut"
+                    Expect.isFalse (text.Contains(String('m', 2000))) "not more"
+
             testCase "SARIF has every finding with its class and step"
             <| fun () ->
                 let runs = Expect.wantOk (Sarif.read (sarif (reportOf steps 0))) "readable"

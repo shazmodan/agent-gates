@@ -197,6 +197,74 @@ let commandTests =
                 finally
                     Environment.SetEnvironmentVariable("GATE_TEST_TOKEN", null)
 
+            testCase "values of the environment are in no text that a tool gave"
+            <| fun () ->
+                use repo = withResult ""
+                let secret = "s3cr3t-" + Guid.NewGuid().ToString "N"
+                Environment.SetEnvironmentVariable("GATE_TEST_TEXTS_TOKEN", secret)
+
+                try
+                    let found =
+                        { finding "src/A.cs" 1 with
+                            Tool = "tool " + secret
+                            RuleId = "A1" + secret
+                            Fingerprint = "print " + secret
+                            Properties = Map.ofList [ "key " + secret, "value " + secret ]
+                        }
+
+                    repo.Write(
+                        "result.json",
+                        Sarif.write
+                            [
+                                {
+                                    ToolName = found.Tool
+                                    ToolVersion = "1"
+                                    InformationUri = None
+                                    Rules =
+                                        [
+                                            {
+                                                Id = found.RuleId
+                                                ShortDescription = "short " + secret
+                                                HelpUri = None
+                                                HelpText = Some("help " + secret)
+                                                DefaultLevel = Severity.Error
+                                            }
+                                        ]
+                                    Findings = [ found ]
+                                }
+                            ]
+                    )
+
+                    let result = runIn repo (copy 0)
+                    Expect.equal result.Outcome Finished "outcome"
+                    Expect.equal (result.Rules |> List.map _.HelpText) [ Some "help ***" ] "hints"
+                    Expect.isFalse ((sprintf "%A" result).Contains secret) "anywhere"
+
+                    let missing, command = stepOf None []
+
+                    let reason, _ =
+                        reasonOf (
+                            runIn
+                                repo
+                                (missing,
+                                 { command with
+                                     Executable = "no-" + secret
+                                 })
+                        )
+
+                    Expect.stringContains reason "no-***" "the reason of a failure"
+                finally
+                    Environment.SetEnvironmentVariable("GATE_TEST_TEXTS_TOKEN", null)
+
+            testCase "looking for the files of a result has a limit"
+            <| fun () ->
+                let deep name =
+                    Path.Combine(Path.GetTempPath(), String.replicate 700 "a/" + name)
+
+                use repo = withResult (sarifOf [ for i in 1..3 -> finding (deep $"{i}.cs") 1 ])
+                let reason, _ = reasonOf (runIn repo (copy 0))
+                Expect.stringContains reason "takes too long" "why"
+
             testCase "a step that replaces its directory by a link fails, and nothing is read there"
             <| fun () ->
                 use repo = withResult ""
@@ -380,6 +448,48 @@ let gateTests =
 
                 let code, out, err = runGate repo [ missing; after ] [ "--only"; "after" ]
                 Expect.equal code 0 (out + err)
+                Expect.isMatch out @"(?m)^after\s.*\sdone\s*$" "it ran"
+
+            testCase "a name in another case is the same file where the system says so"
+            <| fun () ->
+                use repo = changedWith [ finding "SRC/a.cs" 2 ]
+                let code, out, err = runGate repo [ arch ] []
+                let same = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                Expect.equal code (if same then 1 else 0) (out + err)
+
+            testCase "findings without a place are visible in the report"
+            <| fun () ->
+                use repo =
+                    changedWith
+                        [
+                            finding "../A.cs" 1
+                            { finding "" 0 with Location = None }
+                            { finding "" 0 with Location = None }
+                        ]
+
+                let _, out, _ = runGate repo [ arch ] []
+                Expect.stringContains out "2 of the legacy findings have no place" "text"
+                let _, out, _ = runGate repo [ arch ] [ "--format"; "agent" ]
+                use report = JsonDocument.Parse out
+                let counts = report.RootElement.GetProperty "counts"
+                Expect.equal (counts.GetProperty("withoutPlace").GetInt32()) 2 "agent"
+                Expect.equal (counts.GetProperty("unplaced").GetInt32()) 1 "outside"
+
+            testCase "a secret in a path is not in a report"
+            <| fun () ->
+                let secret = "s3cr3t-" + Guid.NewGuid().ToString "N"
+                use repo = changedWith [ finding $"src/{secret}.cs" 1 ]
+                repo.Write($"src/{secret}.cs", "a\n")
+                Environment.SetEnvironmentVariable("GATE_TEST_PATH_TOKEN", secret)
+
+                try
+                    for format, place in [ "text", "src/***.cs"; "agent", "src/***.cs"; "sarif", "src/%2A%2A%2A.cs" ] do
+                        let code, out, err = runGate repo [ arch ] [ "--format"; format ]
+                        Expect.equal code 1 (format + err)
+                        Expect.isFalse (out.Contains secret) format
+                        Expect.stringContains out place format
+                finally
+                    Environment.SetEnvironmentVariable("GATE_TEST_PATH_TOKEN", null)
 
             testCase "findings outside of the repository are visible in the report"
             <| fun () ->

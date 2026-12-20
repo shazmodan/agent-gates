@@ -217,16 +217,20 @@ let toRepoPath (root: string) (fullPath: string) : Result<RepoPath, PathError> =
 
 /// The repository-relative path for a path that a person gave, as written below the root: links inside of
 /// the repository are kept, so that the caller can refuse them, and links on the way to it do not matter.
-/// None when the path is not in the repository.
-let findInRepository (root: string) (path: string) : RepoPath option =
+/// None when the path is not in the repository. `canonical` is `canonicalRoot`, or one that remembers or limits.
+let findInRepositoryWith (canonical: string -> string) (root: string) (path: string) : RepoPath option =
     let full = Path.GetFullPath path
 
     let rec look (directory: string) =
         if String.IsNullOrEmpty directory then
             None
-        elif String.Equals(canonicalRoot directory, root, pathComparison) then
+        elif String.Equals(canonical directory, root, pathComparison) then
             repoPath (Path.GetRelativePath(directory, full)) |> Result.toOption
         else
             look (Path.GetDirectoryName directory)
 
     look (Path.GetDirectoryName full)
+
+/// `findInRepositoryWith` for a few paths.
+let findInRepository (root: string) (path: string) : RepoPath option =
+    findInRepositoryWith canonicalRoot root path

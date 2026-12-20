@@ -14,6 +14,10 @@ let maxSize = 100L * 1024L * 1024L
 /// Most findings of a step.
 let maxFindings = 100_000
 
+/// Most parts of paths that are looked at on the disk for the result of a step. The time limit of a step is over
+/// by then, and a tool can name very many and very deep directories.
+let private maxPathWork = 50_000
+
 /// What a step found.
 type SarifResult =
     {
@@ -24,11 +28,17 @@ type SarifResult =
     }
 
 /// The file of the repository that a tool means, if it is one: a tool can name any path.
-let private findFile (root: string) (path: string) : string option =
+let private findFile (canonical: string -> string) (root: string) (path: string) : string option =
     try
         match Paths.repoPath path with
         | Ok path -> Some path
-        | Error _ -> Paths.findInRepository root (Path.Combine(root, path))
+        | Error _ ->
+            let full = Path.Combine(root, path)
+
+            match Paths.toRepoPath root full with
+            | Ok path -> Some path
+            // Outside, or inside by another name of the top directory. That takes longer to find out.
+            | Error _ -> Paths.findInRepositoryWith canonical root full
         |> Option.map _.Value
     with
     | :? ArgumentException
@@ -50,15 +60,29 @@ let private withFingerprint (finding: Finding) : Finding =
         }
 
 /// Places the findings in the repository.
-let private toResult (root: string) (runs: Sarif.ReadRun list) : SarifResult =
+let private toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, string> =
     // Looking at links takes time, and many findings are in the same file.
     let known = Dictionary<string, string option>()
+
+    let directories = Dictionary<string, string>()
+    let mutable work = 0
+
+    // Above the limit nothing is the top of the repository any more, and the result is refused below.
+    let canonical (directory: string) =
+        match directories.TryGetValue directory with
+        | true, real -> real
+        | _ when work > maxPathWork -> ""
+        | _ ->
+            work <- work + (directory.Split([| '/'; '\\' |])).Length
+            let real = Paths.canonicalRoot directory
+            directories[directory] <- real
+            real
 
     let find path =
         match known.TryGetValue path with
         | true, file -> file
         | _ ->
-            let file = findFile root path
+            let file = findFile canonical root path
             known[path] <- file
             file
 
@@ -83,11 +107,15 @@ let private toResult (root: string) (runs: Sarif.ReadRun list) : SarifResult =
                 withFingerprint { finding with Location = location }
         ]
 
-    {
-        Findings = findings
-        Rules = runs |> List.collect _.Rules
-        Unplaced = unplaced
-    }
+    if work > maxPathWork then
+        Error "looking for its files takes too long: it names too many or too deep directories"
+    else
+        Ok
+            {
+                Findings = findings
+                Rules = runs |> List.collect _.Rules
+                Unplaced = unplaced
+            }
 
 /// The text of an ordinary file. What is checked is what is open, not what has its name a moment later.
 let private readOrdinary (path: string) : Result<string, string> =
@@ -136,7 +164,7 @@ let read (root: string) (id: string) (relativePath: string) : Result<SarifResult
                 if (runs |> List.sumBy _.Findings.Length) > maxFindings then
                     Error $"more than {maxFindings} findings"
                 else
-                    Ok(toResult root runs))
+                    toResult root runs)
         with
         | :? IOException
         | :? UnauthorizedAccessException as ex -> Error ex.Message

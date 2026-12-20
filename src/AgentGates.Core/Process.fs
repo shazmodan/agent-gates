@@ -190,6 +190,8 @@ let private killTree (p: Process) =
     with
     | :? InvalidOperationException -> ()
     | :? ComponentModel.Win32Exception -> ()
+    // A part of the tree could not be stopped. This also runs inside of `Cancel()`, which must not fail.
+    | :? AggregateException -> ()
 
 let private decode (bytes: byte array) = UTF8Encoding(false).GetString bytes
 

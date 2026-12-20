@@ -51,11 +51,12 @@ let private maxOutputLineLength = 300
 /// The last lines that a program wrote, safe to print. Its errors come after its other output. `redact` sees
 /// whole lines, because a part of a secret would not be found.
 let lastLines (redact: string -> string) (result: Process.ProcessResult) : string list =
-    let lines =
-        Text.splitLines result.StdOut @ Text.splitLines result.StdErr
-        |> List.map (redact >> Text.sanitizeForTerminal >> _.TrimEnd())
-        |> List.filter ((<>) "")
-
-    lines
-    |> List.skip (max 0 (lines.Length - maxOutputLines))
-    |> List.map (shorten maxOutputLineLength)
+    // From the end, so that nothing is done for the lines that are not shown.
+    Text.splitLines result.StdOut @ Text.splitLines result.StdErr
+    |> List.rev
+    |> Seq.map (redact >> Text.sanitizeForTerminal >> _.TrimEnd())
+    |> Seq.filter ((<>) "")
+    |> Seq.truncate maxOutputLines
+    |> Seq.map (shorten maxOutputLineLength)
+    |> List.ofSeq
+    |> List.rev

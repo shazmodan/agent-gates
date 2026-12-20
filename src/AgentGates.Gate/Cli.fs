@@ -193,13 +193,29 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
 let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
     async {
         let! results = plan.Steps |> Runner.run (runStep plan.Root)
+        let redact = Redact.forThisProcess ()
+
+        // The message of an unexpected error did not go through the step.
+        let results =
+            results
+            |> List.map (fun result ->
+                match result.Outcome with
+                | Failed(reason, output) ->
+                    { result with
+                        Outcome = Failed(redact reason, output)
+                    }
+                | Finished
+                | Skipped _ -> result)
 
         let report: Report.GateReport =
             {
                 Mode = plan.Mode
                 BaseSha = plan.BaseSha
                 Steps = results
-                Findings = results |> Report.classify (Classify.byLines plan.Changes)
+                Findings =
+                    results
+                    |> Report.classify (Classify.byLines plan.Changes)
+                    |> List.map (Report.redactPlace redact)
                 MaxFindings = plan.MaxFindings
             }
 
