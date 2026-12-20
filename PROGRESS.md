@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M2 — Builtins: build, format, change-guard (branch feature/gate-m2-builtins)
-Status: in review
+Milestone: plan 05 M3 — Tests and diff coverage (next)
+Status: not started
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -59,7 +59,7 @@ Status: in review
   - [x] T1.1 Runner: modes, `dependsOn`, timeout, timing
   - [x] T1.2 Command steps and their SARIF
   - [x] T1.3 Text and agent reports, classified by changed lines (ADR-016)
-- [ ] M2 — Builtins: build, format, change-guard
+- [x] M2 — Builtins: build, format, change-guard (merged 2026-12-20; both reviewers approved in round 4, an extra round the owner approved)
   - [x] T2.1 Spike: reading binary logs (ADR-017)
   - [x] T2.2 Build step
   - [x] T2.3 Format step (ADR-018)
@@ -90,6 +90,9 @@ Status: in review
 - Plan 05 M1: CG030 reports the test "a valid configuration is still a tool error, because no step can run yet". Steps can run now, so a test for exit code 1 replaced it. The owner let the recommended option be taken (2026-12-20): merge with this one known error, without an exception.
 - Plan 05 M2 security: response files (`Directory.Build.rsp`) change how `dotnet build` runs; GATE003 and change-guard report a change of them, and the build step does not pass `-noAutoResponse`, because repositories need them.
 - Plan 05 M2, for the README (M6): `--accept-gate-change` is for a person only, and CI has to give `--since` itself.
+- Plan 05 M2 security, to do first in M3: `--accept-gate-change` hides why the check of the gate's own files could not run (Cli.fs); show it, and keep errors of git as errors.
+- Plan 05 M2 security, to do first in M3: guarded files in subdirectories that git ignores are not reported (GateFiles.fs).
+- Plan 05 M2 security, to do first in M3: nothing checks that the log of the build is from this build. A program that was left running could put another one there, which hides warnings; errors still fail the step.
 - Plan 05 M2 security: a program that a step leaves running can still write under `.gate` while later steps run (needs job objects or process groups, as in ADR-006).
 - Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
 - Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.
