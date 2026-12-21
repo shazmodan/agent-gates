@@ -22,7 +22,10 @@ let main (args: string list) : int =
         int exitCode
     // Stands in for `dotnet list package`, with the arguments that it gets.
     | "show" :: source :: exitCode :: "list" :: _ ->
-        Console.Out.Write(File.ReadAllText source)
+        Console.Out.Write(
+            File.ReadAllText(source).Replace("{root}", Directory.GetCurrentDirectory().Replace('\\', '/'))
+        )
+
         int exitCode
     // Stands in for change-guard, with the arguments that it gets.
     | "guard" :: source :: exitCode :: rest ->

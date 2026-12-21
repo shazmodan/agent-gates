@@ -29,6 +29,9 @@ let document (id: string) : string option =
         use stream =
             Assembly.GetExecutingAssembly().GetManifestResourceStream $"gate-rules/{known}"
 
+        if isNull stream then
+            invalidOp $"there is no document for {known}"
+
         use reader = new StreamReader(stream)
         reader.ReadToEnd().ReplaceLineEndings "\n")
 

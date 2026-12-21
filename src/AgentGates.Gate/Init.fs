@@ -159,6 +159,8 @@ let private ignoreOutput (root: string) : Result<bool, string> =
 
     if not (isNull file.LinkTarget) then
         Error ".gitignore is a symbolic link"
+    elif file.Exists && file.Length > 1_000_000L then
+        Error ".gitignore is too large"
     else
         let text =
             if file.Exists && file.Length > 0L then

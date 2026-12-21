@@ -4,7 +4,7 @@ Severity: error for high and critical, warning for others
 
 ## What it detects
 
-A package with a published advisory, from `dotnet list package --vulnerable --include-transitive`. It is new when the change added the package or changed its version in a project file, `*.props` or `*.targets`, and old otherwise. A package that comes with others is new when the change touched any package that the project can use.
+A package with a published advisory, from `dotnet list package --vulnerable --include-transitive`. The gate also looks at the base. A package is new when fewer projects had it there in this version, whatever the change did to get it. Without the base, every one counts as new.
 
 ## Why it matters
 

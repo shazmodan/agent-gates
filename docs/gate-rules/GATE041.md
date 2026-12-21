@@ -1,6 +1,6 @@
 # GATE041 — Audit of packages not complete
 
-Severity: note
+Severity: warning
 
 ## What it detects
 

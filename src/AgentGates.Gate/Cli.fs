@@ -220,7 +220,7 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
             step
     | Builtin Test -> runTests plan coverages step
     | Builtin DiffCoverage -> async.Return(runDiffCoverage plan coverages step)
-    | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Repo plan.BaseSha plan.Config.Solution step
+    | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Root plan.Config.Solution step
 
 /// Runs a step in the working tree of the base.
 let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
@@ -230,6 +230,7 @@ let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<Ste
     | Command command -> CommandStep.run root step command
     | Builtin Build -> BuildStep.run root plan.Config.Solution step
     | Builtin Builtin.Format -> FormatStep.run tree plan.Config.Solution step
+    | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed root plan.Config.Solution step
     | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])
 
 type private Baselines = Map<string, Baseline.StepBaseline>
@@ -267,17 +268,33 @@ let private findBaselines
                         Ok(Some(found |> Map.map (fun _ baseline -> baseline |> Result.map (List.map follow))))
     }
 
+let private isAudit (plan: Plan) (id: string) =
+    plan.Steps
+    |> List.exists (fun step -> step.Id = id && step.Work = Builtin NugetAudit)
+
 let private describeClassification (plan: Plan) (baselines: Baselines option) : string =
+    let isCompared id =
+        match baselines |> Option.bind (Map.tryFind id) with
+        | Some(Ok _) -> true
+        | _ -> false
+
+    let notCompared = plan.Steps |> List.map _.Id |> List.filter (isCompared >> not)
+
+    let everything = notCompared |> List.filter (isAudit plan) |> Report.everythingIsNew
+
     match baselines with
-    | None -> Report.withoutBaseline
+    | None -> Report.withoutBaseline + everything
     | Some baselines ->
         let byLines =
             plan.Steps
             |> List.filter (fun step ->
                 match step.Work with
-                | Command command -> command.Sarif.IsSome && not (baselines.ContainsKey step.Id)
+                | Command command -> command.Sarif.IsSome
+                | Builtin Build
+                | Builtin Builtin.Format -> true
                 | Builtin _ -> false)
             |> List.map _.Id
+            |> List.filter (isCompared >> not)
 
         let failures =
             baselines
@@ -287,7 +304,7 @@ let private describeClassification (plan: Plan) (baselines: Baselines option) : 
                 | Ok _ -> None
                 | Error reason -> Some(id, reason))
 
-        Report.withBaseline byLines failures
+        Report.withBaseline byLines failures + everything
 
 let private resolveOutput root path =
     OutputFile.resolve root path
@@ -418,12 +435,9 @@ let private runSteps
                 Findings =
                     results
                     |> Report.classifyAll (fun step findings ->
-                        let isAudit =
-                            plan.Steps |> List.exists (fun s -> s.Id = step && s.Work = Builtin NugetAudit)
-
                         match baselines |> Option.bind (Map.tryFind step) with
-                        | _ when isAudit -> findings |> List.map (fun f -> f, NugetAuditStep.classOf f)
                         | Some(Ok before) -> Classify.byBaseline plan.Changes before findings
+                        | _ when isAudit plan step -> findings |> List.map (fun f -> f, Classify.New)
                         | Some(Error _)
                         | None -> findings |> List.map (fun f -> f, Classify.byLines plan.Changes f))
                     |> List.map (Report.redactPlace redact)
@@ -470,39 +484,46 @@ type Host =
 /// Runs a command that is not the gate itself.
 let private runCommand (host: Host) directory (out: TextWriter) (args: ParseResults<Arguments>) =
     async {
-        match! Git.openRepo directory with
-        | Error e -> return Error(Git.describe e)
-        | Ok repo ->
-            let root = Git.repoRoot repo
+        match args.TryGetResult Explain |> Option.bind Hints.document with
+        // It needs no repository.
+        | Some text ->
+            out.Write text
+            return Ok 0
+        | None ->
 
-            match args.TryGetResult Explain, args.TryGetResult Init with
-            | Some id, _ ->
-                let! text = Explain.run ChangeGuardStep.installed root id
+            match! Git.openRepo directory with
+            | Error e -> return Error(Git.describe e)
+            | Ok repo ->
+                let root = Git.repoRoot repo
 
-                return
-                    text
-                    |> Result.map (fun text ->
-                        for line in AgentGates.Core.Text.splitLines (text.TrimEnd()) do
-                            out.Write(AgentGates.Core.Text.sanitizeForTerminal line + "\n")
+                match args.TryGetResult Explain, args.TryGetResult Init with
+                | Some id, _ ->
+                    let! text = Explain.run ChangeGuardStep.installed root id
 
-                        0)
-            | None, Some options ->
-                let! lines =
-                    Init.run (Tools.find root) repo (options.TryGetResult Solution) (options.Contains Force)
+                    return
+                        text
+                        |> Result.map (fun text ->
+                            for line in AgentGates.Core.Text.splitLines (text.TrimEnd()) do
+                                out.Write(AgentGates.Core.Text.sanitizeForTerminal line + "\n")
 
-                return
-                    lines
-                    |> Result.map (fun lines ->
-                        for line in lines do
-                            out.Write(AgentGates.Core.Text.sanitizeForTerminal line + "\n")
+                            0)
+                | None, Some options ->
+                    let! lines =
+                        Init.run (Tools.find root) repo (options.TryGetResult Solution) (options.Contains Force)
 
-                        0)
-            | None, None ->
-                let config = readConfig root (args.TryGetResult Config) |> Result.map fst
-                let! checks = Doctor.run (Tools.find root) host.CacheDirectory repo config
-                let text, isGood = Doctor.report checks
-                out.Write text
-                return Ok(if isGood then 0 else 2)
+                    return
+                        lines
+                        |> Result.map (fun lines ->
+                            for line in lines do
+                                out.Write(AgentGates.Core.Text.sanitizeForTerminal line + "\n")
+
+                            0)
+                | None, None ->
+                    let config = readConfig root (args.TryGetResult Config) |> Result.map fst
+                    let! checks = Doctor.run (Tools.find root) host.CacheDirectory repo config
+                    let text, isGood = Doctor.report checks
+                    out.Write text
+                    return Ok(if isGood then 0 else 2)
     }
 
 /// Looks at the base first, so that no code of the change ran before.

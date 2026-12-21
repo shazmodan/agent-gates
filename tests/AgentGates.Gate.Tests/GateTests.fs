@@ -589,10 +589,10 @@ let gateTests =
                 use repo = changedWith []
 
                 let code, out, _ =
-                    runGate repo [ "{ \"id\": \"b\", \"builtin\": \"nuget-audit\" }" ] []
+                    runGate repo [ "{ \"id\": \"b\", \"builtin\": \"nuget-audit\" }" ] [ "--no-baseline" ]
 
                 Expect.equal code 1 "exit code"
-                Expect.stringContains out "step b failed: " "names it"
+                Expect.stringContains out "step b failed: dotnet list package" "names it"
 
             testCase "--output writes the report, and .gate/last.sarif is always there but not in git"
             <| fun () ->

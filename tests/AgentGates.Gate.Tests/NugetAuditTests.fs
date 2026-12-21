@@ -3,8 +3,6 @@ module AgentGates.Gate.Tests.NugetAuditTests
 
 open System
 open System.IO
-open System.Text.Json
-open System.Threading
 open Expecto
 open AgentGates.Core
 open AgentGates.Core.Findings
@@ -20,200 +18,57 @@ let private advisory = "https://github.com/advisories/GHSA-5crp-9r3c-p9vr"
 let private packageJson id version severity =
     $"{{ \"id\": \"{id}\", \"resolvedVersion\": \"{version}\", \"vulnerabilities\": [ {{ \"severity\": \"{severity}\", \"advisoryurl\": \"{advisory}\" }} ] }}"
 
-/// As `dotnet list package --vulnerable --include-transitive --format json` writes it.
-let private reportJson (project: string) (direct: string list) (transitive: string list) =
+let private projectJson (project: string) (direct: string list) (transitive: string list) =
     let list items = String.concat ", " items
-    let project = project.Replace('\\', '/')
 
     let framework name =
         $"{{ \"framework\": \"{name}\", \"topLevelPackages\": [ {list direct} ], \"transitivePackages\": [ {list transitive} ] }}"
 
     let frameworks = list [ framework "net8.0"; framework "net10.0" ]
+    $"{{ \"path\": \"{project}\", \"frameworks\": [ {frameworks} ] }}"
+
+/// As `dotnet list package --vulnerable --include-transitive --format json` writes it.
+let private reportJson (projects: string list) =
+    let projects = String.concat ", " projects
 
     "{ \"version\": 1, \"parameters\": \"--vulnerable --include-transitive\", \"sources\": [], "
-    + $"\"projects\": [ {{ \"path\": \"{project}\", \"frameworks\": [ {frameworks} ] }} ] }}"
+    + $"\"projects\": [ {projects} ] }}"
 
 let private problemJson level =
     $"{{ \"version\": 1, \"problems\": [ {{ \"text\": \"something\", \"level\": \"{level}\" }} ], \"projects\": [ {{ \"path\": \"/r/a.csproj\" }} ] }}"
 
-let private project (items: string) =
-    $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>{items}</ItemGroup></Project>"
+let private readTests =
+    testCase "the output of dotnet"
+    <| fun () ->
+        let json =
+            reportJson
+                [
+                    projectJson "/r/a.csproj" [ packageJson "X" "1.0" "High" ] [ packageJson "Y" "2.0" "Low" ]
+                ]
 
-let private reference id version =
-    $"<PackageReference Include=\"{id}\" Version=\"{version}\" />"
+        let report = Expect.wantOk (readReport json) "read"
 
-let private read xml =
-    Expect.wantOk (readProject xml) "a project file"
+        Expect.equal
+            (report.Packages
+             |> List.map (fun p -> p.Project, p.Id, p.Version, p.IsTransitive, p.Severity))
+            [
+                "/r/a.csproj", "X", "1.0", false, "High"
+                "/r/a.csproj", "Y", "2.0", true, "Low"
+            ]
+            "once for two frameworks"
 
-let private changed path before after : ProjectChange =
-    {
-        Path = path
-        Before = before |> Option.map (project >> readProject)
-        After = after |> Option.map (project >> readProject)
-    }
+        Expect.equal report.Projects 1 "one project"
 
-let private package id : Vulnerable =
-    {
-        Project = ""
-        Id = id
-        Version = "1.0.0"
-        IsTransitive = false
-        Severity = "High"
-        Url = advisory
-    }
+        let ofProblem level =
+            let report = Expect.wantOk (readReport (problemJson level)) "read"
+            report.Errors, report.Warnings
 
-let private isNewIn changes project id =
-    isNew (introduced changes []) (Some project) (package id)
+        Expect.equal (ofProblem "error") ([ "something" ], []) "an error"
+        Expect.equal (ofProblem "other") ([ "something" ], []) "not known"
+        Expect.equal (ofProblem "warning") ([], [ "something" ]) "a warning"
 
-let private pureTests =
-    testList
-        "What the change brought"
-        [
-            testCase "the output of dotnet"
-            <| fun () ->
-                let report =
-                    reportJson "/r/a.csproj" [ packageJson "X" "1.0" "High" ] [ packageJson "Y" "2.0" "Low" ]
-                    |> readReport
-                    |> fun r -> Expect.wantOk r "read"
-
-                Expect.equal
-                    (report.Packages
-                     |> List.map (fun p -> p.Project, p.Id, p.Version, p.IsTransitive, p.Severity))
-                    [
-                        "/r/a.csproj", "X", "1.0", false, "High"
-                        "/r/a.csproj", "Y", "2.0", true, "Low"
-                    ]
-                    "once for two frameworks"
-
-                Expect.equal report.Projects 1 "one project"
-
-                let ofProblem level =
-                    Expect.wantOk (readReport (problemJson level)) "read"
-
-                Expect.equal ((ofProblem "error").Errors, (ofProblem "error").Warnings) ([ "something" ], []) "an error"
-
-                Expect.equal
-                    ((ofProblem "warning").Errors, (ofProblem "warning").Warnings)
-                    ([], [ "something" ])
-                    "a warning"
-
-                for text in [ ""; "Restore failed"; "[]"; "{ \"projects\": 1 }" ] do
-                    Expect.isError (readReport text) text
-
-            testCase "packages in a project file"
-            <| fun () ->
-                let xml =
-                    project
-                        "<PackageReference Include=\"A; B\"><Version> 1.0 </Version><PrivateAssets>all</PrivateAssets></PackageReference>
-                         <PackageVersion Update=\"C\" Version=\"$(CVersion)\" /><PackageReference Include=\"D\" VersionOverride=\"2\" />"
-
-                Expect.equal
-                    (read xml).Packages
-                    [
-                        "a", None
-                        "a", Some "1.0"
-                        "b", None
-                        "b", Some "1.0"
-                        "c", Some "$(CVersion)"
-                        "d", None
-                        "d", Some "2"
-                    ]
-                    "all of them"
-
-                let old =
-                    "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"><PropertyGroup><CVersion>1</CVersion></PropertyGroup></Project>"
-
-                Expect.equal (read old).Values [ "cversion", "1" ] "with a namespace"
-                Expect.isError (readProject "<Project>") "not valid"
-
-            testCase "a new reference and a new version are new"
-            <| fun () ->
-                let x, x2 = reference "X" "1.0", reference "X" "2.0"
-                Expect.isTrue (isNewIn [ changed "a.csproj" (Some "") (Some x) ] "a.csproj" "X") "added"
-                Expect.isTrue (isNewIn [ changed "a.csproj" None (Some x) ] "a.csproj" "x") "a new project"
-                Expect.isTrue (isNewIn [ changed "a.csproj" (Some x2) (Some x) ] "a.csproj" "X") "another version"
-
-                Expect.isFalse
-                    (isNewIn [ changed "a.csproj" (Some x) (Some(x + reference "Y" "1")) ] "a.csproj" "X")
-                    "old"
-
-                Expect.isFalse (isNewIn [ changed "a.csproj" (Some "") (Some x) ] "b.csproj" "X") "of another project"
-                Expect.isFalse (isNewIn [] "a.csproj" "X") "no change"
-
-            testCase "a version that moves to a central file is not new"
-            <| fun () ->
-                let central version =
-                    $"<PackageVersion Include=\"X\" Version=\"{version}\" />"
-
-                let move version =
-                    [
-                        changed "a.csproj" (Some(reference "X" "1.0")) (Some "<PackageReference Include=\"X\" />")
-                        changed "Directory.Packages.props" None (Some(central version))
-                    ]
-
-                Expect.isFalse (isNewIn (move "1.0") "a.csproj" "X") "moved"
-                Expect.isTrue (isNewIn (move "0.9") "a.csproj" "X") "and changed"
-
-                let changedCentral =
-                    [
-                        changed "Directory.Packages.props" (Some(central "2.0")) (Some(central "1.0"))
-                    ]
-
-                Expect.isTrue (isNewIn changedCentral "a.csproj" "X") "for every project"
-
-                let used =
-                    [
-                        changed "Directory.Packages.props" (Some(central "1.0")) (Some(central "1.0" + "<!-- -->"))
-                        changed "a.csproj" (Some "") (Some "<PackageReference Include=\"X\" />")
-                    ]
-
-                Expect.isTrue (isNewIn used "a.csproj" "X") "a new use of a known version"
-
-            testCase "a version that is taken away is a change of the version"
-            <| fun () ->
-                let before = "<PackageReference Include=\"X\" VersionOverride=\"2.0\" />"
-                let after = "<PackageReference Include=\"X\" />"
-                Expect.isTrue (isNewIn [ changed "a.csproj" (Some before) (Some after) ] "a.csproj" "X") "removed"
-
-            testCase "a version in a property"
-            <| fun () ->
-                let values version =
-                    $"<Project><PropertyGroup><XVersion>{version}</XVersion></PropertyGroup></Project>"
-
-                let change =
-                    {
-                        Path = "Directory.Build.props"
-                        Before = Some(readProject (values "2"))
-                        After = Some(readProject (values "1"))
-                    }
-
-                let now =
-                    [ "a.csproj", read (project (reference "X" "$(xversion)" + reference "Y" "1")) ]
-
-                let found = introduced [ change ] now
-                Expect.isTrue (isNew found (Some "a.csproj") (package "X")) "through the property"
-                Expect.isFalse (isNew found (Some "a.csproj") (package "Y")) "another one"
-
-            testCase "a transitive package is new when the project got any package"
-            <| fun () ->
-                let changes = [ changed "a.csproj" (Some "") (Some(reference "X" "1")) ]
-                let transitive = { package "Z" with IsTransitive = true }
-
-                let isNew project =
-                    isNew (introduced changes []) (Some project) transitive
-
-                Expect.isTrue (isNew "a.csproj") "it can come with X"
-                Expect.isFalse (isNew "b.csproj") "another project"
-
-            testCase "a project file that cannot be read makes everything new"
-            <| fun () ->
-                let change =
-                    { changed "a.props" None None with
-                        After = Some(Error "broken")
-                    }
-
-                Expect.isTrue (isNewIn [ change ] "b.csproj" "X") "nobody knows"
-        ]
+        for text in [ ""; "Restore failed"; "[]"; "{ \"projects\": 1 }" ] do
+            Expect.isError (readReport text) text
 
 let private step: Step =
     {
@@ -226,19 +81,49 @@ let private step: Step =
         Threshold = None
     }
 
-/// Runs the step with a program that writes the given text.
-let private audit (repo: FixtureRepo) (json: string) exitCode : StepResult =
-    let directory = tempDirectory "agent-gates-audit"
+/// Runs the step in a working tree. `dotnet` says what the file `audit.json` in it has.
+let private audit (exitCode: int) (root: string) : Async<StepResult> =
+    NugetAuditStep.run (Helper.command [ "show"; "audit.json"; string exitCode ]) root (Some "a.csproj") step
+
+/// Runs the step on the base and on the change, as the gate does.
+let private compare (repo: FixtureRepo) : (string * FindingClass) list =
+    let directory = tempDirectory "agent-gates-cache"
 
     try
-        let file = Path.Combine(directory, "report.json")
-        File.WriteAllText(file, json)
         let sha = (repo.Git [ "rev-parse"; "HEAD" ]).Trim()
 
-        NugetAuditStep.run (Helper.command [ "show"; file; string exitCode ]) (repo.Open()) sha (Some "a.csproj") step
-        |> Async.RunSynchronously
+        let setting: Baseline.Setting =
+            {
+                Directory = directory
+                Repo = repo.Open()
+                BaseSha = sha
+                ConfigText = ""
+                Refresh = false
+                RunStep = fun tree _ -> audit 0 (Git.repoRoot tree)
+            }
+
+        let baselines = Baseline.run setting [ step ] |> Async.RunSynchronously
+
+        let found = Expect.wantOk baselines "a baseline"
+        let before = Expect.wantOk (found["audit"]) "it ran on the base"
+
+        let now = audit 0 repo.Root |> Async.RunSynchronously
+        Expect.equal now.Outcome Finished "it ran"
+
+        let diff = Git.unifiedDiff (repo.Open()) sha None [] |> Async.RunSynchronously
+
+        let diff = Expect.wantOk (Diff.parse (Expect.wantOk diff "a diff")) "parsed"
+
+        byBaseline (changesOf false diff []) before now.Findings
+        |> List.map (fun (finding, findingClass) ->
+            (finding.Location |> Option.map _.Path |> Option.defaultValue ""), findingClass)
     finally
-        deleteTree directory
+        deleteTreeWithRetry directory
+
+let private x = packageJson "Newtonsoft.Json" "12.0.1" "High"
+
+let private inTree name direct transitive =
+    projectJson ("{root}/" + name) direct transitive
 
 let private stepTests =
     testList
@@ -246,71 +131,125 @@ let private stepTests =
         [
             testCase "a vulnerability is a regression only when the change added the reference"
             <| fun () ->
-                let x = reference "Newtonsoft.Json" "12.0.1"
+                let before = [ inTree "a.csproj" [] []; inTree "b.csproj" [ x ] [] ]
 
                 use repo =
-                    FixtureRepo.CreateFrom [ "a.csproj", project ""; "src/b.csproj", project x ]
+                    FixtureRepo.CreateFrom [ "audit.json", reportJson before; "a.csproj", "old"; "b.csproj", "old" ]
 
-                repo.Write("a.csproj", project x)
+                Expect.equal (compare repo) [ "b.csproj", Legacy ] "it was there"
+                repo.Write("a.csproj", "new")
+                repo.Write("audit.json", reportJson [ inTree "a.csproj" [ x ] []; inTree "b.csproj" [ x ] [] ])
 
-                let run path =
-                    let json =
-                        reportJson (Path.Combine(repo.Root, path)) [ packageJson "Newtonsoft.Json" "12.0.1" "High" ] []
+                Expect.equal
+                    (compare repo |> List.sort)
+                    [ "a.csproj", New; "b.csproj", Legacy ]
+                    "the project that changed has the new one"
 
-                    let result = audit repo json 0
-                    Expect.equal result.Outcome Finished "it ran"
-                    let found = List.exactlyOne result.Findings
-                    Expect.equal found.Location.Value.Path path "where"
-                    Expect.equal (found.RuleId, found.Severity) ("GATE040", Severity.Error) "what"
+            testCase "another version, and a package that comes with others"
+            <| fun () ->
+                let y version = packageJson "Y" version "Low"
 
-                    Expect.stringContains
-                        found.Message
-                        $"Newtonsoft.Json 12.0.1 has a known vulnerability (high): {advisory}"
-                        "message"
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "audit.json", reportJson [ inTree "a.csproj" [ y "1.0" ] [] ]
+                            "a.csproj", ""
+                        ]
 
-                    let findingClass = NugetAuditStep.classOf found
-                    findingClass, isRegression findingClass found
+                repo.Write("audit.json", reportJson [ inTree "a.csproj" [ y "1.1" ] [ x ] ])
 
-                Expect.equal (run "a.csproj") (New, true) "added"
-                Expect.equal (run "src/b.csproj") (Legacy, false) "it was there"
-                repo.Commit "added" |> ignore
-                Expect.equal (run "a.csproj") (Legacy, false) "no change"
-                // Not known to git yet.
-                repo.Write("c.csproj", project x)
-                Expect.equal (run "c.csproj") (New, true) "a new file"
+                Expect.equal
+                    (compare repo |> List.map snd |> List.sort)
+                    [ New; New; Fixed ]
+                    "found in the result, whatever the project files look like"
 
             testCase "a renamed project brings nothing"
             <| fun () ->
-                let x =
-                    reference "X" "1.0"
-                    + String.replicate 20 "<PackageReference Include=\"Y\" Version=\"1\" />"
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "audit.json", reportJson [ inTree "a.csproj" [ x ] [] ]
+                            "a.csproj", "some text"
+                        ]
 
-                use repo = FixtureRepo.CreateFrom [ "a.csproj", project x ]
                 repo.Git [ "mv"; "a.csproj"; "b.csproj" ] |> ignore
+                repo.Write("audit.json", reportJson [ inTree "b.csproj" [ x ] [] ])
+                Expect.equal (compare repo) [ "b.csproj", Legacy ] "old"
 
-                let result =
-                    audit repo (reportJson (Path.Combine(repo.Root, "b.csproj")) [ packageJson "X" "1.0" "Low" ] []) 0
+            testCase "what a finding says"
+            <| fun () ->
+                let json =
+                    reportJson [ inTree "src/a.csproj" [ x ] [ packageJson "Y" "2.0" "Moderate" ] ]
 
-                let found = List.exactlyOne result.Findings
-                Expect.equal (NugetAuditStep.classOf found, found.Severity) (Legacy, Severity.Warning) "old"
+                use repo = FixtureRepo.CreateFrom [ "audit.json", json; "src/a.csproj", "" ]
+                let result = audit 0 repo.Root |> Async.RunSynchronously
+
+                Expect.equal
+                    (result.Findings
+                     |> List.map (fun f -> f.RuleId, f.Severity, f.Location.Value.Path, f.Message))
+                    [
+                        ("GATE040",
+                         Severity.Error,
+                         "src/a.csproj",
+                         $"package Newtonsoft.Json 12.0.1 has a known vulnerability (high): {advisory}")
+                        ("GATE040",
+                         Severity.Warning,
+                         "src/a.csproj",
+                         $"package Y 2.0, which comes with another package, has a known vulnerability (moderate): {advisory}")
+                    ]
+                    "both"
 
             testCase "an audit that is not complete is no clean result"
             <| fun () ->
-                use repo = FixtureRepo.CreateFrom [ "a.csproj", project "" ]
+                use repo = FixtureRepo.CreateFrom [ "a.csproj", "" ]
+
+                let run json code =
+                    repo.Write("audit.json", json)
+                    audit code repo.Root |> Async.RunSynchronously
 
                 let outcome json code =
-                    match (audit repo json code).Outcome with
+                    match (run json code).Outcome with
                     | Failed(reason, output) -> reason + String.concat "" output
                     | other -> failtest $"{other}"
 
                 Expect.stringContains (outcome (problemJson "error") 0) "something" "an error"
                 Expect.stringContains (outcome "{ \"projects\": [] }" 0) "no project" "nothing"
-                Expect.stringContains (outcome (reportJson "/x" [] []) 1) "exit code 1" "exit code"
-                Expect.stringContains (outcome "Restore failed" 1) "could not read" "no JSON"
-                let warned = audit repo (problemJson "warning") 0
-                let note = List.exactlyOne warned.Findings
-                Expect.equal (note.RuleId, note.Severity) ("GATE041", Severity.Note) "a note"
+                Expect.stringContains (outcome (reportJson [ projectJson "/x" [] [] ]) 1) "exit code 1" "exit code"
+                Expect.stringContains (outcome "Restore failed" 0) "could not read" "no JSON"
+
+                let warned = List.exactlyOne (run (problemJson "warning") 0).Findings
+                Expect.equal warned.RuleId "GATE041" "a finding"
+                Expect.isTrue (isRegression New warned) "a change that brings it does not pass"
+
+                repo.Write("audit.json", reportJson [ projectJson "/x" [] [] ])
+                repo.Commit "clean" |> ignore
+                repo.Write("audit.json", problemJson "warning")
+                Expect.equal (compare repo) [ "", New ] "brought by the change"
+                repo.Commit "warned" |> ignore
+                Expect.equal (compare repo) [ "", Legacy ] "there before"
+
+            testCase "the report says when nothing was compared"
+            <| fun () ->
+                let config =
+                    "{ \"steps\": [ { \"id\": \"audit\", \"builtin\": \"nuget-audit\", \"modes\": [ \"fast\" ] } ] }"
+
+                use repo = FixtureRepo.CreateFrom [ "gate.json", config ]
+                use out = new StringWriter()
+                use err = new StringWriter()
+                let args = [| "--since"; "HEAD"; "--no-baseline" |]
+
+                let host: Cli.Host =
+                    {
+                        CacheDirectory = Error "not used"
+                        StepSummary = None
+                    }
+
+                // There is no project, so the step fails without the network.
+                let code = Cli.runWith host repo.Root Threading.CancellationToken.None out err args
+
+                Expect.equal code 1 "failed"
+                Expect.stringContains (out.ToString()) "every finding counts as new for audit" "said"
         ]
 
 [<Tests>]
-let tests = testList "Audit of packages" [ pureTests; stepTests ]
+let tests = testList "Audit of packages" [ readTests; stepTests ]

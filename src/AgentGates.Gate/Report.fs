@@ -187,8 +187,16 @@ let private notice =
 /// How old findings are known when no step has a baseline.
 let withoutBaseline = "no baseline: only findings on changed lines count as new"
 
-/// How old findings are known when steps ran on the base. `byLines` has the other steps with findings that can be
-/// old, and `failures` those that could not run there, with the reason.
+/// For steps whose findings have no line. Without the base, nothing tells whether they are old.
+let everythingIsNew (steps: string list) : string =
+    if steps.IsEmpty then
+        ""
+    else
+        let steps = String.concat ", " steps
+        $"; every finding counts as new for {steps}"
+
+/// How old findings are known when steps ran on the base. `byLines` has the steps with findings that can be
+/// old but were not compared, and `failures` those that could not run there, with the reason.
 let withBaseline (byLines: string list) (failures: (string * string) list) : string =
     [
         "compared with the base"
@@ -196,8 +204,8 @@ let withBaseline (byLines: string list) (failures: (string * string) list) : str
         for step, reason in failures do
             $"'{step}' could not run on the base ({shorten maxFixLength reason})"
 
-        if not (byLines.IsEmpty && failures.IsEmpty) then
-            let steps = byLines @ List.map fst failures |> String.concat ", "
+        if not byLines.IsEmpty then
+            let steps = String.concat ", " byLines
             $"only findings on changed lines count as new for {steps}"
     ]
     |> String.concat "; "

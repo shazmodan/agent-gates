@@ -445,7 +445,7 @@ let private worktreeTests =
                         Builtin Test, false
                         Builtin DiffCoverage, false
                         Builtin ChangeGuard, false
-                        Builtin NugetAudit, false
+                        Builtin NugetAudit, true
                         command true, true
                         command false, false
                     ] do
