@@ -1,5 +1,22 @@
 # Decisions
 
+## ADR-025 — Spikes for fsmutate (2026-12-21)
+Context: plan 04 M0. Tried on Windows with the fixture Calc; `RuntimeTests` repeats the parts about the test runners on both systems.
+Decision:
+- **Projects are read with `dotnet msbuild -getItem:Compile -getProperty:…`, not with Ionide.ProjInfo.** Ionide.ProjInfo 0.76.0 loads the MSBuild of the SDK into its own process. On .NET 8 with the SDK 10.0.4xx it ends with `FileNotFoundException: System.Runtime, Version=10.0.0.0`, and on .NET 10 with an SDK 11 with the same for 11.0.0.0: it needs a runtime as new as the SDK, and the tool also runs on .NET 8. `-getItem` gives the same files in the same order, with the SDK that builds, without a restore.
+- Variables of the environment reach the code under test with `dotnet <Tests>.dll`, and with `dotnet test` for Expecto and xUnit (testhost).
+- `ProcessExit` fires with all three, so what was reached is written then. A test process that is killed writes nothing; the run for the reachability is one that has to pass, so that is an error.
+- F# runs the `do` of a file of a library only when a value of that file is used. `active` has to read one (`activeId`), as the module of the plan does.
+- Four runs of `dotnet test --no-build` at the same time on the same output gave the right results. Workers need no copy of the output.
+- F# errors have the file and the range in the binlog (the step `build` of the gate reads them already). A mutant can also cause an error in the original expression, after the mutated one: with `(if … then ("a" - b) else ("a" + b))` both operators are reported, because the first decides the type. The rollback therefore looks at the whole inserted expression.
+- `mutation-testing-report-schema` 3 of npm describes reports with `schemaVersion` 1 or 2. Required are `schemaVersion`, `thresholds` and `files`; of a file `language`, `source` and `mutants`; of a mutant `id`, `location`, `mutatorName` and `status`.
+- Reading a project runs code of the repository (its props and targets). It therefore happens only in the temporary copy, also for `--dry-run`, and the copy has the rules of section 4 (no links that lead out, no `.git`), with a timeout and the end of the whole process tree.
+- Still required, whatever the spikes use: the names `FSMUTATE_ACTIVE` and `FSMUTATE_COVERAGE`, a coverage file in the directory of fsmutate, and a control module that refuses other places than the one for temporary files.
+- Workers share the output of the build. Tests that write there can disturb each other, as they can with any parallel run; the README has to say so, with `--concurrency 1`. A run that fsmutate itself stops, other than for its timeout, has no status: it is an error of the tool.
+- Tests repeat the parts about the runners and the project. The errors in the binlog get theirs with the rollback (M2), and the schema with the report (M4).
+- `dotnet <Tests>.dll` takes 0.6 s for the fixture and `dotnet test` 3.8 s.
+Consequences: no dependency on Ionide.ProjInfo. `-getItem` needs an SDK of 8.0.100 or later. Deviation from plan: yes (04, section 3, project loading).
+
 ## ADR-024 — Floorplan in the gate (2026-12-21)
 Context: plan 03 M7. The behaviour of Floorplan 0.1.0 was tried from its repository.
 Decision:

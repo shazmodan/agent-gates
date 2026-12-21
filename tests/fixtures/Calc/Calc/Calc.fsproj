@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="Rules.fs" />
+    <Compile Include="Loops.fs" />
+  </ItemGroup>
+</Project>

@@ -16,5 +16,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgentGates.ChangeGuard\AgentGates.ChangeGuard.fsproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="..\..\src\AgentGates.Gate\AgentGates.Gate.fsproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
+    <ProjectReference Include="..\..\src\AgentGates.FsMutate\AgentGates.FsMutate.fsproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 </Project>

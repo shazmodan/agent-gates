@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M0 — Scaffolding and spikes
-Status: not started
+Milestone: plan 04 M0 — Scaffolding and spikes (branch feature/fsmutate-m0-scaffolding)
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -96,6 +96,18 @@ Status: not started
 - [x] M7 — Step `floorplan-diff` (merged 2026-12-21; reviewer and security approved in round 2)
   - [x] T7.1 The step (ADR-024)
   - [x] T7.2 `gate init`, `gate doctor`, hints
+
+## Plan 04 — fsmutate
+- [ ] M0 — Scaffolding and spikes
+  - [x] T0.1 Projects, packaging, `--help`, `--version`, plan in docs/plan.md
+  - [x] T0.2 Fixture Calc with Expecto and xUnit tests
+  - [x] T0.3 Spikes (ADR-025)
+- [ ] M1 — Discovery and mutators
+- [ ] M2 — Schemata, workspace and build
+- [ ] M3 — Test execution
+- [ ] M4 — `--since`, scoring, outputs, threshold
+- [ ] M5 — Docs, dogfooding, release prep
+- [ ] M6 — Gate runner integration
 
 ## Follow-ups (non-blocking review findings, ideas)
 - change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).

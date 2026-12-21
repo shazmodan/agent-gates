@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <RollForward>Major</RollForward>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>fsmutate</ToolCommandName>
+    <PackageId>AgentGates.FsMutate</PackageId>
+    <Description>Mutation testing for F#: makes small bugs in the code and reports those that no test finds.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <MinVerTagPrefix>fsmutate-v</MinVerTagPrefix>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Cli.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Argu" />
+    <PackageReference Include="MinVer" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AgentGates.Core\AgentGates.Core.fsproj" />
+  </ItemGroup>
+</Project>
