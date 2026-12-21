@@ -7,7 +7,7 @@ error arch A1 src/Å.cs:12:5: a "quoted" <new> error next
 step licenses failed: 'x' ended with exit code 3
     first line
     second line
-3 regressions, 2 legacy, 1 notes
+3 regressions, 2 legacy, 1 notes, 0 fixed
 1 of the legacy findings name a place that is not in the repository
 
 arch          1.2 s  done

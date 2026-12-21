@@ -127,11 +127,12 @@ let private withDiffHardening (args: string list) =
 /// Longest stderr kept in a GitFailed error.
 let private maxErrorText = 4096
 
-let private runIn (workDir: string) (extra: string list) (args: string list) =
+let private runFor (timeout: TimeSpan) (workDir: string) (extra: string list) (args: string list) =
     async {
         let spec =
             { Process.spec "git" (baseArgs () @ extra @ withDiffHardening args) workDir with
                 Environment = environment
+                Timeout = timeout
             }
 
         match! Process.run spec with
@@ -144,6 +145,9 @@ let private runIn (workDir: string) (extra: string list) (args: string list) =
                     }
         | Ok r -> return Ok r
     }
+
+let private runIn (workDir: string) (extra: string list) (args: string list) =
+    runFor (TimeSpan.FromSeconds 60.0) workDir extra args
 
 let private commandName (args: string list) =
     args |> List.tryHead |> Option.defaultValue ""
@@ -182,6 +186,46 @@ let private filterDriverNames (configOutput: string) =
             None)
     |> List.distinct
 
+/// The settings for line endings and long paths that Git for Windows has in its system configuration, which is
+/// skipped otherwise. Without them every line of a file that was checked out with CRLF looks changed, and another
+/// working tree would have other line endings. `configOutput` has those of the user and the repository, which win.
+let private machineSettings (root: string) (configOutput: string) : Async<string list> =
+    async {
+        if not (OperatingSystem.IsWindows()) then
+            return []
+        else
+            let read (output: string) =
+                output.Split('\000', StringSplitOptions.RemoveEmptyEntries)
+                |> List.ofArray
+                |> List.choose (fun record ->
+                    match record.Split('\n', 2) with
+                    | [| key; value |] when key.StartsWith("core.", StringComparison.Ordinal) -> Some(key, value)
+                    | _ -> None)
+
+            let chosen = read configOutput |> List.map fst |> set
+
+            match!
+                runIn
+                    root
+                    []
+                    [
+                        "config"
+                        "--system"
+                        "-z"
+                        "--get-regexp"
+                        @"^core\.(autocrlf|eol|longpaths)$"
+                    ]
+            with
+            | Ok found when found.ExitCode = 0 ->
+                return
+                    read found.StdOut
+                    |> List.filter (fun (key, _) -> not (chosen.Contains key))
+                    |> List.collect (fun (key, value) -> [ "-c"; $"{key}={value}" ])
+            // There is none.
+            | Ok _
+            | Error _ -> return []
+    }
+
 /// Discovers the repository containing `startDirectory` and prepares hardened access to it.
 /// Filter drivers configured for the repository (which git would run on working-tree files)
 /// are overridden with empty commands for every later call.
@@ -193,7 +237,17 @@ let openRepo (startDirectory: string) : Async<Result<Repo, GitError>> =
         | Ok r ->
             let root = Paths.canonicalRoot (r.StdOut.Trim())
 
-            match! runIn root [] [ "config"; "-z"; "--get-regexp"; @"^filter\." ] with
+            match!
+                runIn
+                    root
+                    []
+                    [
+                        "config"
+                        "-z"
+                        "--get-regexp"
+                        @"^(filter\.|core\.(autocrlf|eol|longpaths)$)"
+                    ]
+            with
             | Error e -> return Error e
             | Ok c when c.ExitCode <> 0 && c.ExitCode <> 1 -> return Error(GitFailed("config", c.ExitCode, c.StdErr))
             | Ok c ->
@@ -202,6 +256,8 @@ let openRepo (startDirectory: string) : Async<Result<Repo, GitError>> =
                 match names |> List.tryFind (fun n -> n.Contains '=' || n.Contains '\n') with
                 | Some n -> return Error(UnsafeConfig $"filter driver name cannot be neutralized: {n}")
                 | None ->
+                    let! ofMachine = machineSettings root c.StdOut
+
                     let hardening =
                         names
                         |> List.collect (fun n ->
@@ -215,6 +271,7 @@ let openRepo (startDirectory: string) : Async<Result<Repo, GitError>> =
                                 "-c"
                                 $"filter.{n}.required=false"
                             ])
+                        |> List.append ofMachine
 
                     return
                         Ok
@@ -491,3 +548,52 @@ let filesContaining (repo: Repo) (headSha: string option) (wholeWords: bool) (te
 /// Like `filesContaining`, whatever the case of the texts.
 let filesContainingAnyCase (repo: Repo) (headSha: string option) (texts: string list) =
     search [ "--ignore-case" ] repo headSha texts
+
+/// What tells a repository from others: its git directory, which its working trees share, and its remote.
+let identity (repo: Repo) : Async<Result<string list, GitError>> =
+    async {
+        match! exec repo [ "rev-parse"; "--path-format=absolute"; "--git-common-dir" ] with
+        | Error e -> return Error e
+        | Ok directory ->
+            match! exec repo [ "config"; "--get"; "remote.origin.url" ] with
+            | Ok url -> return Ok [ directory.Trim(); url.Trim() ]
+            // It has no remote.
+            | Error(GitFailed(_, 1, _)) -> return Ok [ directory.Trim(); "" ]
+            | Error e -> return Error e
+    }
+
+/// Checks out a commit in a new directory, without a branch. The path must be a full one.
+let addWorktree (repo: Repo) (path: string) (sha: string) : Async<Result<unit, GitError>> =
+    async {
+        match requireSha sha with
+        | Error e -> return Error e
+        | Ok _ when not (Path.IsPathFullyQualified path) -> return Error(InvalidPath(InvalidCharacters path))
+        | Ok sha ->
+            let args = [ "worktree"; "add"; "--quiet"; "--detach"; path; sha ]
+
+            match! runFor (TimeSpan.FromMinutes 10.0) repo.Root repo.HardeningArgs args with
+            | Error e -> return Error e
+            | Ok r when r.ExitCode <> 0 -> return Error(GitFailed("worktree", r.ExitCode, r.StdErr))
+            | Ok _ -> return Ok()
+    }
+
+/// Forgets a working tree and removes what is left of it, also when it is locked or its directory is gone.
+let removeWorktree (repo: Repo) (path: string) : Async<Result<unit, GitError>> =
+    async {
+        // Twice for one that is locked, as it is while git makes it.
+        let! result = exec repo [ "worktree"; "remove"; "--force"; "--force"; path ]
+        return result |> Result.map ignore
+    }
+
+/// The directories of all working trees, the main one too.
+let worktrees (repo: Repo) : Async<Result<string list, GitError>> =
+    async {
+        let! listed = exec repo [ "worktree"; "list"; "--porcelain" ]
+
+        return
+            listed
+            |> Result.map (fun out ->
+                Text.splitLines out
+                |> List.filter (fun line -> line.StartsWith("worktree ", StringComparison.Ordinal))
+                |> List.map (fun line -> line.Substring "worktree ".Length))
+    }

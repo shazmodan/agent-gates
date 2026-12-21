@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M4 — Baseline and ratchet (next)
+Milestone: plan 05 M5 — Agent features (next)
 Status: not started
 
 ## Milestones (plan 01 — change guard)
@@ -69,7 +69,11 @@ Status: not started
   - [x] T3.1 Spike: `dotnet test`, TRX, coverage (ADR-019)
   - [x] T3.2 Test step
   - [x] T3.3 Diff-coverage step
-- [ ] M4 — Baseline and ratchet
+- [x] M4 — Baseline and ratchet (merged 2026-12-21; reviewer approved in round 1, security in round 2)
+  - [x] T4.1 Working tree of the base (ADR-020)
+  - [x] T4.2 Remembered results
+  - [x] T4.3 Classification with a baseline
+  - [ ] T4.4 After the merge: `gate.json` and the fast checks of this repository (branch feature/gate-own-config; CG091 wants a person to look at it)
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
 - [ ] M6 — Integration docs, dogfooding, release prep
 
@@ -99,7 +103,6 @@ Status: not started
 - Plan 05 M2 security: a program that a step leaves running can still write under `.gate` while later steps run (needs job objects or process groups, as in ADR-006).
 - Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
 - Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.
-- Plan 05 M1 security (round 3), for M4: fingerprints that a tool gives are redacted. Compare with the baseline before redaction, or they differ between environments.
 - Plan 05 M1 security (round 2): macOS can write a name with composed or decomposed letters (NFC, NFD); findings in such a file are only matched when the tool writes it as git does.
 - Plan 05 M0: a `$schema` in `.changeguard.json` that is no text is accepted, unlike in `gate.json`.
 - Plan 05 M0: the project with the package tests is named after change-guard but tests gate too.

@@ -29,6 +29,7 @@
     <Compile Include="TestResults.fs" />
     <Compile Include="DiffCoverage.fs" />
     <Compile Include="TestStep.fs" />
+    <Compile Include="Baseline.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>

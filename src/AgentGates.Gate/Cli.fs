@@ -24,6 +24,8 @@ type Arguments =
     | Format of OutputFormat
     | Output of path: string
     | Only of stepId: string
+    | [<CustomCommandLine "--no-baseline">] No_Baseline
+    | [<CustomCommandLine "--refresh-baseline">] Refresh_Baseline
     | [<CustomCommandLine "--max-findings">] Max_Findings of count: int
     | Config of path: string
     | [<CustomCommandLine "--accept-gate-change">] Accept_Gate_Change
@@ -39,6 +41,9 @@ type Arguments =
             | Output _ ->
                 "write the report to this file, relative to the current directory, instead of the standard output."
             | Only _ -> "run only this step, in any mode; repeatable. What it depends on is not run."
+            | No_Baseline ->
+                "do not run steps on the base to know what is old; only findings on changed lines count as new."
+            | Refresh_Baseline -> "run steps on the base again, also when their results are known from an earlier run."
             | Max_Findings _ -> "most regressions to list (default: 50)."
             | Config _ ->
                 "configuration file, relative to the current directory (default: gate.json at the top of the repository)."
@@ -69,7 +74,7 @@ let private readText (path: string) : Result<string, string> =
 
 /// Reads the file from `--config`, or the one at the top of the repository. The latter must not be a link: a
 /// person chose the former, but the repository decides where a link leads.
-let private readConfig (root: string) (chosen: string option) : Result<GateConfig, string> =
+let private readConfig (root: string) (chosen: string option) : Result<GateConfig * string, string> =
     let path = chosen |> Option.defaultValue (Path.Combine(root, defaultName))
 
     let result =
@@ -84,7 +89,8 @@ let private readConfig (root: string) (chosen: string option) : Result<GateConfi
             elif info.Length = 0L then
                 Error "is empty"
             else
-                readText path |> Result.bind parse
+                readText path
+                |> Result.bind (fun text -> parse text |> Result.map (fun config -> config, text))
         with
         | :? IOException
         | :? UnauthorizedAccessException
@@ -126,6 +132,8 @@ type private Plan =
         Repo: Git.Repo
         Mode: Mode
         Config: GateConfig
+        /// The text of the configuration.
+        ConfigText: string
         Steps: Step list
         /// The base that the person gave.
         Since: string option
@@ -134,6 +142,8 @@ type private Plan =
         MaxFindings: int
         Output: string option
         AcceptGateChange: bool
+        UseBaseline: bool
+        RefreshBaseline: bool
         /// What the check of the gate's own files says, from before the steps.
         GateFiles: StepResult option
     }
@@ -196,6 +206,73 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
         let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
         async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
 
+/// Runs a step in the working tree of the base.
+let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
+    let root = Git.repoRoot tree
+
+    match step.Work with
+    | Command command -> CommandStep.run root step command
+    | Builtin Build -> BuildStep.run root plan.Config.Solution step
+    | Builtin Builtin.Format -> FormatStep.run tree plan.Config.Solution step
+    | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])
+
+type private Baselines = Map<string, Baseline.StepBaseline>
+
+/// None when no step has a baseline.
+let private findBaselines
+    (cacheDirectory: Result<string, string>)
+    (plan: Plan)
+    : Async<Result<Baselines option, string>> =
+    async {
+        if not (plan.UseBaseline && plan.Steps |> List.exists Baseline.hasBaseline) then
+            return Ok None
+        else
+            match cacheDirectory with
+            | Error reason -> return Error reason
+            | Ok directory ->
+                let! found =
+                    Baseline.run
+                        {
+                            Directory = directory
+                            Repo = plan.Repo
+                            BaseSha = plan.BaseSha
+                            ConfigText = plan.ConfigText
+                            Refresh = plan.RefreshBaseline
+                            RunStep = runStepOnBase plan
+                        }
+                        plan.Steps
+
+                let follow = Classify.followRename plan.Root plan.Changes
+
+                return
+                    match found with
+                    | Error reason -> Error $"{reason} (--no-baseline runs without the base)"
+                    | Ok found ->
+                        Ok(Some(found |> Map.map (fun _ baseline -> baseline |> Result.map (List.map follow))))
+    }
+
+let private describeClassification (plan: Plan) (baselines: Baselines option) : string =
+    match baselines with
+    | None -> Report.withoutBaseline
+    | Some baselines ->
+        let byLines =
+            plan.Steps
+            |> List.filter (fun step ->
+                match step.Work with
+                | Command command -> command.Sarif.IsSome && not (baselines.ContainsKey step.Id)
+                | Builtin _ -> false)
+            |> List.map _.Id
+
+        let failures =
+            baselines
+            |> Map.toList
+            |> List.choose (fun (id, baseline) ->
+                match baseline with
+                | Ok _ -> None
+                | Error reason -> Some(id, reason))
+
+        Report.withBaseline byLines failures
+
 let private resolveOutput root path =
     OutputFile.resolve root path
     |> Result.mapError (fun reason -> $"{path} {reason}")
@@ -208,6 +285,8 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
 
         if args.Contains Full && args.Contains Fast then
             return Error "use either --fast or --full"
+        elif args.Contains No_Baseline && args.Contains Refresh_Baseline then
+            return Error "use either --no-baseline or --refresh-baseline"
         elif maxFindings < 0 then
             return Error "--max-findings must be 0 or more"
         else
@@ -223,14 +302,14 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
 
                 let steps =
                     readConfig root (args.TryGetResult Config)
-                    |> Result.bind (fun config ->
+                    |> Result.bind (fun (config, text) ->
                         Runner.select mode (args.GetResults Only) config.Steps
-                        |> Result.map (fun steps -> config, steps))
+                        |> Result.map (fun steps -> config, text, steps))
 
                 match output, steps with
                 | Error reason, _
                 | _, Error reason -> return Error reason
-                | Ok output, Ok(config, steps) ->
+                | Ok output, Ok(config, configText, steps) ->
                     let! changes = findChanges repo (args.GetResult(Since, config.Since))
 
                     let accept = args.Contains Accept_Gate_Change
@@ -257,6 +336,7 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                                 Repo = repo
                                 Mode = mode
                                 Config = config
+                                ConfigText = configText
                                 Since = args.TryGetResult Since
                                 Steps = steps
                                 BaseSha = baseSha
@@ -264,12 +344,19 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                                 MaxFindings = maxFindings
                                 Output = output
                                 AcceptGateChange = accept
+                                UseBaseline = not (args.Contains No_Baseline)
+                                RefreshBaseline = args.Contains Refresh_Baseline
                                 GateFiles = gateFiles
                             })
     }
 
 /// Runs the steps and writes the reports; gives the exit code.
-let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
+let private runSteps
+    (out: TextWriter)
+    (format: OutputFormat)
+    (plan: Plan)
+    (baselines: Baselines option)
+    : Async<Result<int, string>> =
     async {
         let! results = plan.Steps |> Runner.run (runStep plan (Coverages()))
         let results = Option.toList plan.GateFiles @ results
@@ -291,10 +378,15 @@ let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Asyn
             {
                 Mode = plan.Mode
                 BaseSha = plan.BaseSha
+                Classification = describeClassification plan baselines |> redact
                 Steps = results
                 Findings =
                     results
-                    |> Report.classify (Classify.byLines plan.Changes)
+                    |> Report.classifyAll (fun step findings ->
+                        match baselines |> Option.bind (Map.tryFind step) with
+                        | Some(Ok before) -> Classify.byBaseline plan.Changes before findings
+                        | Some(Error _)
+                        | None -> findings |> List.map (fun f -> f, Classify.byLines plan.Changes f))
                     |> List.map (Report.redactPlace redact)
                 MaxFindings = plan.MaxFindings
             }
@@ -324,9 +416,18 @@ let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Asyn
             |> Result.map (fun () -> if Report.passes report then 0 else 1)
     }
 
+/// Looks at the base first, so that no code of the change ran before.
+let private runPlan cacheDirectory (out: TextWriter) (format: OutputFormat) (plan: Plan) =
+    async {
+        match! findBaselines cacheDirectory plan with
+        | Error reason -> return Error reason
+        | Ok baselines -> return! runSteps out format plan baselines
+    }
+
 /// Runs the tool for the repository of a directory until it is cancelled, writing to `out` and `err`, and
-/// returns the process exit code.
-let runIn
+/// returns the process exit code. `cacheDirectory` is for the results of the base.
+let runWith
+    (cacheDirectory: Result<string, string>)
     (directory: string)
     (cancel: CancellationToken)
     (out: TextWriter)
@@ -354,7 +455,7 @@ let runIn
                         | Error message -> return Error message
                         | Ok otherRunsWait ->
                             use _ = otherRunsWait
-                            return! runPlan out (args.GetResult(Format, Text)) plan
+                            return! runPlan cacheDirectory out (args.GetResult(Format, Text)) plan
                 }
 
             match Async.RunSynchronously(work, cancellationToken = cancel) with
@@ -367,6 +468,10 @@ let runIn
             err.WriteLine(AgentGates.Core.Text.sanitizeForTerminal line)
 
         2
+
+/// `runWith` with the directory of the user.
+let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err: TextWriter) (argv: string array) =
+    runWith (Baseline.defaultDirectory ()) directory cancel out err argv
 
 /// Runs the tool, writing to `out` and `err`, and returns the process exit code.
 let run (out: TextWriter) (err: TextWriter) (argv: string array) : int =

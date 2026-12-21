@@ -43,6 +43,68 @@ let tests =
                     | Error(Git.InvalidRef _) -> ()
                     | other -> failtestf "%s: expected InvalidRef from mergeBase, got %A" bad other
 
+            testCase "line endings are those that git uses without the hardened runner"
+            <| fun () ->
+                // Git for Windows has the setting in its system configuration, which is skipped otherwise.
+                let plain (fx: FixtureRepo) =
+                    let args = [ "config"; "--get"; "core.autocrlf" ]
+
+                    (Process.run (Process.spec "git" args fx.Root)
+                     |> sync
+                     |> Result.map _.StdOut.Trim())
+
+                use fx = FixtureRepo.Create()
+                let repo = fx.Open()
+
+                let hardened args =
+                    Git.exec repo args |> sync |> ok "config"
+
+                Expect.equal (hardened [ "config"; "--get"; "core.autocrlf" ] |> _.Trim()) "false" "the repository wins"
+
+                if OperatingSystem.IsWindows() then
+                    fx.Git [ "config"; "--unset"; "core.autocrlf" ] |> ignore
+                    let repo = fx.Open()
+
+                    let found =
+                        match Git.exec repo [ "config"; "--get"; "core.autocrlf" ] |> sync with
+                        | Ok value -> value.Trim()
+                        | Error _ -> ""
+
+                    Expect.equal (Ok found) (plain fx) "as without it"
+
+            testCase "working trees are made, listed and removed"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+                let repo = fx.Open()
+                let parent = tempDirectory "agent-gates-tree"
+
+                try
+                    let path = Path.Combine(parent, "å b")
+                    Git.addWorktree repo path sha |> sync |> ok "add"
+                    Expect.equal (File.ReadAllText(Path.Combine(path, "a.txt"))) "a\n" "checked out"
+
+                    let names () =
+                        Git.worktrees repo |> sync |> ok "list" |> List.map Path.GetFileName
+
+                    Expect.equal (names ()) [ Path.GetFileName fx.Root; "å b" ] "listed"
+
+                    let identity repo =
+                        Git.identity repo |> sync |> ok "identity"
+
+                    let tree = Git.openRepo path |> sync |> ok "open"
+                    Expect.equal (identity tree) (identity repo) "the same repository"
+                    fx.Git [ "worktree"; "lock"; path ] |> ignore
+                    deleteTree path
+                    Git.removeWorktree repo path |> sync |> ok "remove"
+                    Expect.equal (names ()) [ Path.GetFileName fx.Root ] "forgotten"
+
+                    for path, sha in [ "relative", sha; path, "main"; path, "--force" ] do
+                        Expect.isError (Git.addWorktree repo path sha |> sync) $"{path} {sha}"
+                finally
+                    deleteTree parent
+
             testCase "a ref that does not exist is InvalidRef"
             <| fun () ->
                 use fx = FixtureRepo.Create()

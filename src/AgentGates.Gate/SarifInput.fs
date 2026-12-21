@@ -71,16 +71,21 @@ type Places(root: string) =
             file
 
 /// A fingerprint for a tool that gives none. Without the numbers in the message, so that a line number in it
-/// does not make an old finding a new one. Two findings with the same message in a file have the same one.
-let private withFingerprint (finding: Finding) : Finding =
+/// does not make an old finding a new one, and without the directory of the repository, which is another one for
+/// the base. Two findings with the same message in a file have the same one.
+let ownFingerprint (root: string) (finding: Finding) : string =
+    let path = finding.Location |> Option.map _.Path |> Option.defaultValue ""
+
+    let message = finding.Message.Replace(root, "").Replace(root.Replace('\\', '/'), "")
+
+    fingerprint finding.Tool finding.RuleId path "" (Regex.Replace(message, "[0-9]", ""))
+
+let private withFingerprint (root: string) (finding: Finding) : Finding =
     if finding.Fingerprint <> "" then
         finding
     else
-        let path = finding.Location |> Option.map _.Path |> Option.defaultValue ""
-        let message = Regex.Replace(finding.Message, "[0-9]", "")
-
         { finding with
-            Fingerprint = fingerprint finding.Tool finding.RuleId path "" message
+            Fingerprint = ownFingerprint root finding
         }
 
 /// Places the findings in the repository.
@@ -104,7 +109,7 @@ let toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, str
                 if finding.Location.IsSome && location.IsNone then
                     unplaced <- unplaced + 1
 
-                withFingerprint { finding with Location = location }
+                withFingerprint root { finding with Location = location }
         ]
 
     if places.Exceeded then

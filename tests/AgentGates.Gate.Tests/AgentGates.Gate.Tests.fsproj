@@ -18,6 +18,7 @@
     <Compile Include="TestResultsTests.fs" />
     <Compile Include="DiffCoverageTests.fs" />
     <Compile Include="TestStepTests.fs" />
+    <Compile Include="BaselineTests.fs" />
     <Compile Include="GateFilesTests.fs" />
     <Compile Include="GateTests.fs" />
     <Compile Include="Main.fs" />
