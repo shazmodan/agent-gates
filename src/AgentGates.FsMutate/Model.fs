@@ -34,6 +34,8 @@ type Mutant =
         Span: Span
         /// The id of the mutator, such as `compare`.
         Mutator: string
+        /// The names around it, such as `Calc.Rules.isAdult`. Empty for one that is ignored.
+        Symbol: string
         Original: string
         Replacement: string
         Status: Status

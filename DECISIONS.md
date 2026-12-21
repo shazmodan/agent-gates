@@ -1,5 +1,19 @@
 # Decisions
 
+## ADR-029 — Score and reports (2026-12-21)
+Context: plan 04 M4.
+Decision:
+- `--since` compares with the point where the branch split off, and includes what is not committed and new files, as the change guard does. A mutant is in when one of its lines was added. The others are left out before the build, so that only those of the change are built and run.
+- Without a mutant to test there is no build, no score (`n/a`) and never a failure: a change of comments only has nothing that a test could notice.
+- The score is shown with one decimal, rounded down, and compared without rounding: 69.99 % is not shown as 70 %.
+- With `--output`, the summary goes to standard error, as with the change guard.
+- The text and SARIF have only what no test notices. JSON has all mutants, also those that do not compile and the ignored ones with the reason.
+- A fingerprint has the rule, file, names around the expression, mutator and original text. Two equal expressions in one function have the same one.
+- FSM003 is there only with `--threshold`.
+- The schema of the JSON report is a copy of `mutation-testing-report-schema.json` of stryker-mutator/mutation-testing-elements (Apache-2.0), used by a test only.
+- `--dry-run` lists all mutants as text. With another format their status is `Pending`.
+Deviation from plan: no.
+
 ## ADR-028 — Running the tests (2026-12-21)
 Context: plan 04 M3.
 Decision:
@@ -10,7 +24,7 @@ Decision:
 - Tests that write more than 50 MB count as `Timeout`: they do not end by themselves either. This replaces what ADR-025 says about a run that fsmutate stops. All other ways to stop a run are an error of the tool.
 - Every other end of the tests than a success is `Killed`, also a crash: a mutant can cause one. Tests that disturb each other when they run at the same time can therefore look better than they are, as can a machine that is so busy that a run takes longer than its timeout. The README has to say so, with `--concurrency 1` and `--timeout-factor` (M5).
 - A project whose tests wrote no file reaches nothing. That is no error, as the code can have no tests, but a warning: it can also be the wrong project.
-- What the tests reach is written where they can write too. Links, more than 10,000 files and files of more than 16 MB are refused, and empty ones, as a pipe is, are not opened.
+- What the tests reach is written where they can write too. Links, more than 10,000 files and more than 16 MB are refused, and empty ones, as a pipe is, are not opened.
 - The tests run in the directory of the file that the build made, which has to be in the copy.
 - Variables that start with `FSMUTATE_` do not reach the tests from outside, so that fsmutate can run on itself.
 - Whole runs are in `Analysis`, without a command line, so that tests see statuses and not text.

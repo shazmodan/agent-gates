@@ -13,11 +13,20 @@ type Options =
         Tests: string list
         Mutators: Mutators.Mutator list
         Exclude: Globs.Globs
+        /// Only what changed since it split from this commit or branch, with what is not committed.
+        Since: string option
         /// None lists the mutants only.
         Run: Runner.Options option
         /// The directory for the copies.
         Copies: string
         Keep: bool
+    }
+
+/// The source files of the project, with their paths and texts, and the mutants with their statuses.
+type Outcome =
+    {
+        Sources: (string * string) list
+        Mutants: Mutant list
     }
 
 /// What happens during a run.
@@ -53,6 +62,43 @@ let rec private readAllTests (copy: string) (paths: string list) (found: Project
             | Ok project -> return! readAllTests copy others (project :: found)
     }
 
+/// The lines of a file that are not in the base.
+type private Changed =
+    | All
+    | Lines of Set<int>
+
+/// The changed files, and the lines in them.
+let private changesSince (repo: Git.Repo) (since: string) : Async<Result<(string * Changed) list, string>> =
+    async {
+        let! baseSha = Git.mergeBase repo since "HEAD"
+
+        let! diff =
+            match baseSha with
+            | Error e -> async.Return(Error e)
+            | Ok sha -> Git.unifiedDiff repo sha None []
+
+        let! untracked = Git.untrackedFiles repo
+
+        return
+            match diff, untracked with
+            | Error e, _
+            | _, Error e -> Error(Git.describe e)
+            | Ok diff, Ok untracked ->
+                Diff.parse diff
+                |> Result.map (fun changes ->
+                    (changes |> List.map (fun change -> change.Path, Lines change.AddedLines))
+                    @ (untracked |> List.map (fun path -> path.Value, All)))
+    }
+
+let private isIn (changes: (string * Changed) list) (mutant: Mutant) =
+    changes
+    |> List.exists (fun (path, changed) ->
+        // A project can write a name in another case than git on Windows and macOS.
+        path.Equals(mutant.File, StringComparison.OrdinalIgnoreCase)
+        && match changed with
+           | All -> true
+           | Lines lines -> seq { mutant.Span.Line .. mutant.Span.EndLine } |> Seq.exists lines.Contains)
+
 /// Builds and runs the tests for mutants that were found.
 let private test options run (events: Events) copy project sources mutants =
     async {
@@ -66,7 +112,7 @@ let private test options run (events: Events) copy project sources mutants =
             | Ok projects -> return! Runner.run run events.Warn events.Started projects mutants
     }
 
-let run (options: Options) (events: Events) (repo: Git.Repo) : Async<Result<Mutant list, string>> =
+let private analyze (options: Options) (events: Events) (repo: Git.Repo) (select: Mutant -> bool) =
     Workspace.withCopy options.Copies events.Warn options.Keep repo (fun copy ->
         async {
             let! cancel = Async.CancellationToken
@@ -79,10 +125,38 @@ let run (options: Options) (events: Events) (repo: Git.Repo) : Async<Result<Muta
                     readSources copy options.Exclude project
                     |> Result.bind (fun sources ->
                         Discover.run cancel options.Mutators project.Defines sources
-                        |> Result.map (fun mutants -> sources, mutants)))
+                        |> Result.map (fun mutants -> sources, mutants |> List.filter select)))
 
-            match found, options.Run with
-            | Error reason, _ -> return Error reason
-            | Ok(_, mutants), None -> return Ok mutants
-            | Ok(sources, mutants), Some run -> return! test options run events copy path sources mutants
+            let! mutants =
+                match found, options.Run with
+                | Error reason, _ -> async.Return(Error reason)
+                | Ok(sources, mutants), Some run when mutants |> List.exists (fun m -> m.Status = Pending) ->
+                    test options run events copy path sources mutants
+                | Ok(_, mutants), _ -> async.Return(Ok mutants)
+
+            return
+                match found, mutants with
+                | Error reason, _
+                | _, Error reason -> Error reason
+                | Ok(sources, _), Ok mutants -> Ok { Sources = sources; Mutants = mutants }
         })
+
+let run (options: Options) (events: Events) (repo: Git.Repo) : Async<Result<Outcome, string>> =
+    async {
+        let! changes =
+            match options.Since with
+            | None -> async.Return(Ok None)
+            | Some since ->
+                async {
+                    let! changes = changesSince repo since
+                    return changes |> Result.map Some
+                }
+
+        match changes with
+        | Error reason -> return Error reason
+        | Ok changes ->
+            let select mutant =
+                changes |> Option.forall (fun changes -> isIn changes mutant)
+
+            return! analyze options events repo select
+    }

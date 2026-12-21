@@ -23,6 +23,8 @@
     <Compile Include="Build.fs" />
     <Compile Include="Runner.fs" />
     <Compile Include="Analysis.fs" />
+    <Compile Include="Score.fs" />
+    <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>

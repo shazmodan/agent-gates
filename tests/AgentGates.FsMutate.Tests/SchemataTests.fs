@@ -19,6 +19,7 @@ let private mutant id line column endColumn original replacement : Mutant =
                 EndColumn = endColumn
             }
         Mutator = "m"
+        Symbol = ""
         Original = original
         Replacement = replacement
         Status = Pending

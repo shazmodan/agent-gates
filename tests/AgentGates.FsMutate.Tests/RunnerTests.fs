@@ -88,7 +88,16 @@ let tests =
 
                     Expect.isOk (check inside) "in the copy"
 
-                    for assembly in [ ""; "bin/T.dll"; "T.dll"; outside; Path.Combine(copy, "bin"); inside + "x" ] do
+                    for assembly in
+                        [
+                            ""
+                            "bin/T.dll"
+                            "T.dll"
+                            outside
+                            copy + "/../T.dll"
+                            Path.Combine(copy, "bin")
+                            inside + "x"
+                        ] do
                         Expect.isError (check assembly) $"'{assembly}'"
 
                     let link = Path.Combine(copy, "link")

@@ -26,6 +26,7 @@ let private mutants: Mutant list =
                         EndColumn = 1
                     }
                 Mutator = "m"
+                Symbol = ""
                 Original = "a"
                 Replacement = "X"
                 Status = Pending

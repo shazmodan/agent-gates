@@ -49,6 +49,7 @@ let private run (repo: FixtureRepo) tests kind concurrency =
             Tests = tests
             Mutators = Mutators.all |> List.filter _.IsDefault
             Exclude = Globs.create []
+            Since = None
             Run =
                 Some
                     {
@@ -77,9 +78,9 @@ let private run (repo: FixtureRepo) tests kind concurrency =
 
 let private isAsExpectedWith
     (said: string list)
-    (result: Result<Mutant list, string>, started: int list, warnings: string list)
+    (result: Result<Analysis.Outcome, string>, started: int list, warnings: string list)
     =
-    let mutants = Expect.wantOk result "it ran"
+    let mutants = (Expect.wantOk result "it ran").Mutants
 
     let statuses =
         mutants

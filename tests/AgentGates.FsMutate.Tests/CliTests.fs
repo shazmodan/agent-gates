@@ -69,6 +69,8 @@ let tests =
                         project @ [ "--concurrency"; "0" ], "--concurrency must be from 1 to 64"
                         project @ [ "--timeout-factor"; "0.5" ], "--timeout-factor must be from 1 to 1000"
                         project @ [ "--timeout-factor"; "NaN" ], "--timeout-factor must be from 1 to 1000"
+                        project @ [ "--threshold"; "101" ], "--threshold must be from 0 to 100"
+                        project @ [ "--output"; ".git/x" ], "--output .git/x is in the directory of git"
                         project, "no directory"
                     ] do
                     let code, out, err = run args

@@ -3,6 +3,7 @@ module AgentGates.FsMutate.IntegrationTests.BuildTests
 
 open System
 open System.IO
+open System.Text.Json
 open System.Threading
 open Expecto
 open AgentGates.FsMutate
@@ -44,8 +45,17 @@ let private run repo args =
 
     result
 
-let private withoutCompiling =
-    List.filter (fun (line: string) -> line.EndsWith "(does not compile)")
+/// The place, mutator and status of each mutant in a JSON report.
+let private statusesIn (lines: string list) =
+    use report = JsonDocument.Parse(String.concat "\n" lines)
+
+    [
+        for file in report.RootElement.GetProperty("files").EnumerateObject() do
+            for mutant in file.Value.GetProperty("mutants").EnumerateArray() do
+                let start = mutant.GetProperty("location").GetProperty "start"
+                let field (name: string) = mutant.GetProperty(name).GetString()
+                $"""{file.Name}:{start.GetProperty "line"}:{start.GetProperty "column"} {field "mutatorName"}: {field "status"}"""
+    ]
 
 [<Tests>]
 let tests =
@@ -63,21 +73,25 @@ let tests =
                             copies
                             CancellationToken.None
                             repo
-                            [ "--tests"; "Calc.XunitTests/Calc.XunitTests.fsproj"; "--keep-temp" ]
+                            [
+                                "--tests"
+                                "Calc.XunitTests/Calc.XunitTests.fsproj"
+                                "--keep-temp"
+                                "--format"
+                                "json"
+                                "--threshold"
+                                "80"
+                            ]
 
-                    Expect.equal code 0 err
+                    Expect.equal code 1 "the score is below 80 %"
+
+                    let statuses = statusesIn lines
+                    Expect.equal statuses.Length 20 "all of them"
 
                     Expect.equal
-                        (withoutCompiling lines)
-                        [
-                            "Calc/Rules.fs:28:28 arith: \"Hello \" + name → \"Hello \" - name (does not compile)"
-                        ]
+                        (statuses |> List.filter _.EndsWith("CompileError"))
+                        [ "Calc/Rules.fs:28:28 arith: CompileError" ]
                         "only the subtraction of texts"
-
-                    Expect.equal
-                        (List.last lines)
-                        "20 mutants, 0 ignored, 13 killed, 1 timeout, 4 survived, 1 no coverage, 1 do not compile"
-                        "all the others compile"
 
                     let copy =
                         Directory.GetDirectories(Path.Combine(copies, "mutants")) |> Array.exactlyOne
@@ -148,19 +162,18 @@ let tests =
                     "module Calc.Loops\n\nlet nothing = Some []\nlet other = true\n\nlet countTo (n: int) = n + 0\n\nlet file (name: string) = name + \".exe\"\n"
                 )
 
-                let code, lines, err = run repo [ "--exclude"; "**/Rules.fs" ]
+                let code, lines, err = run repo [ "--exclude"; "**/Rules.fs"; "--format"; "json" ]
                 Expect.equal (code, err) (0, "") "it built"
 
                 Expect.equal
-                    lines
+                    (statusesIn lines)
                     [
-                        "Calc/Loops.fs:3:15 option: Some [] → None (does not compile)"
-                        "Calc/Loops.fs:4:13 bool: true → false (no coverage)"
-                        "Calc/Loops.fs:6:24 arith: n + 0 → n - 0 (survived)"
-                        "Calc/Loops.fs:8:27 arith: name + \".exe\" → name - \".exe\" (does not compile)"
+                        "Calc/Loops.fs:3:15 option: CompileError"
+                        "Calc/Loops.fs:4:13 bool: NoCoverage"
+                        "Calc/Loops.fs:6:24 arith: Survived"
+                        "Calc/Loops.fs:8:27 arith: CompileError"
                         // With the one around it, the compiler reports this one too.
-                        "Calc/Loops.fs:8:34 string: \".exe\" → \"\" (no coverage)"
-                        "5 mutants, 0 ignored, 1 survived, 2 no coverage, 2 do not compile"
+                        "Calc/Loops.fs:8:34 string: NoCoverage"
                     ]
                     "only those that cause the errors"
 
