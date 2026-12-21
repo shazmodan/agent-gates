@@ -42,10 +42,13 @@ let private maxMessage = 10_000
 let private useEnglishTexts =
     lazy (Microsoft.Build.Logging.StructuredLogger.Strings.Initialize "en-US")
 
-/// The warnings and errors in a binary log, in the order of the build. An error when a part of it was not read:
+/// The warnings and errors in a binary log, in the order of the build. An error when it was written under another
+/// name: MSBuild writes the name in the log, and a build of this tool has one that nobody could know. An error when a part of it was not read:
 /// the library goes on without that part, and what was in it would look like a build without warnings.
 let readLog (path: string) : Result<Diagnostic list, string> =
     let found = ResizeArray<Diagnostic>()
+    let name = Path.GetFileName path
+    let mutable isOwn = false
 
     let add severity code file line column project message =
         // One more than allowed is enough to refuse the result.
@@ -83,6 +86,11 @@ let readLog (path: string) : Result<Diagnostic list, string> =
 
         reader.add_OnException (fun ex -> report ex.Message)
         reader.add_RecoverableReadError (fun e -> report $"{e.ErrorType}: {e.GetFormattedMessage()}")
+
+        reader.add_MessageRaised (fun _ e ->
+            if not isOwn && (textOf e.Message).Contains(name, StringComparison.Ordinal) then
+                isOwn <- true)
+
         reader.add_BuildFinished (fun _ _ -> ended <- true)
         reader.Replay path
 
@@ -90,6 +98,8 @@ let readLog (path: string) : Result<Diagnostic list, string> =
             Error $"could not read all of the log of the build: {shorten maxMessage problem.Value}"
         elif reader.HasEncounteredTruncation || not ended then
             Error "the log of the build has no end"
+        elif not isOwn then
+            Error "the log is not of this build"
         elif found.Count > SarifInput.maxFindings then
             Error $"more than {SarifInput.maxFindings} warnings and errors"
         else
@@ -152,8 +162,11 @@ let run (root: string) (solution: string option) (step: Step) : Async<StepResult
         match OutputDirectory.forStep root step.Id with
         | Error reason -> return failed reason []
         | Ok _ ->
+            // A program that an earlier step or run left behind cannot have made a log with this name in it.
+            let name = $"{Guid.NewGuid():N}.binlog"
+
             // Relative, because a ';' in the path of the repository would start an option of the log.
-            let log = $".gate/run/{step.Id}/build.binlog"
+            let log = $".gate/run/{step.Id}/{name}"
 
             let args =
                 [ "build" ]
@@ -188,7 +201,7 @@ let run (root: string) (solution: string option) (step: Step) : Async<StepResult
                 return failed (Process.describe e) []
             | Ok result ->
                 let read =
-                    OutputDirectory.findResult root step.Id "build.binlog"
+                    OutputDirectory.findResult root step.Id name
                     |> Result.bind (fun path ->
                         if File.Exists path then
                             try

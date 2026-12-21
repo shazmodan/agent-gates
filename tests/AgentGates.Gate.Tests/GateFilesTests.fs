@@ -97,6 +97,24 @@ let tests =
                     ]
                     "each of them"
 
+            testCase "an ignored file in a directory with known files"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [ ".gitignore", "*.rsp\n.fantomasignore\nnode_modules/\n"; "src/a/b/A.fs", "a" ]
+
+                repo.Write("src/Directory.Build.rsp", "-p:A=B")
+                repo.Write("src/a/b/.fantomasignore", "*")
+                repo.Write("new/B.fs", "b")
+                repo.Write("new/MSBuild.rsp", "-p:A=B")
+                // Nothing that is built is there.
+                repo.Write("node_modules/x/MSBuild.rsp", "-p:A=B")
+
+                Expect.equal
+                    (touched repo)
+                    [ "new/MSBuild.rsp"; "src/Directory.Build.rsp"; "src/a/b/.fantomasignore" ]
+                    "each of them"
+
             testCase "a change cannot remove the check, also not with its own base, and a person can accept it"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "gate.json", config "main" ]
@@ -126,6 +144,17 @@ let tests =
                 let code, output = gate repo []
                 Expect.equal code 2 output
                 Expect.stringContains output "--since" "what to do"
+                let code, output = gate repo [ "--accept-gate-change" ]
+                Expect.equal code 0 output
+
+                Expect.stringContains
+                    output
+                    "skipped (the files that decide what the gate runs were not checked: "
+                    "said"
+
+                Expect.stringContains output "'main' is the same commit as HEAD" "and why"
+                let code, output = gate repo [ "--accept-gate-change"; "--since"; "missing" ]
+                Expect.equal code 2 output
                 let code, output = gate repo [ "--since"; "HEAD~1" ]
                 Expect.equal code 1 output
                 Expect.stringContains output "GATE003 gate.json" "why"

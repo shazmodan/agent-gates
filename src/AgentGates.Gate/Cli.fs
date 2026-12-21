@@ -203,9 +203,10 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                                 match found with
                                 | Ok found when accept -> Ok(Option.map GateFiles.accepted found)
                                 // Without a base, what is accepted cannot be listed.
-                                | Error _ when accept -> Ok None
-                                | Ok _
-                                | Error _ -> found
+                                | Error(ChangeGuardStep.NoBase reason) when accept ->
+                                    Ok(Some(GateFiles.notChecked reason))
+                                | Ok found -> Ok found
+                                | Error problem -> Error(ChangeGuardStep.describeProblem problem)
                         }
 
                     return
