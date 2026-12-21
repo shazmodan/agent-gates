@@ -1,5 +1,22 @@
 # Decisions
 
+## ADR-028 — Running the tests (2026-12-21)
+Context: plan 04 M3.
+Decision:
+- **The first run, without a mutant, is on the changed code**, and it has to pass. That also shows when a switch changed the meaning of a line (ADR-026). The message says so, with the end of what the tests wrote. The run for the reachability has to pass too.
+- `auto` starts a program itself only when the project has the package Expecto, makes an `Exe`, and has a program of its own (`GenerateProgramFile` is not `true`). The program that Microsoft.NET.Test.Sdk makes runs no tests, so that every mutant would survive. This is read after the build, because packages set it.
+- Of a test project with several frameworks, the first is used.
+- For a mutant only the projects that reach it are run, one after another up to the first that fails. The timeout is for each of them.
+- Tests that write more than 50 MB count as `Timeout`: they do not end by themselves either. This replaces what ADR-025 says about a run that fsmutate stops. All other ways to stop a run are an error of the tool.
+- Every other end of the tests than a success is `Killed`, also a crash: a mutant can cause one. Tests that disturb each other when they run at the same time can therefore look better than they are, as can a machine that is so busy that a run takes longer than its timeout. The README has to say so, with `--concurrency 1` and `--timeout-factor` (M5).
+- A project whose tests wrote no file reaches nothing. That is no error, as the code can have no tests, but a warning: it can also be the wrong project.
+- What the tests reach is written where they can write too. Links, more than 10,000 files and files of more than 16 MB are refused, and empty ones, as a pipe is, are not opened.
+- The tests run in the directory of the file that the build made, which has to be in the copy.
+- Variables that start with `FSMUTATE_` do not reach the tests from outside, so that fsmutate can run on itself.
+- Whole runs are in `Analysis`, without a command line, so that tests see statuses and not text.
+Consequences: a mutant that only a program reaches that is killed counts as `NoCoverage`.
+Deviation from plan: no.
+
 ## ADR-027 — Mutants in the build (2026-12-21)
 Context: plan 04 M2.
 Decision:

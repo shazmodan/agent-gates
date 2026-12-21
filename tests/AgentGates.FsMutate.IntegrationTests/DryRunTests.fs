@@ -64,7 +64,7 @@ let tests =
                         "Calc/Rules.fs:33:38 isEmpty: List.isEmpty names → not (List.isEmpty names)"
                         "Calc/Rules.fs:36:23 arith: n * 2 → n / 2"
                         "Calc/Loops.fs:7:11 compare: List.length seen < limit → List.length seen <= limit"
-                        "20 mutants, 0 of them ignored"
+                        "20 mutants, 0 ignored"
                     ]
                     "mutants"
 
@@ -78,7 +78,7 @@ let tests =
                 let _, lines, _ =
                     run repo [ "--mutators"; "result,compare"; "--exclude"; "**/Rules.fs" ]
 
-                Expect.equal (List.last lines) "1 mutants, 0 of them ignored" "only the loop"
+                Expect.equal (List.last lines) "1 mutants, 0 ignored" "only the loop"
                 let _, lines, _ = run repo [ "--mutators"; "result" ]
                 Expect.equal lines.Length 3 "two sides, and the line with the number"
 

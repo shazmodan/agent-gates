@@ -21,6 +21,8 @@
     <Compile Include="Schemata.fs" />
     <Compile Include="../Shared/BuildLog.fs" Link="BuildLog.fs" />
     <Compile Include="Build.fs" />
+    <Compile Include="Runner.fs" />
+    <Compile Include="Analysis.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>

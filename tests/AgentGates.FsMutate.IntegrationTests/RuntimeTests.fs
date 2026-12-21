@@ -5,6 +5,8 @@ module AgentGates.FsMutate.IntegrationTests.RuntimeTests
 open System.IO
 open System.Text.Json
 open Expecto
+open AgentGates.Core
+open AgentGates.FsMutate
 open AgentGates.FsMutate.IntegrationTests.Fixture
 
 let private replace (file: string) (before: string) (after: string) =
@@ -80,6 +82,24 @@ let tests =
 
                     build "Calc.Tests"
                     build "Calc.XunitTests"
+
+                    // Which runner a project gets, from what its packages say.
+                    let isExpectoProgram project =
+                        let copy = Paths.canonicalRoot directory
+
+                        Expect.wantOk
+                            (Projects.readTests copy (Path.Combine(copy, project)) |> Async.RunSynchronously)
+                            project
+                        |> _.IsExpectoProgram
+
+                    Expect.isTrue (isExpectoProgram "Calc.Tests/Calc.Tests.fsproj") "a program of its own"
+                    Expect.isFalse (isExpectoProgram "Calc.XunitTests/Calc.XunitTests.fsproj") "xUnit"
+
+                    let project = Path.Combine(directory, "Calc.Tests", "Calc.Tests.fsproj")
+                    let own = "<GenerateProgramFile>false</GenerateProgramFile>"
+                    replace project own ""
+                    Expect.isFalse (isExpectoProgram "Calc.Tests/Calc.Tests.fsproj") "one that runs no tests"
+                    replace project "<IsTestProject>" (own + "<IsTestProject>")
 
                     for runner in runners do
                         let code, output = dotnet directory [] runner

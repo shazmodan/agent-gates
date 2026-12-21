@@ -9,7 +9,9 @@
     <Compile Include="RuntimeTests.fs" />
     <Compile Include="DryRunTests.fs" />
     <Compile Include="BuildTests.fs" />
+    <Compile Include="RunTests.fs" />
     <Compile Include="Main.fs" />
+    <Content Include="expected-statuses.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Expecto" />

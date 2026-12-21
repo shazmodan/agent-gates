@@ -76,7 +76,7 @@ let tests =
 
                     Expect.equal
                         (List.last lines)
-                        "20 mutants, 0 of them ignored, 1 that do not compile"
+                        "20 mutants, 0 ignored, 13 killed, 1 timeout, 4 survived, 1 no coverage, 1 do not compile"
                         "all the others compile"
 
                     let copy =
@@ -155,12 +155,12 @@ let tests =
                     lines
                     [
                         "Calc/Loops.fs:3:15 option: Some [] → None (does not compile)"
-                        "Calc/Loops.fs:4:13 bool: true → false"
-                        "Calc/Loops.fs:6:24 arith: n + 0 → n - 0"
+                        "Calc/Loops.fs:4:13 bool: true → false (no coverage)"
+                        "Calc/Loops.fs:6:24 arith: n + 0 → n - 0 (survived)"
                         "Calc/Loops.fs:8:27 arith: name + \".exe\" → name - \".exe\" (does not compile)"
                         // With the one around it, the compiler reports this one too.
-                        "Calc/Loops.fs:8:34 string: \".exe\" → \"\""
-                        "5 mutants, 0 of them ignored, 2 that do not compile"
+                        "Calc/Loops.fs:8:34 string: \".exe\" → \"\" (no coverage)"
+                        "5 mutants, 0 ignored, 1 survived, 2 no coverage, 2 do not compile"
                     ]
                     "only those that cause the errors"
 
