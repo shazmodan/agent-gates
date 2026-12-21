@@ -81,17 +81,16 @@ let rec private buildAll (projects: string list) =
     }
 
 /// Writes a file of the copy. Code of the repository, which ran in the first build, can have made a link of it or of a
-/// directory above it; that is refused, so that nothing outside of the copy is written.
+/// directory above it; one that leads out of the copy is refused, so that nothing outside of the copy is written.
 let private write (copy: string) (path: string) (save: Stream -> unit) : Result<unit, string> =
     let full = Path.GetFullPath path
 
     match Paths.toRepoPath copy full |> Result.bind (Paths.resolveWithin copy) with
-    | Ok real when real = full ->
+    | Ok full ->
         use stream = new FileStream(full, FileMode.Create)
         save stream
         Ok()
-    | Ok _
-    | Error _ -> Error $"{Path.GetFileName path} in the copy became a link"
+    | Error _ -> Error $"{Path.GetFileName path} in the copy became a link that leads out of it"
 
 let private writeText copy path (text: string) =
     write copy path (fun stream -> stream.Write(ReadOnlySpan(UTF8Encoding(false).GetBytes text)))

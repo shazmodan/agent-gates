@@ -13,7 +13,7 @@ Decision:
 - `CompileError` says that a mutant cannot be written with its switch. Alone it could compile: `let a = None` is generic, and `let a = (if … then None else Some [])` is not. A mutant around the place of an error that another one caused can also be left out. Both are no result, and not a wrong one; the README has to say so (M5).
 - At most 100 mutants on a line; the others are `Ignored`.
 - The module writes only in directories of fsmutate, with names that start with `fsmutate-`, in the one for temporary files. Each program makes a new file next to the name that it gets, as tests can start other programs. Everything else is refused by writing nothing, and fsmutate reports a run without such a file (M3).
-- Before fsmutate writes a file of the copy, it checks that no link is in its path: the build can have made one.
+- Before fsmutate writes a file of the copy, it checks that no link leads out of the copy: the build can have made one.
 Consequences: at least two builds for a run. On `AgentGates.Core` 712 mutants take a minute.
 Deviation from plan: yes (04, section 7: the step for the line, and the second try).
 

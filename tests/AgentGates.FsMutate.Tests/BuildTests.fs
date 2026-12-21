@@ -172,7 +172,7 @@ let tests =
                                 mutants
                             |> Async.RunSynchronously
 
-                        Expect.equal result (Error "A.fs in the copy became a link") "refused"
+                        Expect.equal result (Error "A.fs in the copy became a link that leads out of it") "refused"
                         Expect.equal (File.ReadAllText(Path.Combine(outside, "A.fs"))) "mine" "as it was"
                     finally
                         deleteLink sub
