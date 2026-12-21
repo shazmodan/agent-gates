@@ -90,14 +90,22 @@ let private changesSince (repo: Git.Repo) (since: string) : Async<Result<(string
                     @ (untracked |> List.map (fun path -> path.Value, All)))
     }
 
-let private isIn (changes: (string * Changed) list) (mutant: Mutant) =
-    changes
-    |> List.exists (fun (path, changed) ->
-        // A project can write a name in another case than git on Windows and macOS.
-        path.Equals(mutant.File, StringComparison.OrdinalIgnoreCase)
-        && match changed with
-           | All -> true
-           | Lines lines -> seq { mutant.Span.Line .. mutant.Span.EndLine } |> Seq.exists lines.Contains)
+/// Finds out whether a mutant is on a line that changed.
+let private changedIn (changes: (string * Changed) list) : Mutant -> bool =
+    // There a project can write a name in another case than git does.
+    let ignoresCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+
+    let keyOf (path: string) =
+        if ignoresCase then path.ToUpperInvariant() else path
+
+    let byPath =
+        changes |> List.map (fun (path, changed) -> keyOf path, changed) |> Map.ofList
+
+    fun mutant ->
+        match Map.tryFind (keyOf mutant.File) byPath with
+        | Some All -> true
+        | Some(Lines lines) -> seq { mutant.Span.Line .. mutant.Span.EndLine } |> Seq.exists lines.Contains
+        | None -> false
 
 /// Builds and runs the tests for mutants that were found.
 let private test options run (events: Events) copy project sources mutants =
@@ -155,8 +163,7 @@ let run (options: Options) (events: Events) (repo: Git.Repo) : Async<Result<Outc
         match changes with
         | Error reason -> return Error reason
         | Ok changes ->
-            let select mutant =
-                changes |> Option.forall (fun changes -> isIn changes mutant)
+            let select = changes |> Option.map changedIn |> Option.defaultValue (fun _ -> true)
 
             return! analyze options events repo select
     }

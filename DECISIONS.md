@@ -8,10 +8,11 @@ Decision:
 - The score is shown with one decimal, rounded down, and compared without rounding: 69.99 % is not shown as 70 %.
 - With `--output`, the summary goes to standard error, as with the change guard.
 - The text and SARIF have only what no test notices. JSON has all mutants, also those that do not compile and the ignored ones with the reason.
-- A fingerprint has the rule, file, names around the expression, mutator and original text. Two equal expressions in one function have the same one.
+- A fingerprint has the rule, file, names around the expression, mutator and original text. Two equal expressions in one function have the same one. The name that a member has for its object is not in it.
 - FSM003 is there only with `--threshold`.
 - The schema of the JSON report is a copy of `mutation-testing-report-schema.json` of stryker-mutator/mutation-testing-elements (Apache-2.0), used by a test only.
-- `--dry-run` lists all mutants as text. With another format their status is `Pending`.
+- What is ignored or does not compile is not in the score, so that code on several lines can make it look better. The summary has those numbers, and the README has to say it (M5).
+- `--dry-run` lists all mutants as text, and refuses `--threshold`. With another format their status is `Pending`.
 Deviation from plan: no.
 
 ## ADR-028 — Running the tests (2026-12-21)

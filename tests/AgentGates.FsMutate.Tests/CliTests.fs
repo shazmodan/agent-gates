@@ -70,6 +70,7 @@ let tests =
                         project @ [ "--timeout-factor"; "0.5" ], "--timeout-factor must be from 1 to 1000"
                         project @ [ "--timeout-factor"; "NaN" ], "--timeout-factor must be from 1 to 1000"
                         project @ [ "--threshold"; "101" ], "--threshold must be from 0 to 100"
+                        project @ [ "--threshold"; "70" ], "--threshold has no meaning with --dry-run"
                         project @ [ "--output"; ".git/x" ], "--output .git/x is in the directory of git"
                         project, "no directory"
                     ] do

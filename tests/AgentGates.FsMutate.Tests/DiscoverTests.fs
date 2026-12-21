@@ -277,8 +277,8 @@ let private general =
                     [
                         "y > 1", "N.O.A.f.g"
                         "x > 2", "N.O.A.f"
-                        "x > 3", "N.O.A.T.this.M"
-                        "b > 4", "N.O.A.T._.P"
+                        "x > 3", "N.O.A.T.M"
+                        "b > 4", "N.O.A.T.P"
                         "e > 5", "N.O.A"
                     ]
                     "from the outside"

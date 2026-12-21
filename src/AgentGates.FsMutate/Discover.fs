@@ -210,7 +210,8 @@ let private symbolOf (path: SyntaxNode list) : string =
     let rec nameOfPattern pattern =
         match pattern with
         | SynPat.Named(ident = SynIdent(id, _)) -> id.idText
-        | SynPat.LongIdent(longDotId = ids) -> join ids.LongIdent
+        // Of a member without the name for the object, which says nothing.
+        | SynPat.LongIdent(longDotId = ids) -> (List.last ids.LongIdent).idText
         | SynPat.Typed(pat = inner)
         | SynPat.Attrib(pat = inner)
         | SynPat.Paren(pat = inner) -> nameOfPattern inner

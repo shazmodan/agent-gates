@@ -144,6 +144,7 @@ let private printLine (writer: TextWriter) (text: string) =
 let private readThreshold (args: ParseResults<Arguments>) : Result<float option, string> =
     match args.TryGetResult Threshold with
     | Some percent when not (percent >= 0.0 && percent <= 100.0) -> Error "--threshold must be from 0 to 100"
+    | Some _ when args.Contains Dry_Run -> Error "--threshold has no meaning with --dry-run, which tests nothing"
     | threshold -> Ok threshold
 
 let private findOutput
@@ -159,7 +160,14 @@ let private findOutput
         |> Result.mapError (fun reason -> $"--output {path} {reason}")
 
 /// Writes the result, and gives the exit code.
-let private report (out: TextWriter) (err: TextWriter) format (output: string option) isDryRun (info: Report.Info) =
+let private report
+    (out: TextWriter)
+    (err: TextWriter)
+    format
+    (output: unit -> Result<string option, string>)
+    isDryRun
+    (info: Report.Info)
+    =
     let text =
         match format with
         | Text when isDryRun ->
@@ -175,11 +183,12 @@ let private report (out: TextWriter) (err: TextWriter) format (output: string op
 
     let exitCode = if Report.isFailure info then 1 else 0
 
-    match output with
-    | None ->
+    match output () with
+    | Error reason -> Error reason
+    | Ok None ->
         out.Write text
         Ok exitCode
-    | Some path ->
+    | Ok(Some path) ->
         OutputFile.write path text
         |> Result.map (fun () ->
             // So that the log of a run says why it failed.
@@ -226,13 +235,15 @@ let private execute
 
             let runner = readRunner args
 
-            let output =
-                readThreshold args
-                |> Result.bind (fun threshold ->
-                    findOutput (Git.repoRoot repo) directory args
-                    |> Result.map (fun path -> threshold, path))
+            let findOutput () =
+                findOutput (Git.repoRoot repo) directory args
 
-            match project, tests, mutators, exclude, runner, output, host.Directory with
+            let threshold =
+                readThreshold args
+                // Said before a long run.
+                |> Result.bind (fun threshold -> findOutput () |> Result.map (fun _ -> threshold))
+
+            match project, tests, mutators, exclude, runner, threshold, host.Directory with
             | Error reason, _, _, _, _, _, _
             | _, Error reason, _, _, _, _, _
             | _, _, Error reason, _, _, _, _
@@ -240,7 +251,7 @@ let private execute
             | _, _, _, _, Error reason, _, _
             | _, _, _, _, _, Error reason, _
             | _, _, _, _, _, _, Error reason -> return Error reason
-            | Ok project, Ok tests, Ok mutators, Ok exclude, Ok runner, Ok(threshold, output), Ok copies ->
+            | Ok project, Ok tests, Ok mutators, Ok exclude, Ok runner, Ok threshold, Ok copies ->
                 let options: Analysis.Options =
                     {
                         Project = project
@@ -268,7 +279,8 @@ let private execute
                             out
                             err
                             (args.GetResult(Format, Text))
-                            output
+                            // Again, as the tests could have made a link there.
+                            findOutput
                             (args.Contains Dry_Run)
                             {
                                 Version = version ()

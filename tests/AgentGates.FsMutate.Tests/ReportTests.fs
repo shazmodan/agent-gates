@@ -83,6 +83,16 @@ let tests =
                 Expect.equal (Score.show 100.0) "100 %" "all"
                 Expect.equal (Score.show (100.0 * 14.0 / 19.0)) "73.6 %" "one decimal"
 
+                Expect.equal
+                    (Score.ofCounts
+                        { Score.count [] with
+                            Killed = 29
+                            Survived = 71
+                        }
+                     |> Option.map Score.show)
+                    (Some "29 %")
+                    "exact"
+
             testCase "the text has the survivors first, and what is known of each"
             <| fun () ->
                 Expect.equal

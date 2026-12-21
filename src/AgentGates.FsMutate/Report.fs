@@ -126,12 +126,14 @@ let json (info: Info) : string =
             @ reason
         )
 
+    let byFile = info.Mutants |> List.groupBy _.File |> Map.ofList
+
     let files =
         [
             for file, source in info.Sources do
-                match info.Mutants |> List.filter (fun m -> m.File = file) with
-                | [] -> ()
-                | mutants ->
+                match Map.tryFind file byFile with
+                | None -> ()
+                | Some mutants ->
                     file,
                     obj
                         [

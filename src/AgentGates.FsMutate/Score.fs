@@ -47,5 +47,6 @@ let isBelow (threshold: float) (score: float option) : bool =
 
 /// With one decimal, rounded down: a score that is too low never looks like the threshold.
 let show (percent: float) : string =
+    // 29 of 100 is a little less than 29.0 as a float.
     let shown = floor (percent * 10.0 + 1e-9) / 10.0
     shown.ToString("0.#", CultureInfo.InvariantCulture) + " %"

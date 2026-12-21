@@ -129,6 +129,52 @@ let tests =
                 Expect.equal code 2 "no such branch"
                 Expect.stringContains err "nothing" "which"
 
+            testCase "renamed, staged and Windows files since a commit"
+            <| fun () ->
+                let crlf = "module Calc.Crlf\r\n\r\nlet a = 1 > 2\r\nlet b = 3 > 4\r\n"
+                let project = Map.find "Calc/Calc.fsproj" (Map.ofList files)
+
+                let withFiles (names: string list) =
+                    let items =
+                        names
+                        |> List.map (fun name -> $"<Compile Include=\"{name}\" />")
+                        |> String.concat ""
+
+                    project
+                        .Replace("<Compile Include=\"Rules.fs\" />", items)
+                        .Replace("<Compile Include=\"Loops.fs\" />", "")
+
+                use repo =
+                    FixtureRepo.CreateFrom(
+                        ("Calc/Crlf.fs", crlf)
+                        :: ("Calc/Calc.fsproj", withFiles [ "Rules.fs"; "Crlf.fs" ])
+                        :: (files |> List.filter (fun (path, _) -> path <> "Calc/Calc.fsproj"))
+                    )
+
+                repo.Git [ "mv"; "Calc/Rules.fs"; "Calc/Moved.fs" ] |> ignore
+                File.WriteAllText(repo.FullPath "Calc/Crlf.fs", crlf.Replace("3 > 4", "3 > 5"))
+                repo.Write("Calc/Staged.fs", "module Calc.Staged\n\nlet isNew = true\n")
+                repo.Git [ "add"; "Calc/Staged.fs" ] |> ignore
+                repo.Write("Calc/Calc.fsproj", withFiles [ "Moved.fs"; "Crlf.fs"; "Staged.fs" ])
+                let since = [ "--since"; "HEAD" ]
+
+                Expect.equal
+                    (run repo since)
+                    (0,
+                     [
+                         "Calc/Crlf.fs:4:9 compare: 3 > 5 → 3 >= 5"
+                         "Calc/Staged.fs:3:13 bool: true → false"
+                         "2 mutants, 0 ignored"
+                     ],
+                     "")
+                    "nothing of the file that only moved"
+
+                let moved = repo.FullPath "Calc/Moved.fs"
+                File.WriteAllText(moved, File.ReadAllText(moved).Replace("n * 2", "n * 3"))
+                let _, lines, _ = run repo since
+                Expect.equal lines.Head "Calc/Moved.fs:36:23 arith: n * 3 → n / 3" "the line that changed too"
+                Expect.equal lines.Length 4 "and no other"
+
             testCase "a report in a file, and without mutants no build and no failure"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom files
