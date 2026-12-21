@@ -86,6 +86,32 @@ let findResult (root: string) (id: string) (relativePath: string) : Result<strin
             else
                 Error $"{info.FullName} is a symbolic link"))
 
+/// Most files and directories that a step may leave.
+let private maxEntries = 20_000
+
+/// The files in the directory of a step and below it, with paths that start there. Links are left out.
+let listResults (root: string) (id: string) : Result<string list, string> =
+    findResult root id "."
+    |> Result.bind (fun top ->
+        guard (fun () ->
+            let files = List<string>()
+            let waiting = Stack [ top ]
+            let mutable count = 0
+
+            while waiting.Count > 0 && count <= maxEntries do
+                for entry in DirectoryInfo(waiting.Pop()).EnumerateFileSystemInfos() do
+                    count <- count + 1
+
+                    if count <= maxEntries && isNull entry.LinkTarget then
+                        match entry with
+                        | :? DirectoryInfo -> waiting.Push entry.FullName
+                        | _ -> files.Add(Path.GetRelativePath(top, entry.FullName).Replace('\\', '/'))
+
+            if count > maxEntries then
+                Error $"the step left more than {maxEntries} files"
+            else
+                Ok(files |> Seq.sort |> List.ofSeq)))
+
 /// Removes what is in a directory. Links are removed, not followed: `Directory.Delete` cannot remove a
 /// directory with a junction in it.
 let private clear (directory: string) =

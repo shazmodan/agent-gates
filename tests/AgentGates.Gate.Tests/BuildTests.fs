@@ -126,6 +126,26 @@ let tests =
                     File.WriteAllBytes(log, bytes[.. bytes.Length * (part - 1) / part])
                     Expect.isError (BuildStep.readLog log) $"without 1/{part}"
 
+            testCase "a log of another build is an error"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom [ "a.proj", "<Project><Target Name=\"T\" /></Project>" ]
+
+                let spec =
+                    Process.spec
+                        "dotnet"
+                        [ "msbuild"; "a.proj"; "-nologo"; "-nodeReuse:false"; "-bl:a.binlog" ]
+                        repo.Root
+
+                Expect.isOk (Process.run spec |> Async.RunSynchronously) "the build"
+                Expect.isOk (BuildStep.readLog (repo.FullPath "a.binlog")) "its own log"
+                File.Move(repo.FullPath "a.binlog", repo.FullPath "b.binlog")
+
+                let reason =
+                    Expect.wantError (BuildStep.readLog (repo.FullPath "b.binlog")) "another one"
+
+                Expect.stringContains reason "not of this build" "why"
+
             testCase "a file that is no log is an error"
             <| fun () ->
                 let file = Path.GetTempFileName()

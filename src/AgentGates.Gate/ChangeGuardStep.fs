@@ -20,25 +20,41 @@ let installed: string * string list = "dotnet", [ "change-guard" ]
 let private mainBranches =
     [ "origin/HEAD"; "origin/main"; "origin/master"; "main"; "master" ]
 
+/// Why there is no base.
+type BaseProblem =
+    /// Nothing went wrong, but there is no commit that the change can be compared with.
+    | NoBase of reason: string
+    | GitProblem of Git.GitError
+
+/// A readable text for it.
+let describeProblem (problem: BaseProblem) : string =
+    match problem with
+    | NoBase reason -> reason
+    | GitProblem e -> Git.describe e
+
 /// The base for change-guard: what the person gave, or the main branch. Never `since` of `gate.json`, which the
 /// change itself can set to HEAD, so that nothing is seen, not even that (CG091). A local main branch that is
 /// HEAD is refused for the same reason: what was committed on it would not be seen.
-let findBase (repo: Git.Repo) (chosen: string option) : Async<Result<string, string>> =
+let findBase (repo: Git.Repo) (chosen: string option) : Async<Result<string, BaseProblem>> =
     let rec first refs =
         async {
             match refs with
-            | [] -> return Error "there is no main branch to compare with; give one with --since"
+            | [] -> return Error(NoBase "there is no main branch to compare with; give one with --since")
             | ref :: rest ->
                 match! Git.resolveCommit repo ref with
-                | Error _ -> return! first rest
+                | Error(Git.InvalidRef _) -> return! first rest
+                | Error e -> return Error(GitProblem e)
                 | Ok sha when ref.StartsWith("origin/", System.StringComparison.Ordinal) -> return Ok sha
                 | Ok sha ->
                     match! Git.resolveCommit repo "HEAD" with
                     | Ok head when head = sha ->
                         return
-                            Error
-                                $"'{ref}' is the same commit as HEAD, so commits on it would not be checked; give a base with --since (HEAD for uncommitted changes only)"
-                    | _ -> return Ok sha
+                            Error(
+                                NoBase
+                                    $"'{ref}' is the same commit as HEAD, so commits on it would not be checked; give a base with --since (HEAD for uncommitted changes only)"
+                            )
+                    | Ok _ -> return Ok sha
+                    | Error e -> return Error(GitProblem e)
         }
 
     match chosen with
@@ -46,7 +62,7 @@ let findBase (repo: Git.Repo) (chosen: string option) : Async<Result<string, str
     | Some ref ->
         async {
             let! sha = Git.resolveCommit repo ref
-            return sha |> Result.mapError Git.describe
+            return sha |> Result.mapError GitProblem
         }
 
 /// Runs the tool. Its errors fail the gate, and its warnings when `failOn` says so, wherever they are.
@@ -68,7 +84,7 @@ let run
         let! since = findBase repo chosenBase
 
         match since, OutputDirectory.forStep root step.Id with
-        | Error reason, _
+        | Error problem, _ -> return failed (describeProblem problem) []
         | _, Error reason -> return failed reason []
         | Ok since, Ok _ ->
             let args =

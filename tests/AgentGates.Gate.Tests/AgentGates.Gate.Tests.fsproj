@@ -15,15 +15,21 @@
     <Compile Include="BuildTests.fs" />
     <Compile Include="FormatTests.fs" />
     <Compile Include="ChangeGuardTests.fs" />
+    <Compile Include="TestResultsTests.fs" />
+    <Compile Include="DiffCoverageTests.fs" />
+    <Compile Include="TestStepTests.fs" />
     <Compile Include="GateFilesTests.fs" />
     <Compile Include="GateTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\schemas\gate.schema.json" LogicalName="gate.schema.json" />
+    <EmbeddedResource Include="..\..\Directory.Packages.props" LogicalName="Directory.Packages.props" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Expecto" />
+    <PackageReference Include="Expecto.FsCheck" />
     <PackageReference Include="JsonSchema.Net" />
     <PackageReference Include="YoloDev.Expecto.TestSdk" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

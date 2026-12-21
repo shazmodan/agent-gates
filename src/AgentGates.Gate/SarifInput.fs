@@ -28,11 +28,21 @@ type SarifResult =
     }
 
 /// The file of the repository that a tool means, if it is one: a tool can name any path.
-let private findFile (finder: Paths.Finder) (path: string) : string option =
+let private findFile (root: string) (finder: Paths.Finder) (path: string) : string option =
     try
         if path.Length > Paths.maxFindLength then
             None
         else
+            // The SDK can write this for the top of the repository, for builds that are the same everywhere.
+            let path =
+                if
+                    path.StartsWith("/_/", StringComparison.Ordinal)
+                    && File.Exists(Path.Combine(root, path.Substring 3))
+                then
+                    path.Substring 3
+                else
+                    path
+
             match Paths.repoPath path with
             | Ok path -> Some path.Value
             | Error _ -> finder.Find path |> Option.map _.Value
@@ -41,6 +51,24 @@ let private findFile (finder: Paths.Finder) (path: string) : string option =
     | :? NotSupportedException
     | :? UnauthorizedAccessException
     | :? IOException -> None
+
+/// Finds the files that a tool names in a repository. It remembers them: looking at links takes time, and many
+/// findings are in the same file.
+type Places(root: string) =
+    let known = Dictionary<string, string option>()
+    let finder = Paths.Finder(root, maxPathWork)
+
+    /// Whether there was more to look at than allowed. What was found is not complete then.
+    member _.Exceeded = finder.Exceeded
+
+    /// The path in the repository, or None when it is not there.
+    member _.Find(path: string) : string option =
+        match known.TryGetValue path with
+        | true, file -> file
+        | _ ->
+            let file = findFile root finder path
+            known[path] <- file
+            file
 
 /// A fingerprint for a tool that gives none. Without the numbers in the message, so that a line number in it
 /// does not make an old finding a new one. Two findings with the same message in a file have the same one.
@@ -57,19 +85,7 @@ let private withFingerprint (finding: Finding) : Finding =
 
 /// Places the findings in the repository.
 let toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, string> =
-    // Looking at links takes time, and many findings are in the same file.
-    let known = Dictionary<string, string option>()
-
-    let finder = Paths.Finder(root, maxPathWork)
-
-    let find path =
-        match known.TryGetValue path with
-        | true, file -> file
-        | _ ->
-            let file = findFile finder path
-            known[path] <- file
-            file
-
+    let places = Places root
     let mutable unplaced = 0
 
     let findings =
@@ -78,7 +94,7 @@ let toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, str
                 let location =
                     finding.Location
                     |> Option.bind (fun l ->
-                        find l.Path
+                        places.Find l.Path
                         |> Option.map (fun path ->
                             { l with
                                 Path = path
@@ -91,7 +107,7 @@ let toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, str
                 withFingerprint { finding with Location = location }
         ]
 
-    if finder.Exceeded then
+    if places.Exceeded then
         Error "looking for its files takes too long: it names too many or too deep directories"
     else
         Ok
@@ -132,17 +148,25 @@ let private readOrdinary (path: string) : Result<string, string> =
             use reader = new StreamReader(new MemoryStream(bytes, 0, count))
             Ok(reader.ReadToEnd())
 
-/// Reads a file in the directory of a step.
-let read (root: string) (id: string) (relativePath: string) : Result<SarifResult, string> =
+/// The text of a file in the directory of a step.
+let readText (root: string) (id: string) (relativePath: string) : Result<string, string> =
     let find () =
         OutputDirectory.findResult root id relativePath
 
+    try
+        find ()
+        |> Result.bind readOrdinary
+        // The links are looked at again, for something that the step left running.
+        |> Result.bind (fun text -> find () |> Result.map (fun _ -> text))
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException as ex -> Error ex.Message
+
+/// Reads a file in the directory of a step.
+let read (root: string) (id: string) (relativePath: string) : Result<SarifResult, string> =
     let result =
         try
-            find ()
-            |> Result.bind readOrdinary
-            // The links are looked at again, for something that the step left running.
-            |> Result.bind (fun text -> find () |> Result.map (fun _ -> text))
+            readText root id relativePath
             |> Result.bind Sarif.read
             |> Result.bind (fun runs ->
                 if (runs |> List.sumBy _.Findings.Length) > maxFindings then

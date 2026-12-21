@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M3 — Tests and diff coverage (next)
+Milestone: plan 05 M4 — Baseline and ratchet (next)
 Status: not started
 
 ## Milestones (plan 01 — change guard)
@@ -64,7 +64,11 @@ Status: not started
   - [x] T2.2 Build step
   - [x] T2.3 Format step (ADR-018)
   - [x] T2.4 Change-guard step (ADR-018)
-- [ ] M3 — Tests and diff coverage
+- [x] M3 — Tests and diff coverage (merged 2026-12-21; both reviewers approved in round 2)
+  - [x] Three security follow-ups of M2
+  - [x] T3.1 Spike: `dotnet test`, TRX, coverage (ADR-019)
+  - [x] T3.2 Test step
+  - [x] T3.3 Diff-coverage step
 - [ ] M4 — Baseline and ratchet
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
 - [ ] M6 — Integration docs, dogfooding, release prep
@@ -90,9 +94,8 @@ Status: not started
 - Plan 05 M1: CG030 reports the test "a valid configuration is still a tool error, because no step can run yet". Steps can run now, so a test for exit code 1 replaced it. The owner let the recommended option be taken (2026-12-20): merge with this one known error, without an exception.
 - Plan 05 M2 security: response files (`Directory.Build.rsp`) change how `dotnet build` runs; GATE003 and change-guard report a change of them, and the build step does not pass `-noAutoResponse`, because repositories need them.
 - Plan 05 M2, for the README (M6): `--accept-gate-change` is for a person only, and CI has to give `--since` itself.
-- Plan 05 M2 security, to do first in M3: `--accept-gate-change` hides why the check of the gate's own files could not run (Cli.fs); show it, and keep errors of git as errors.
-- Plan 05 M2 security, to do first in M3: guarded files in subdirectories that git ignores are not reported (GateFiles.fs).
-- Plan 05 M2 security, to do first in M3: nothing checks that the log of the build is from this build. A program that was left running could put another one there, which hides warnings; errors still fail the step.
+- Plan 05 M3 security: a changed source file without coverage data is only a note, as the plan asks. A policy setting could make it fail when it is not a test.
+- Plan 05 M3: `[ExcludeFromCodeCoverage]` and coverage settings in run settings take lines out of the diff coverage without a word. change-guard could report new ones.
 - Plan 05 M2 security: a program that a step leaves running can still write under `.gate` while later steps run (needs job objects or process groups, as in ADR-006).
 - Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
 - Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.

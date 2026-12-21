@@ -3,6 +3,7 @@
 module AgentGates.Gate.GateFiles
 
 open System
+open System.Collections.Generic
 open System.IO
 open AgentGates.Core
 open AgentGates.Core.Findings
@@ -51,10 +52,26 @@ let private findingFor (message: string) (path: string) : Finding =
         Properties = Map.empty
     }
 
-/// The guarded files at the top that are on the disk, with the names that they have there.
-let private onDisk (root: string) : string list =
-    [ "", root; ".config/", Path.Combine(root, ".config") ]
-    |> List.collect (fun (prefix, directory) ->
+/// The directories that a path is in, each with a '/' at its end. The top of the repository is "".
+let private directoriesOf (path: string) : string list =
+    [
+        for i in path.Length - 1 .. -1 .. 0 do
+            if path[i] = '/' then
+                path.Substring(0, i + 1)
+    ]
+
+/// The guarded files on the disk, with the names that they have there: at the top, and in every directory with
+/// a known file in it or below it. Others, such as those of downloaded packages, have nothing that is built.
+let private onDisk (root: string) (known: string list) : string list =
+    let directories = HashSet<string>([ ""; ".config/" ], StringComparer.Ordinal)
+
+    for path in known do
+        directories.UnionWith(directoriesOf path)
+
+    directories
+    |> Seq.collect (fun prefix ->
+        let directory = Path.Combine(root, prefix)
+
         if Directory.Exists directory then
             Directory.EnumerateFiles directory
             |> Seq.map (fun file -> prefix + Path.GetFileName file)
@@ -62,6 +79,7 @@ let private onDisk (root: string) : string list =
             |> List.ofSeq
         else
             [])
+    |> List.ofSeq
 
 /// Whether names that differ in case only mean one file, as these systems commonly have it.
 let ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -70,18 +88,18 @@ let ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
 let private findBase (repo: Git.Repo) (chosen: string option) =
     async {
         match! ChangeGuardStep.findBase repo chosen with
-        | Error reason -> return Error reason
+        | Error problem -> return Error problem
         | Ok since ->
             let! sha = Git.mergeBase repo since "HEAD"
-            return sha |> Result.mapError Git.describe
+            return sha |> Result.mapError ChangeGuardStep.GitProblem
     }
 
 /// A result with an error for each guarded file that the change touches, or that git does not know. None when
 /// there is nothing to say.
-let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult option, string>> =
+let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult option, ChangeGuardStep.BaseProblem>> =
     async {
         match! findBase repo chosen with
-        | Error reason -> return Error reason
+        | Error problem -> return Error problem
         | Ok baseSha ->
             let! changed = Git.nameStatus repo baseSha None
             let! untracked = Git.untrackedFiles repo
@@ -90,7 +108,7 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
             match changed, untracked, tracked with
             | Error e, _, _
             | _, Error e, _
-            | _, _, Error e -> return Error(Git.describe e)
+            | _, _, Error e -> return Error(ChangeGuardStep.GitProblem e)
             | Ok changed, Ok untracked, Ok tracked ->
                 let untracked = untracked |> List.map _.Value
 
@@ -104,17 +122,15 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
 
                 let comparison =
                     if ignoreCase then
-                        StringComparison.OrdinalIgnoreCase
+                        StringComparer.OrdinalIgnoreCase
                     else
-                        StringComparison.Ordinal
+                        StringComparer.Ordinal
 
                 // In no diff, so that nobody would see what is in it.
                 let ignored =
-                    onDisk (Git.repoRoot repo)
-                    |> List.filter (fun path ->
-                        tracked @ untracked
-                        |> List.exists (fun known -> known.Equals(path, comparison))
-                        |> not)
+                    let known = tracked @ untracked
+                    let names = HashSet<string>(known, comparison)
+                    onDisk (Git.repoRoot repo) known |> List.filter (names.Contains >> not)
 
                 let findings =
                     (touched
@@ -135,6 +151,14 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
                                     FailOn = Some Severity.Error
                                 }
                         )
+    }
+
+/// The result when a person accepted that there is nothing to compare with. The report shows why.
+let notChecked (reason: string) : StepResult =
+    { failed stepId "" [] with
+        Outcome =
+            Skipped
+                $"the files that decide what the gate runs were not checked: {reason}; accepted with --accept-gate-change"
     }
 
 /// What a person accepted. It stays in the SARIF report, as warnings that fail nothing.
