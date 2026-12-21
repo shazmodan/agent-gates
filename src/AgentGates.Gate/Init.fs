@@ -99,7 +99,13 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
     }
 
 /// The text of `gate.json`, with the steps that can run. `analyzers` is the directory of those for F#.
-let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) (analyzers: string option) : string =
+let write
+    (detected: Detected)
+    (hasChangeGuard: bool)
+    (hasFormat: bool)
+    (analyzers: string option)
+    (hasFloorplan: bool)
+    : string =
     use stream = new MemoryStream()
 
     (use writer =
@@ -153,6 +159,9 @@ let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) (analyze
 
      analyzers
      |> Option.iter (fun path -> stepWith "fsharp-analyzers" whenDone [ "build" ] (fun () -> list "analyzers" [ path ]))
+
+     if hasFloorplan then
+         step "floorplan-diff" whenDone [ "build" ]
 
      step "nuget-audit" whenDone [ "build" ]
      writer.WriteEndArray()
@@ -241,8 +250,22 @@ let runWith
                     else
                         async.Return(Tools.Available, None)
 
+                let usesFloorplan =
+                    detected.HasFSharpProject && hasExtension [ ".sln"; ".slnx" ] detected.Solution
+
+                let! floorplan =
+                    if usesFloorplan then
+                        find Tools.floorplan
+                    else
+                        async.Return Tools.Available
+
                 let text =
-                    write detected (changeGuard = Tools.Available) (fantomas = Tools.Available) (snd analyzers)
+                    write
+                        detected
+                        (changeGuard = Tools.Available)
+                        (fantomas = Tools.Available)
+                        (snd analyzers)
+                        (usesFloorplan && floorplan = Tools.Available)
 
                 // A path can have something that the configuration does not allow.
                 match parse text with
@@ -280,6 +303,7 @@ let runWith
                                 yield! missing "change-guard" changeGuard
                                 yield! missing "format" fantomas
                                 yield! missing "fsharp-analyzers" (fst analyzers)
+                                yield! missing "floorplan-diff" floorplan
 
                                 if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
                                     $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`."

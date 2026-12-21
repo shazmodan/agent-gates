@@ -64,6 +64,7 @@ let tests =
                     Expect.isTrue (GateFiles.isGuarded path) path
 
                 Expect.isTrue (GateFiles.isGuarded "src/fcc.json") "the limits of the analyzers"
+                Expect.isTrue (GateFiles.isGuarded "src/floorplan.json") "the rules of Floorplan"
 
                 for path in [ "src/gate.json"; "src/global.json"; "a-nuget.config"; "src/A.cs" ] do
                     Expect.isFalse (GateFiles.isGuarded path) path
@@ -166,6 +167,37 @@ let tests =
                 git repo [ "branch"; "-m"; "other" ]
                 let code, output = gate repo []
                 Expect.equal code 2 output
+
+            testCase "the files with rules that floorplan.json names"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "app/floorplan.json",
+                            "// rules\n{ \"catalogs\": [ \"rules/ours.json\", \"./hidden.json\", \"../../out.json\" ] }"
+                            "app/rules/ours.json", "{}"
+                            "app/other.json", "{}"
+                            "lib/floorplan.json", "{ \"catalogs\": 1 }"
+                            ".gitignore", "hidden.json\n"
+                        ]
+
+                Expect.equal (touched repo) [] "no change"
+                repo.Write("app/other.json", "{ }")
+                Expect.equal (touched repo) [] "not named"
+                repo.Write("app/rules/ours.json", "{ \"remove\": [] }")
+                Expect.equal (touched repo) [ "app/rules/ours.json" ] "changed"
+                repo.Write("app/hidden.json", "{}")
+                Expect.equal (touched repo |> List.sort) [ "app/hidden.json"; "app/rules/ours.json" ] "ignored by git"
+
+            testCase "a file of the gate that is a link"
+            <| fun () ->
+                // Windows needs a right for it that not everybody has.
+                if not (System.OperatingSystem.IsWindows()) then
+                    use repo = FixtureRepo.CreateFrom [ "rules.json", "{}" ]
+                    File.CreateSymbolicLink(repo.FullPath "floorplan.json", "rules.json") |> ignore
+                    git repo [ "add"; "-A" ]
+                    git repo [ "commit"; "-q"; "-m"; "link" ]
+                    Expect.equal (touched repo) [ "floorplan.json" ] "its text is in another file"
 
             testCase "an ignored file that differs in case from a tracked one"
             <| fun () ->

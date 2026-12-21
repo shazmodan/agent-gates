@@ -3,10 +3,12 @@
 module AgentGates.Gate.Baseline
 
 open System
+open System.Collections.Generic
 open System.Globalization
 open System.IO
 open System.Security.Cryptography
 open System.Text
+open System.Text.Json
 open System.Threading
 open AgentGates.Core
 open AgentGates.Core.Findings
@@ -22,6 +24,7 @@ let hasBaseline (step: Step) : bool =
     | Builtin Build
     | Builtin Builtin.Format
     | Builtin NugetAudit
+    | Builtin FloorplanDiff
     | Builtin(FSharpAnalyzers _) -> true
     | Builtin Test
     | Builtin DiffCoverage
@@ -98,6 +101,9 @@ type Setting =
         Refresh: bool
         /// Runs a step in another working tree.
         RunStep: Git.Repo -> Step -> Async<StepResult>
+        /// Gets the text of the models that steps made of the base, by the id of the step. In memory, so that no other
+        /// run can change or remove what this one uses.
+        Models: Dictionary<string, string>
     }
 
 /// What tells programs apart that a step uses. Those of the repository belong to its commit.
@@ -189,6 +195,23 @@ let private tryRead (file: string) : Finding list option =
     | :? UnauthorizedAccessException -> None
 
 /// Remembering is only for speed, so that it does not matter when it fails.
+let private writeText (file: string) (text: string) =
+    try
+        // Larger ones would not be read.
+        if int64 (Encoding.UTF8.GetByteCount text) <= SarifInput.maxSize then
+            // Another run can read it at any time.
+            let unfinished = $"{file}.{Guid.NewGuid():N}"
+
+            try
+                File.WriteAllText(unfinished, text)
+                File.Move(unfinished, file, true)
+            finally
+                // Nothing when it was moved.
+                File.Delete unfinished
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException -> ()
+
 let private write (file: string) (findings: Finding list) =
     let runs: Sarif.Run list =
         findings
@@ -202,29 +225,53 @@ let private write (file: string) (findings: Finding list) =
                 Findings = findings
             })
 
-    try
-        // Another run can read it at any time.
-        let unfinished = $"{file}.{Guid.NewGuid():N}"
-        let text = Sarif.write runs
+    writeText file (Sarif.write runs)
 
-        // Larger ones would not be read.
-        if int64 (Encoding.UTF8.GetByteCount text) <= SarifInput.maxSize then
-            File.WriteAllText(unfinished, text)
-            File.Move(unfinished, file, true)
+/// The model that a step made of the base, next to what it found.
+let private modelFile (file: string) =
+    Path.ChangeExtension(file, ".model.json")
+
+/// A remembered model. None when there is none that can be used.
+let private tryReadModel (file: string) : string option =
+    let isJson (text: string) =
+        try
+            use _ = JsonDocument.Parse text
+            true
+        with :? JsonException ->
+            false
+
+    try
+        SarifInput.readOrdinary (modelFile file)
+        |> Result.toOption
+        |> Option.filter isJson
     with
     | :? IOException
-    | :? UnauthorizedAccessException -> ()
+    | :? UnauthorizedAccessException -> None
 
 /// Most results that are kept.
 let private maxFiles = 1000
+
+/// Most bytes of them. Models of large solutions are large.
+let private maxBytes = 2L * 1024L * 1024L * 1024L
 
 let private removeOld (directory: string) =
     try
         DirectoryInfo(Path.Combine(directory, "baselines")).GetFiles()
         |> Array.sortByDescending _.LastWriteTimeUtc
-        |> Array.iteri (fun i file ->
-            if i >= maxFiles || DateTime.UtcNow - file.LastWriteTimeUtc > maxAge then
-                file.Delete())
+        |> Array.fold
+            (fun (count, bytes) file ->
+                let count, bytes = count + 1, bytes + file.Length
+
+                if
+                    count > maxFiles
+                    || bytes > maxBytes
+                    || DateTime.UtcNow - file.LastWriteTimeUtc > maxAge
+                then
+                    file.Delete()
+
+                count, bytes)
+            (0, 0L)
+        |> ignore
     with
     | :? IOException
     | :? UnauthorizedAccessException -> ()
@@ -320,7 +367,17 @@ let private runOnBase (setting: Setting) (steps: Step list) : Async<Result<(Step
                     let baselineOf (step: Step) : StepBaseline =
                         let result = results |> List.find (fun r -> r.Id = step.Id)
 
+                        // Before the working tree is removed.
+                        let model =
+                            if step.Work = Builtin FloorplanDiff && result.Outcome = Finished then
+                                SarifInput.readText (Git.repoRoot tree) step.Id FloorplanStep.modelPath
+                                |> Result.map (fun text -> setting.Models[step.Id] <- text)
+                                |> Result.mapError (fun reason -> $"its model cannot be read: {reason}")
+                            else
+                                Ok()
+
                         match result.Outcome with
+                        | Finished when model.IsError -> model |> Result.map (fun () -> [])
                         | Finished ->
                             result.Findings
                             |> List.map (moveMessages (Git.repoRoot tree) (Git.repoRoot setting.Repo))
@@ -342,25 +399,44 @@ let private runOrRemember (setting: Setting) (steps: Step list) : Async<Result<M
         match! cacheFiles setting steps with
         | Error reason -> return Error reason
         | Ok files ->
+            let tryRemember (step: Step, file: string) =
+                let findings = tryRead file
+
+                if step.Work = Builtin FloorplanDiff then
+                    Option.map2 (fun findings model -> step, findings, Some model) findings (tryReadModel file)
+                else
+                    findings |> Option.map (fun findings -> step, findings, None)
+
             let remembered =
                 if setting.Refresh then
                     []
                 else
-                    files
-                    |> List.choose (fun (step, file) ->
-                        tryRead file |> Option.map (fun findings -> step.Id, Ok findings))
+                    files |> List.choose tryRemember
 
             if remembered.Length = steps.Length then
-                return Ok(Map.ofList remembered)
+                for step, _, model in remembered do
+                    model |> Option.iter (fun model -> setting.Models[step.Id] <- model)
+
+                return
+                    Ok(
+                        remembered
+                        |> List.map (fun (step, findings, _) -> step.Id, Ok findings)
+                        |> Map.ofList
+                    )
             else
                 let! found = runOnBase setting steps
 
                 return
                     found
                     |> Result.map (fun found ->
-                        for (_, file), (_, baseline) in List.zip files found do
+                        for (step, file), (_, baseline) in List.zip files found do
                             match baseline with
-                            | Ok findings -> write file findings
+                            | Ok findings ->
+                                write file findings
+
+                                match setting.Models.TryGetValue step.Id with
+                                | true, model -> writeText (modelFile file) model
+                                | false, _ -> ()
                             // It can have another reason than the base, so it is tried again.
                             | Error _ -> ()
 

@@ -90,7 +90,8 @@
             "diff-coverage",
             "change-guard",
             "nuget-audit",
-            "fsharp-analyzers"
+            "fsharp-analyzers",
+            "floorplan-diff"
           ]
         },
         "command": {

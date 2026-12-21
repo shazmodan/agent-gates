@@ -69,7 +69,7 @@ Exit codes: `0` nothing got worse, `1` regressions or a step that could not do i
 | `steps[].threshold` | For `diff-coverage`, in percent. |
 | `steps[].analyzers` | For `fsharp-analyzers`: directories with analyzers, from the top of the repository, or in `{nuget}/`, the directory where NuGet keeps packages. |
 | `steps[].includeTests` | For `fsharp-analyzers`: whether it also looks at projects with tests (default: no). |
-| `policy.failOn` | From which severity findings of change-guard fail the gate: `error` (default) or `warning`. |
+| `policy.failOn` | From which severity findings of change-guard and Floorplan fail the gate: `error` (default) or `warning`. |
 | `policy.newCode.diffCoverage` | The threshold for steps without their own (default 80). |
 
 The file is read strictly: an unknown property is an error. The schema is in [schemas/gate.schema.json](../schemas/gate.schema.json).
@@ -84,6 +84,7 @@ The file is read strictly: an unknown property is an error. The schema is in [sc
 | `test` | `dotnet test` (VSTest) | Every failed test counts. |
 | `diff-coverage` | Nothing; reads the coverage of the `test` step. Test projects need `coverlet.collector`. | Only changed lines count. |
 | `fsharp-analyzers` | `dotnet fsharp-analyzers` on the F# projects, see below | Compared with the base. |
+| `floorplan-diff` | `dotnet floorplan`, see below | Compared with the base. |
 | `nuget-audit` | `dotnet list package --vulnerable`, which needs the network | Compared with the base. |
 
 ### Analyzers for F#
@@ -106,6 +107,28 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 - The step fails when an analyzer crashes, and when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
 - A project with tests is one that refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`, in the project file itself.
 - A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). Nothing reports a comment that silences an analyzer (`// fsharpanalyzer: ignore-line`).
+
+### Architecture with Floorplan
+
+The step `floorplan-diff` makes a model of the solution with [Floorplan](https://github.com/shazmodan/floorplan), for the change and for the base, and compares them. `gate init` adds it to a solution with F# projects when the tool is installed.
+
+**The package `Floorplan` on nuget.org is another one, of somebody else.** Make the package from the repository, and name only its directory as the source:
+
+```bash
+dotnet pack src/Floorplan.Cli -c Release -o packages   # in the repository of Floorplan
+dotnet tool install Floorplan --source <that directory>
+```
+
+`dotnet tool restore` looks in the sources of `nuget.config`. Map the name to your own source there (`packageSourceMapping`), so that it never comes from nuget.org.
+
+
+- What breaks a rule of `floorplan.json` (FP010, FP013) fails the gate, unless the base breaks it too. The rules are those of the change, for both, from the directory of the solution or else from the top of the repository.
+- Other changes of the architecture, such as a module that got an effect (FP001), are warnings. They only fail the gate with `policy.failOn` set to `warning`.
+- A module that breaks the rule for pure modules already fails again when it gets a new kind of effect. That is decided by the file, so another module in the same file counts too. More of the same kind of effect is not reported.
+- A model has at most 100 MB. The step fails when that of the solution is larger.
+- Without the base (`--no-baseline`, or a base that cannot be built), only broken rules (FP010, FP013) in changed files are reported, by the first file of a module. The other rules need two models and find nothing.
+- Floorplan builds the solution itself. The step fails when that build fails, because the tool would go on with the output of an earlier one.
+- A change of `floorplan.json` is [GATE003](gate-rules/GATE003.md). So is a change of the files with effect rules that it names (`catalogs`), and a link to one.
 
 ## What counts as new
 
@@ -171,3 +194,9 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [FCC002](gate-rules/FCC002.md) | warning | Matches nested too deeply |
 | [FCC003](gate-rules/FCC003.md) | warning | Function with too many parameters |
 | [FCC004](gate-rules/FCC004.md) | warning | Function that is too long |
+| [FP001](gate-rules/FP001.md) | warning | Module is less pure than before |
+| [FP003](gate-rules/FP003.md) | warning | First use of a kind of system |
+| [FP010](gate-rules/FP010.md) | error | Dependency that breaks a layer rule |
+| [FP012](gate-rules/FP012.md) | warning | New cycle of modules |
+| [FP013](gate-rules/FP013.md) | error | Effect in a module that must be pure |
+| [FP021](gate-rules/FP021.md) | warning | Entry point removed |

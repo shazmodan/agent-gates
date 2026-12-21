@@ -1,5 +1,23 @@
 # Decisions
 
+## ADR-024 — Floorplan in the gate (2026-12-21)
+Context: plan 03 M7. The behaviour of Floorplan 0.1.0 was tried from its repository.
+Decision:
+- The step makes a model of the base in its working tree (`floorplan analyze --format json`), which is kept next to the remembered results, and one of the change, and compares them with `floorplan diff --format sarif`.
+- **What is old.** `diff` reports every broken rule of the new model, also old ones. The model of the base is therefore also compared with itself, and what that reports (rule and fingerprint) is left out. A module that breaks FP013 on the base and has FP001 or FP002 in the change is new again, because the fingerprint is only that of the module; SARIF has no name for it, so its file is compared. Both use the `floorplan.json` of the change, so a new rule makes nothing new of what was there; the change of the file is GATE003.
+- The findings are about the change, as those of change-guard: `policy.failOn` says whether warnings fail. FP001, FP003, FP012 and FP021 are often what was asked for.
+- Without a model of the base (`--no-baseline`, or a base that cannot be built) the model of the change is compared with itself, and broken rules in changed files count.
+- `floorplan analyze` goes on with the output of an earlier build when its own build fails, and ends with 0. The step fails when the tool says so, which depends on its words ("The build failed"): version 0.1.0 has no other sign. The step `build` that `gate init` puts before it fails for the same code. Its exit code has to fit the result, as with change-guard.
+- A run has the model of the base in memory and writes it to its own directory for the comparison, so that another run cannot change or remove what it uses. What is remembered is only for speed: a result without its model, or a damaged one, is made again. All remembered results have at most 2 GB.
+- The version of the tool is not part of the name of a remembered model: `dotnet floorplan` uses the tool of the manifest, which is part of the commit of the base, or reported by GATE003 when git ignores it. Without one, `dotnet` also runs a program `dotnet-floorplan` of the `PATH`; the package makes none (its command is `floorplan`), so a person made that, and has to use `--refresh-baseline` after a change of it.
+- `diff` writes places relative to the directory of the solution; the step puts that before them.
+- **The name `Floorplan` on nuget.org is another package, of somebody else.** No hint of the gate installs it from there: the command names a directory as the only source. A better name for the package is a decision of the owner.
+- The tests use a program that stands in for the tool. The real one was run by hand.
+- The files that `catalogs` names can take effect rules away, for the change only, so they are guarded like `floorplan.json`.
+- The models of the base and the change can come from two versions of the tool when the change updates it. That is GATE003, so a person looks at it; refusing to compare them would block every update.
+- The gate does not check `packageSourceMapping`. The other package is no .NET tool today, so `dotnet tool restore` refuses it; see the follow-ups.
+Consequences: more of the same kind of effect in a module that breaks the rule already is not reported. Deviation from plan: no.
+
 ## ADR-023 — Analyzers for F# in the gate (2026-12-21)
 Context: plan 02 M6. The behaviour of `fsharp-analyzers` 0.43.1 was tried with FSharp.CognitiveComplexity.Analyzers 0.0.0-alpha.0.5, which is not on nuget.org.
 Decision:

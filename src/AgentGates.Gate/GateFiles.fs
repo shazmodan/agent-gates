@@ -5,6 +5,7 @@ module AgentGates.Gate.GateFiles
 open System
 open System.Collections.Generic
 open System.IO
+open System.Text.Json
 open AgentGates.Core
 open AgentGates.Core.Findings
 open AgentGates.Gate.Step
@@ -23,9 +24,15 @@ let private atTop =
     ]
 
 /// Files in any directory: arguments of the build, what Fantomas does not look at, and the limits of the analyzers
-/// for F#.
+/// for F#, and the rules of Floorplan.
 let private anywhere =
-    [ "directory.build.rsp"; "msbuild.rsp"; ".fantomasignore"; "fcc.json" ]
+    [
+        "directory.build.rsp"
+        "msbuild.rsp"
+        ".fantomasignore"
+        "fcc.json"
+        "floorplan.json"
+    ]
 
 /// Whether a path of the repository decides what the gate runs. In any case: some systems do not look at it.
 let isGuarded (path: string) : bool =
@@ -79,6 +86,36 @@ let private onDisk (root: string) (known: string list) : string list =
 /// Whether names that differ in case only mean one file, as these systems commonly have it.
 let ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
 
+/// The files with effect rules (`catalogs`) that a `floorplan.json` names: they can take rules away. Nothing for a file
+/// that cannot be read, because Floorplan refuses it too.
+let private catalogsOf (root: string) (config: string) : string list =
+    let directory = Path.Combine(root, config.Substring(0, config.LastIndexOf '/' + 1))
+
+    try
+        match SarifInput.readOrdinary (Path.Combine(root, config)) with
+        | Error _ -> []
+        | Ok text ->
+            use document =
+                JsonDocument.Parse(text, JsonDocumentOptions(CommentHandling = JsonCommentHandling.Skip))
+
+            match document.RootElement.TryGetProperty "catalogs" with
+            | true, names ->
+                [
+                    for name in names.EnumerateArray() do
+                        match Paths.toRepoPath root (Path.GetFullPath(Path.Combine(directory, name.GetString()))) with
+                        | Ok path -> path.Value
+                        // Floorplan refuses those outside of the directory.
+                        | Error _ -> ()
+                ]
+            | false, _ -> []
+    with
+    | :? JsonException
+    | :? InvalidOperationException
+    | :? ArgumentException
+    | :? NotSupportedException
+    | :? IOException
+    | :? UnauthorizedAccessException -> []
+
 /// The base is that of change-guard, and there is no other: `since` of `gate.json` is part of what is checked.
 let private findBase (repo: Git.Repo) (chosen: string option) =
     async {
@@ -107,31 +144,61 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
             | Ok changed, Ok untracked, Ok tracked ->
                 let untracked = untracked |> List.map _.Value
 
-                let touched =
-                    changed
-                    |> List.collect (fun change -> change.Path :: Option.toList change.OldPath)
-                    |> List.map _.Value
-                    |> List.append untracked
-                    |> List.distinct
-                    |> List.filter isGuarded
-
                 let comparison =
                     if ignoreCase then
                         StringComparer.OrdinalIgnoreCase
                     else
                         StringComparer.Ordinal
 
+                let root = Git.repoRoot repo
+                let known = tracked @ untracked
+
+                // Those of the change are enough: another list of them is a change of the file with the list.
+                let catalogs =
+                    known
+                    |> List.filter (fun path -> Path.GetFileName(path).ToLowerInvariant() = "floorplan.json")
+                    |> List.collect (catalogsOf root)
+                    |> List.distinct
+
+                let isCatalog =
+                    let names = HashSet<string>(catalogs, comparison)
+                    fun (path: string) -> names.Contains path
+
+                let touched =
+                    changed
+                    |> List.collect (fun change -> change.Path :: Option.toList change.OldPath)
+                    |> List.map _.Value
+                    |> List.append untracked
+                    |> List.distinct
+                    |> List.filter (fun path -> isGuarded path || isCatalog path)
+
                 // In no diff, so that nobody would see what is in it.
                 let ignored =
-                    let known = tracked @ untracked
                     let names = HashSet<string>(known, comparison)
-                    onDisk (Git.repoRoot repo) known |> List.filter (names.Contains >> not)
+
+                    onDisk root known
+                    @ (catalogs |> List.filter (fun path -> File.Exists(Path.Combine(root, path))))
+                    |> List.distinct
+                    |> List.filter (names.Contains >> not)
+
+                // A change of what the link leads to would not be seen.
+                let linked =
+                    (known |> List.filter isGuarded) @ catalogs
+                    |> List.distinct
+                    |> List.filter (fun path ->
+                        let full = Path.GetFullPath(Path.Combine(root, path))
+                        File.Exists full && not (comparison.Equals(Paths.canonicalRoot full, full)))
 
                 let findings =
                     (touched
                      |> List.map (findingFor "the change touches this file, which decides what the gate runs"))
                     @ (ignored
                        |> List.map (findingFor "git ignores this file, which decides what the gate runs"))
+                    @ (linked
+                       |> List.map (
+                           findingFor
+                               "this file, which decides what the gate runs, is a link, so changes of its text are not seen"
+                       ))
 
                 if findings.IsEmpty then
                     return Ok None

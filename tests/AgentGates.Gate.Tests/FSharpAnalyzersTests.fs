@@ -197,6 +197,7 @@ let private gate mode (repo: FixtureRepo) args =
             CacheDirectory = Ok cache
             StepSummary = None
             Analyzers = tool mode
+            Floorplan = FloorplanStep.installed
         }
 
     try

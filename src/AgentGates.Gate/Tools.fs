@@ -13,6 +13,8 @@ type Tool =
         Package: string
         /// The option that only shows something.
         Probe: string
+        /// More options that installing it needs.
+        InstallOptions: string
     }
 
 let changeGuard =
@@ -20,6 +22,7 @@ let changeGuard =
         Command = "change-guard"
         Package = "AgentGates.ChangeGuard"
         Probe = "--version"
+        InstallOptions = ""
     }
 
 let fantomas =
@@ -27,6 +30,7 @@ let fantomas =
         Command = "fantomas"
         Package = "fantomas"
         Probe = "--version"
+        InstallOptions = ""
     }
 
 let fsharpAnalyzers =
@@ -35,6 +39,16 @@ let fsharpAnalyzers =
         Package = "fsharp-analyzers"
         // It has no option for its version.
         Probe = "--help"
+        InstallOptions = ""
+    }
+
+let floorplan =
+    {
+        Command = "floorplan"
+        Package = "Floorplan"
+        Probe = "--version"
+        // The package with this name on nuget.org is another one, of somebody else.
+        InstallOptions = " --source <directory with its package>"
     }
 
 /// Whether a tool can be used.
@@ -54,7 +68,7 @@ let installCommands (root: string) (tool: Tool) : string list =
         if not hasManifest then
             "dotnet new tool-manifest"
 
-        $"dotnet tool install {tool.Package}"
+        $"dotnet tool install {tool.Package}{tool.InstallOptions}"
     ]
 
 /// Starts a tool to see whether it is there.

@@ -166,6 +166,10 @@ type private Plan =
         GateFiles: StepResult option
         /// The program and first arguments that run the analyzers for F#.
         Analyzers: string * string list
+        /// The program and first arguments that run Floorplan.
+        Floorplan: string * string list
+        /// The text of the models of the base, by the id of the step that made them.
+        Models: Dictionary<string, string>
     }
 
     member plan.Root = Git.repoRoot plan.Repo
@@ -225,6 +229,16 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Root plan.Config.Solution step
     | Builtin(FSharpAnalyzers analyzers) ->
         FSharpAnalyzersStep.run plan.Analyzers plan.Root plan.Root plan.Config.Solution analyzers step
+    | Builtin FloorplanDiff ->
+        let isChanged path =
+            (Classify.addedLines plan.Changes path).IsSome
+
+        let model =
+            match plan.Models.TryGetValue step.Id with
+            | true, path -> Some path
+            | false, _ -> None
+
+        FloorplanStep.run plan.Floorplan plan.Root plan.Config.Solution plan.Config.Policy.FailOn isChanged model step
 
 /// Runs a step in the working tree of the base.
 let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
@@ -237,6 +251,7 @@ let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<Ste
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed root plan.Config.Solution step
     | Builtin(FSharpAnalyzers analyzers) ->
         FSharpAnalyzersStep.run plan.Analyzers plan.Root root plan.Config.Solution analyzers step
+    | Builtin FloorplanDiff -> FloorplanStep.runOnBase plan.Floorplan root plan.Config.Solution step
     | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])
 
 type private Baselines = Map<string, Baseline.StepBaseline>
@@ -262,6 +277,7 @@ let private findBaselines
                             ConfigText = plan.ConfigText
                             Refresh = plan.RefreshBaseline
                             RunStep = runStepOnBase plan
+                            Models = plan.Models
                         }
                         plan.Steps
 
@@ -298,6 +314,7 @@ let private describeClassification (plan: Plan) (baselines: Baselines option) : 
                 | Command command -> command.Sarif.IsSome
                 | Builtin Build
                 | Builtin Builtin.Format
+                | Builtin FloorplanDiff
                 | Builtin(FSharpAnalyzers _) -> true
                 | Builtin _ -> false)
             |> List.map _.Id
@@ -326,6 +343,8 @@ type Host =
         StepSummary: string option
         /// The program and first arguments that run the analyzers for F#.
         Analyzers: string * string list
+        /// The program and first arguments that run Floorplan.
+        Floorplan: string * string list
     }
 
 /// Checks everything before a step runs.
@@ -399,6 +418,8 @@ let private makePlan (host: Host) (directory: string) (args: ParseResults<Argume
                                 RefreshBaseline = args.Contains Refresh_Baseline
                                 GateFiles = gateFiles
                                 Analyzers = host.Analyzers
+                                Floorplan = host.Floorplan
+                                Models = Dictionary()
                             })
     }
 
@@ -623,6 +644,7 @@ let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err
                 | "" -> None
                 | path -> Some path
             Analyzers = FSharpAnalyzersStep.installed
+            Floorplan = FloorplanStep.installed
         }
 
     runWith host directory cancel out err argv
