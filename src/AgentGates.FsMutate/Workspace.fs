@@ -16,9 +16,14 @@ let private copyFiles (root: string) (files: string list) (target: string) (canc
     for file in files do
         cancel.ThrowIfCancellationRequested()
 
-        match Paths.repoPath file |> Result.bind (Paths.resolveWithin root) with
+        // Without links: on Linux and macOS one that leads to nothing exists, and its length is its own.
+        match
+            Paths.repoPath file
+            |> Result.bind (Paths.resolveWithin root)
+            |> Result.map Paths.canonicalRoot
+        with
         // A tracked file can be deleted, and a submodule is a directory.
-        | Ok full when File.Exists full && not (isGits root (Paths.canonicalRoot full)) ->
+        | Ok full when File.Exists full && not (isGits root full) ->
             let copy = Path.Combine(target, file)
             Directory.CreateDirectory(Path.GetDirectoryName copy) |> ignore
 
