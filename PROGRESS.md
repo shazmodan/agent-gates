@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M4 — Baseline and ratchet (branch feature/gate-m4-baseline)
-Status: in review
+Milestone: plan 05 M5 — Agent features (next)
+Status: not started
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -69,11 +69,11 @@ Status: in review
   - [x] T3.1 Spike: `dotnet test`, TRX, coverage (ADR-019)
   - [x] T3.2 Test step
   - [x] T3.3 Diff-coverage step
-- [ ] M4 — Baseline and ratchet
+- [x] M4 — Baseline and ratchet (merged 2026-12-21; reviewer approved in round 1, security in round 2)
   - [x] T4.1 Working tree of the base (ADR-020)
   - [x] T4.2 Remembered results
   - [x] T4.3 Classification with a baseline
-  - [ ] T4.4 After the merge: `gate.json` and the fast checks of this repository
+  - [ ] T4.4 After the merge: `gate.json` and the fast checks of this repository (branch feature/gate-own-config; CG091 wants a person to look at it)
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
 - [ ] M6 — Integration docs, dogfooding, release prep
 
