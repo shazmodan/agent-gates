@@ -461,6 +461,8 @@ type private Batch =
     {
         Process: Diagnostics.Process option
         Started: int
+        /// The id of the last process that was started.
+        LastId: int option
         /// After a failure, and once it is disposed, no new process is started.
         Closed: bool
     }
@@ -468,14 +470,25 @@ type private Batch =
 type private BatchRequest =
     | Ask of name: string * limit: int * cancel: CancellationToken * reply: AsyncReplyChannel<Answer>
     | CountStarted of AsyncReplyChannel<int>
+    | LastId of AsyncReplyChannel<int option>
     | EndProcess of AsyncReplyChannel<unit>
     | Close of AsyncReplyChannel<unit>
 
 /// Ends a process at once: it can be in the middle of a file.
 let private stopBatch (p: Diagnostics.Process) =
     Process.killTree p
-    p.WaitForExit 5000 |> ignore
+
+    try
+        p.WaitForExit 5000 |> ignore
+    with
+    | :? InvalidOperationException
+    | :? ComponentModel.Win32Exception
+    | :? SystemException -> ()
+
     p.Dispose()
+
+/// Larger limits are read with `showFile`, whose output has a limit too.
+let private maxBatchLimit = 100 * 1024 * 1024
 
 /// The line before the contents: "<object name> blob <size>". Others say what is wrong with the request.
 let private readHeader (output: Stream) : string option =
@@ -527,11 +540,9 @@ let private askBatch (p: Diagnostics.Process) (name: string) (limit: int) : Answ
 /// Windows, starting a process for each takes most of the time of a run. It can be used by several threads;
 /// their requests take turns. Whatever that process cannot answer is read with `showFile`, so that results and
 /// errors are the same.
-type BlobReader(repo: Repo) =
-    let timeout = TimeSpan.FromSeconds 60.0
-
+type BlobReader internal (repo: Repo, timeout: TimeSpan, command: string list) =
     let start (batch: Batch) =
-        let args = baseArgs () @ repo.HardeningArgs @ [ "cat-file"; "--batch" ]
+        let args = baseArgs () @ repo.HardeningArgs @ command
 
         match
             Process.start
@@ -547,6 +558,7 @@ type BlobReader(repo: Repo) =
             { batch with
                 Process = Some p
                 Started = batch.Started + 1
+                LastId = Some p.Id
             }
 
     let withoutProcess (batch: Batch) =
@@ -562,7 +574,7 @@ type BlobReader(repo: Repo) =
     let answer (batch: Batch) name limit (cancel: CancellationToken) : Async<Batch * Answer> =
         async {
             let batch =
-                if batch.Process.IsNone && not batch.Closed then
+                if batch.Process.IsNone && not batch.Closed && not cancel.IsCancellationRequested then
                     start batch
                 else
                     batch
@@ -600,29 +612,56 @@ type BlobReader(repo: Repo) =
 
         failed batch
 
+    /// Every request is answered, and the loop goes on, whatever fails: callers wait for the answer without a
+    /// limit, and `showFile` can still read what this cannot. So any exception closes the process.
+    let safely (batch: Batch) (work: Async<Batch * 'T>) (otherwise: 'T) =
+        async {
+            try
+                return! work
+            with _ ->
+                try
+                    return failed batch, otherwise
+                with _ ->
+                    return
+                        { batch with
+                            Process = None
+                            Closed = true
+                        },
+                        otherwise
+        }
+
     let agent =
         MailboxProcessor<BatchRequest>.Start(fun inbox ->
             let rec loop (batch: Batch) =
                 async {
                     match! inbox.Receive() with
                     | Ask(name, limit, cancel, reply) ->
-                        let! batch, found = answer batch name limit cancel
+                        let! batch, found = safely batch (answer batch name limit cancel) Lost
                         reply.Reply found
+                        return! loop batch
+                    | LastId reply ->
+                        reply.Reply batch.LastId
                         return! loop batch
                     | CountStarted reply ->
                         reply.Reply batch.Started
                         return! loop batch
                     | EndProcess reply ->
                         // As if it had ended by itself: it is not known yet.
-                        batch.Process
-                        |> Option.iter (fun p ->
-                            Process.killTree p
-                            p.WaitForExit())
+                        let ended =
+                            async {
+                                batch.Process
+                                |> Option.iter (fun p ->
+                                    Process.killTree p
+                                    p.WaitForExit())
 
+                                return batch, ()
+                            }
+
+                        let! batch, () = safely batch ended ()
                         reply.Reply()
                         return! loop batch
                     | Close reply ->
-                        let batch = close batch
+                        let! batch, () = safely batch (async { return close batch, () }) ()
                         reply.Reply()
                         return! loop batch
                 }
@@ -631,14 +670,21 @@ type BlobReader(repo: Repo) =
                 {
                     Process = None
                     Started = 0
+                    LastId = None
                     Closed = false
                 })
+
+    /// Reads with `git cat-file --batch`, and gives it up after 60 s without an answer.
+    new(repo: Repo) = new BlobReader(repo, TimeSpan.FromSeconds 60.0, [ "cat-file"; "--batch" ])
 
     /// How many processes it has started, not counting those of `showFile`.
     member internal _.Started = agent.PostAndReply CountStarted
 
     /// Ends the process as if it had failed by itself (for tests).
     member internal _.StopProcess() = agent.PostAndReply EndProcess
+
+    /// The id of the last process it started (for tests).
+    member internal _.LastProcessId = agent.PostAndReply LastId
 
     /// The content of `path` at commit `sha`, unless it has more than `limit` bytes as UTF-8 text.
     /// A UTF-8 byte-order mark is removed, and does not count.
@@ -657,7 +703,7 @@ type BlobReader(repo: Repo) =
 
                 let! found =
                     // A request is one line, and git drops a carriage return at its end.
-                    if path.Value |> Seq.exists Char.IsControl then
+                    if path.Value |> Seq.exists Char.IsControl || limit > maxBatchLimit then
                         async.Return NotABlob
                     else
                         let limit = limit + byteOrderMarkLength

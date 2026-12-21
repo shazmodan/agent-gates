@@ -18,6 +18,17 @@ let private rp (s: string) =
     | Ok p -> p
     | Error e -> failtestf "%A" e
 
+/// Whether the process has ended, a moment after it was stopped.
+let private hasEnded (id: int option) =
+    match id with
+    | None -> failtest "no process was started"
+    | Some id ->
+        try
+            use p = Diagnostics.Process.GetProcessById id
+            p.WaitForExit 5000
+        with :? ArgumentException ->
+            true
+
 /// Runs plain, unhardened git, as a careless tool would (used only to prove the traps work).
 let private plainGit (dir: string) (args: string list) =
     Process.run (Process.spec "git" args dir) |> sync |> ignore
@@ -471,4 +482,74 @@ let tests =
                 let started = blobs.Started
                 Expect.equal (read ()) (Git.Text "a\n") "after it is disposed"
                 Expect.equal blobs.Started started "no new process that nothing would stop"
+
+            testCase "a blob reader whose git does not answer in time reads with showFile, and starts no other"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+                let hang = [ "-c"; "alias.hang=!sleep 30"; "hang" ]
+                use blobs = new Git.BlobReader(fx.Open(), TimeSpan.FromSeconds 1.0, hang)
+
+                let read () =
+                    blobs.Read(sha, rp "a.txt", 1000) |> sync |> ok "read"
+
+                Expect.equal (read ()) (Git.Text "a\n") "read anyway"
+                Expect.isTrue (hasEnded blobs.LastProcessId) "stopped"
+                Expect.equal (read ()) (Git.Text "a\n") "again"
+                Expect.equal blobs.Started 1 "no other process"
+
+            testCase "a blob reader whose git answers something else reads with showFile, and starts no other"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+
+                let other =
+                    [
+                        "-c"
+                        "alias.other=!echo 0123456789012345678901234567890123456789 blob x; cat"
+                        "other"
+                    ]
+
+                use blobs = new Git.BlobReader(fx.Open(), TimeSpan.FromSeconds 60.0, other)
+
+                let read () =
+                    blobs.Read(sha, rp "a.txt", 1000) |> sync |> ok "read"
+
+                Expect.equal (read ()) (Git.Text "a\n") "read anyway"
+                Expect.equal (read ()) (Git.Text "a\n") "again"
+                Expect.equal blobs.Started 1 "no other process"
+
+            testCase
+                "a blob reader stops its git at once when the run is cancelled, and starts none for a cancelled run"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+                let hang = [ "-c"; "alias.hang=!sleep 30"; "hang" ]
+                let blobs = new Git.BlobReader(fx.Open(), TimeSpan.FromSeconds 60.0, hang)
+                use cancel = new Threading.CancellationTokenSource(TimeSpan.FromSeconds 1.0)
+                let watch = Diagnostics.Stopwatch.StartNew()
+
+                let reading =
+                    Async.StartAsTask(blobs.Read(sha, rp "a.txt", 1000), cancellationToken = cancel.Token)
+
+                Expect.throws (fun () -> reading.Wait()) "cancelled"
+                Expect.isTrue (hasEnded blobs.LastProcessId) "stopped"
+                (blobs :> IDisposable).Dispose()
+                Expect.isLessThan watch.Elapsed.TotalSeconds 20.0 "at once"
+                Expect.equal blobs.Started 1 "one process"
+
+                use cancelled = new Threading.CancellationTokenSource()
+                cancelled.Cancel()
+                use fresh = new Git.BlobReader(fx.Open())
+
+                Expect.throws
+                    (fun () ->
+                        Async.RunSynchronously(fresh.Read(sha, rp "a.txt", 1000), cancellationToken = cancelled.Token)
+                        |> ignore)
+                    "cancelled"
+
+                Expect.equal fresh.Started 0 "no process"
         ]
