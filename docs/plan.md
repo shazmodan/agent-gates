@@ -632,3 +632,220 @@ M0–M6 merged and tagged; the gate runs on its own repo in CI; fast mode on the
 ## 13. Future work
 
 Parallel steps, per-directory policies, coverage-based test selection, a PR-comment output via `gh`, MTP test support, remote baseline cache.
+
+---
+
+# 04 — F# mutation testing (`fsmutate`)
+
+**Repo:** `agent-gates` (uses `AgentGates.Core`).
+**Read first:** `00-shared-workflow.md`.
+**Package:** `AgentGates.FsMutate` · **Command:** `dotnet fsmutate` · **SARIF rule prefix:** `FSM`
+
+---
+
+## 1. Purpose
+
+Introduce small, deliberate bugs ("mutants") into F# code, run the tests against each, and report the mutants the tests did **not** detect. A surviving mutant means the tests execute that code but would not notice if it were wrong. Can be limited to code changed since a base ref, which is what makes it usable in an agent's loop.
+
+**Unique selling point:** a usable mutation tester for F# (Stryker.NET supports only C#), with F#-specific mutations (`Some x → None`, `Ok → Error`, removed `when` guards, negated `List.filter` predicates) and a `--since` mode that only mutates the lines an agent changed.
+
+**Value:** coverage shows tests *run* code; mutation testing shows they *check* it. For authentication and authorization code, surviving mutants are often exactly the security bugs (an expiry checked with `<` instead of `<=`, a role check that can be dropped).
+
+## 2. Scope
+
+**In v1:** one source project + one or more test projects; single-line expression mutants via **mutant schemata** (compile once); compile-error rollback; reachability-based "no coverage" detection; per-mutant test runs in parallel; `--since`; text, JSON (Stryker mutation-testing-report schema) and SARIF output; score threshold.
+**Not in v1:** multi-line expression mutants, reordering match cases, per-test coverage (running only the tests that reach a mutant), incremental runs reusing earlier results, HTML report, C#.
+
+## 3. Pre-made decisions
+
+| Topic | Decision |
+|---|---|
+| Strategy | **Mutant schemata:** every mutant is compiled into the code at once as `(if FsMutateRuntime.Control.active <id> then (<mutated>) else (<original>))`; the active mutant is chosen at runtime by environment variable. One build per run instead of one per mutant. |
+| Mutant shape | Only expressions whose range is **on a single line** (F# offside rule makes wrapping multi-line expressions fragile). Multi-line candidates are counted as `Ignored (multi-line)`. |
+| Isolation | All work happens in a **temporary copy** of the repository (tracked + untracked-but-not-ignored files, from `git ls-files`), never in the user's working tree. |
+| Project loading | Ionide.ProjInfo (same as Floorplan). |
+| Parsing | FCS untyped parse; no type checking (compile-error rollback handles type-invalid mutants). |
+| Build | `dotnet build` of the copy with a binlog; diagnostics read with MSBuild.StructuredLogger (same as the gate runner; share code through `AgentGates.Core` if it fits, ADR). In the copy only: `TreatWarningsAsErrors=false`. |
+| Runner | Auto-detect: Expecto test projects that are executables run directly (`dotnet <Tests>.dll`) — much faster; everything else uses `dotnet test --no-build`. Override with `--runner exe|dotnet-test`. |
+| Reachability | A first test run with `FSMUTATE_COVERAGE=<file>` records which mutant ids are reached; unreached mutants are `NoCoverage` and are not run. |
+| Statuses | `Killed`, `Survived`, `Timeout`, `NoCoverage`, `CompileError`, `Ignored`. |
+| Score | `(Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage)`. CompileError and Ignored excluded. Same as Stryker. |
+| Report format | JSON follows the public **mutation-testing-report-schema** (Stryker's), so existing viewers can display it. Spike to confirm the current schema version. |
+
+## 4. Trust model
+
+`fsmutate` builds and runs the repository's tests, so it executes repository-controlled code: the same trust as `dotnet test`. Additional obligations the security reviewer must check:
+- The user's working tree is never modified (copy-only; test asserts byte-identical files and clean `git status` afterwards).
+- The temp copy is deleted in `finally`, also on Ctrl+C (handle `Console.CancelKeyPress` and `AppDomain.ProcessExit`).
+- Copying never follows symlinks out of the repo root and skips `.git`.
+- Child processes: no shell, timeouts, process-tree kill.
+- The injected control module reads only `FSMUTATE_ACTIVE` and `FSMUTATE_COVERAGE`; the coverage file path is created by fsmutate in its own temp dir, and the control module refuses paths outside `Path.GetTempPath()`.
+
+## 5. CLI
+
+```
+dotnet fsmutate --project <src.fsproj> --tests <tests.fsproj> [--tests …] [options]
+  --since <ref>              Only mutate added lines since merge-base(<ref>, HEAD)
+  --mutators <list>          Comma-separated mutator ids (default: all enabled-by-default)
+  --exclude <glob>           Exclude source files (repeatable)
+  --concurrency <n>          Parallel test runs (default: max(1, cores/2))
+  --timeout-factor <f>       Mutant timeout = f × baseline test time + 5 s (default 3)
+  --runner auto|exe|dotnet-test
+  --threshold <percent>      Exit 1 if score below (default: none)
+  --format text|json|sarif   (default text); --output <path>
+  --keep-temp                Keep the temp copy for debugging (prints its path)
+  --dry-run                  Discover and list mutants, don't build or run
+```
+
+## 6. Mutators (v1)
+
+| Id | Default | Mutation | Notes |
+|---|---|---|---|
+| `bool` | on | `true` ↔ `false` | literals only |
+| `not` | on | `not x` → `x` | |
+| `compare` | on | `<`↔`<=`, `>`↔`>=`, `=`↔`<>` | `=` only as the comparison operator in an expression, never in bindings or record fields |
+| `logic` | on | `&&` ↔ `||` | |
+| `arith` | on | `+`↔`-`, `*`↔`/` | may produce compile errors (e.g. string `+`); rollback handles it |
+| `option` | on | `Some x` → `None` | |
+| `result` | off (experimental) | `Ok x` → `Error Unchecked.defaultof<_>` | |
+| `guard` | on | `when c` → `when true` | implemented as `when (if active id then true else (c))` |
+| `filter` | on | `List.filter f` / `Seq.filter f` / `Array.filter f` → `… (f >> not)` | |
+| `isEmpty` | on | `List.isEmpty x` (and Seq/Array/String.IsNullOrEmpty) → `not (…)` | |
+| `string` | on | non-empty string literal → `""` | skip format strings of the printf family (`printf`, `printfn`, `sprintf`, `failwithf`, `eprintf*`, `fprintf*`, `kprintf`, `ksprintf`, `Printf.*`), interpolated strings, verbatim/triple-quoted multi-line strings |
+
+**Never mutate inside:** attributes (incl. `[<Literal>]` bindings), quotations `<@ … @>`, `query { }` CEs, pattern positions (only `SynExpr`, never `SynPat`), `inline` functions using SRTP member constraints (skip whole function), type definitions' static parameters, files under `--exclude`, and code in `#if` branches that are inactive for the build (only mutate what the untyped parse with the project's defines returns).
+
+## 7. Architecture
+
+```
+src/AgentGates.FsMutate/
+  Model.fs          Mutant { Id; File; Range; Mutator; Original; Replacement; Status }
+  Discover.fs       pure: parse tree + source text + options -> Mutant list (skip contexts per §6)
+  Mutators/*.fs     one module per mutator: SynExpr -> (range * replacement) option
+  Schemata.fs       pure: source text + mutants -> rewritten text + id->range map
+  ControlModule.fs  source text of the injected FsMutateRuntime.Control module
+  Workspace.fs      IO: temp copy, project file edits (insert control file first, TreatWarningsAsErrors=false)
+  Build.fs          IO: build + binlog diagnostics; rollback loop
+  Runner.fs         IO: baseline run, reachability run, per-mutant runs (parallel, timeouts)
+  Score.fs          pure
+  Report.fs         text, mutation-testing-report JSON, SARIF
+  Cli.fs
+tests/AgentGates.FsMutate.Tests/             unit tests (no network)
+tests/AgentGates.FsMutate.IntegrationTests/  builds fixtures (NuGet restore; 00 §11)
+tests/fixtures/Calc/  (Calc.fsproj + Calc.Tests Expecto exe + Calc.XunitTests)
+```
+
+### Control module (injected as the first compile item in the copy)
+```fsharp
+module FsMutateRuntime.Control
+
+let private activeId =
+    match System.Environment.GetEnvironmentVariable "FSMUTATE_ACTIVE" with
+    | null | "" -> -1
+    | s -> match System.Int32.TryParse s with | true, v -> v | _ -> -1
+
+let private coveragePath = System.Environment.GetEnvironmentVariable "FSMUTATE_COVERAGE"
+let private reached = System.Collections.Concurrent.ConcurrentDictionary<int, byte>()
+
+do
+    if not (System.String.IsNullOrEmpty coveragePath) then
+        System.AppDomain.CurrentDomain.ProcessExit.Add(fun _ ->
+            System.IO.File.AppendAllLines(coveragePath, reached.Keys |> Seq.map string))
+
+let active (id: int) =
+    if not (System.String.IsNullOrEmpty coveragePath) then reached.TryAdd(id, 0uy) |> ignore
+    id = activeId
+```
+(Starting point. Add the temp-path check from §4; spike whether `ProcessExit` fires reliably in testhost and in Expecto exes; if not, flush on each first hit instead.)
+
+### Rollback loop
+1. Build. 2. If errors: map each error range in a rewritten file to the mutant whose inserted range contains it → mark those `CompileError`, regenerate the file without them, rebuild. 3. Errors not mappable to a mutant → remove all mutants in that file. 4. Max 10 iterations; then fail with exit 2 and a clear message. The unmutated copy must build first; if it does not, exit 2 ("project does not build without mutations").
+
+## 8. Milestones
+
+### M0 — Scaffolding and spikes
+- T0.1 Add projects to the `agent-gates` solution; tool packaging; `--help`, `--version`; append this plan to `docs/plan.md`.
+- T0.2 Fixture `Calc`: small library (comparisons, options, results, list filters, guards, strings) with an Expecto exe test project and an xUnit test project, both green. Some behaviours deliberately untested (documented in the fixture's README with the mutants expected to survive).
+- T0.3 **Spikes** (record in `DECISIONS.md`):
+  - Ionide.ProjInfo: load the fixture, get compile items in order;
+  - environment variables reach the test code under `dotnet test` (testhost) and in an Expecto exe;
+  - `ProcessExit` fires in both runners;
+  - parallel `dotnet test --no-build` runs on the same build output: conflicts or not (if conflicts: per-worker copy of the output dir);
+  - binlog diagnostics with file ranges for F# errors;
+  - mutation-testing-report-schema current version and required fields.
+
+Acceptance:
+- Fixture builds and tests pass in CI (integration test project).
+- Each spike result is recorded with a tiny reproducible test where feasible.
+
+### M1 — Discovery and mutators (pure)
+- T1.1 `Discover` walking `SynExpr` with skip contexts (§6).
+- T1.2 All mutators of §6.
+- T1.3 `--dry-run` lists mutants (file:line:col, mutator, original → replacement).
+
+Acceptance:
+- Per mutator: positive cases (mutant produced with exact range/replacement) and negative cases (inside attribute, `[<Literal>]`, quotation, `query {}`, pattern position, printf format string, interpolated string, multi-line expression → `Ignored (multi-line)`).
+- `compare` never mutates `let x = 1` or `{ r with A = 1 }`.
+- Deterministic ids: same source → same ids and order (property test: parse twice, identical lists).
+
+### M2 — Schemata, workspace and build
+- T2.1 `Schemata` rewrite (process mutants right-to-left per line so ranges stay valid; record new ranges).
+- T2.2 Control module, `Workspace` copy and project edits.
+- T2.3 `Build` with rollback loop.
+
+Acceptance:
+- Property test: rewritten source with no active mutant is **semantically** the original: for the fixture, the test suite passes on the schemata build with `FSMUTATE_ACTIVE` unset.
+- A deliberately type-invalid mutant (`arith` on string `+`) ends as `CompileError`; all others still compile.
+- Original working tree byte-identical and `git status` clean after the run (integration test), also when the run is cancelled midway (send cancellation, then check).
+- `--keep-temp` keeps the copy and prints its path; otherwise the temp dir no longer exists after exit.
+
+### M3 — Test execution
+- T3.1 Runner detection (exe vs dotnet test) and invocation.
+- T3.2 Baseline run (must pass, measure time), reachability run.
+- T3.3 Per-mutant runs: parallel workers, timeout per §5, process-tree kill, statuses.
+
+Acceptance:
+- On `Calc`, statuses match the expected table in the fixture README exactly (golden JSON), with both runners.
+- A mutant that causes an infinite loop (the fixture includes a `while` loop whose termination check, when mutated, never becomes false) → `Timeout`, and no orphan processes remain.
+- Unreached code → `NoCoverage`, not run (assert via a run counter).
+- Concurrency 1 and concurrency 4 produce identical statuses.
+
+### M4 — `--since`, scoring, outputs, threshold
+- T4.1 `--since` via `AgentGates.Core.Git`/`Diff`: keep mutants whose range intersects added lines.
+- T4.2 `Score`, `--threshold`.
+- T4.3 Outputs:
+  - text: survivors first, each with file:line and a factual message such as "No test fails when `expiry < now` becomes `expiry <= now`" (do not try to guess the missing test's intent);
+  - JSON per mutation-testing-report-schema;
+  - SARIF: `FSM001` survived (warning), `FSM002` no coverage (warning), `FSM003` score below threshold (error).
+
+Acceptance:
+- `--since` fixture: change one function in a commit on a branch → only that function's mutants are considered.
+- JSON output validates against the vendored mutation-testing-report schema.
+- SARIF validates against SARIF 2.1.0 schema; fingerprints use file + mutator + normalized original text + enclosing symbol, never line numbers.
+- Score arithmetic unit tests including zero-mutant case (score reported as `n/a`, exit 0 unless `--threshold` and the run was expected to find mutants — document: zero mutants never fails).
+
+### M5 — Docs, dogfooding, release prep
+- T5.1 README: what mutation testing is in two paragraphs, install, quick start, `--since` for agent loops, trust model, mutator table, limitations (single-line only, global reachability), performance tips (Expecto exe runner).
+- T5.2 Dogfood: CI job on branch pushes runs `fsmutate --since origin/main` on `AgentGates.Core` with its tests (allowed to report; fails only on tool errors in v1).
+- T5.3 Performance check: `Calc` full run < 3 min on CI Linux with the exe runner.
+- T5.4 Tag `fsmutate-v0.1.0`.
+
+Acceptance:
+- README snippets validated by a test (flags exist).
+- CI dogfood job runs green.
+
+### M6 — Gate runner integration
+- T6.1 Builtin step `fsmutate` (modes: `full` only): config `{ "project": …, "tests": [...], "threshold": 70 }`; runs with `--since <gate since> --format sarif`.
+- T6.2 Classification: no baseline; `FSM003` (score below `policy.newCode.mutationScore`, default 70) is a regression; survivors listed as regressions too (capped by `--max-findings`) so the agent knows which tests to add.
+- T6.3 Hints: "Add or strengthen a test that fails for the mutated version; do not test implementation details; do not delete the code."
+
+Acceptance:
+- Gate fixture: branch adds a boundary check without a boundary test → regression listing the surviving `compare` mutant; adding the test → no regression.
+
+## 9. Definition of done (v1)
+
+M0–M6 merged; tag pushed; fixture statuses golden-tested with both runners; working-tree safety tested including cancellation; README explains limitations honestly.
+
+## 10. Future work
+
+Multi-line mutants (via AST-to-source printing with Fantomas instead of text insertion), per-test coverage to run only relevant tests, incremental mode reusing results for unchanged code, match-case reordering via separate compilations, HTML report, C# (or delegate to Stryker.NET for C# in the gate runner).

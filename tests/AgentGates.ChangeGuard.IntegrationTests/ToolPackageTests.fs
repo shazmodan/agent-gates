@@ -183,6 +183,13 @@ let tests =
                 Expect.equal tool.Output tool.PackageVersion "--version prints the package version"
                 Expect.isFalse tool.IsInUserPath "the user's PATH is left alone"
 
+            testCase "fsmutate: installed from a local feed, --version prints the package version"
+            <| fun () ->
+                let tool = installAndRun "AgentGates.FsMutate" "fsmutate"
+                Expect.equal tool.ExitCode 0 $"fsmutate --version failed: {tool.Errors}"
+                Expect.equal tool.Output tool.PackageVersion "--version prints the package version"
+                Expect.isFalse tool.IsInUserPath "the user's PATH is left alone"
+
             testCase "gate init with both tools gives a configuration that passes"
             <| fun () ->
                 withInstalled [ "AgentGates.ChangeGuard"; "AgentGates.Gate" ] (fun _ work env _ ->
