@@ -75,6 +75,7 @@ let private reportOf steps maxFindings : GateReport =
     {
         Mode = Config.Fast
         BaseSha = "4f2a91c0000000000000000000000000000000ab"
+        Classification = withoutBaseline
         Steps = steps
         Findings = classify (byLines changes) steps
         MaxFindings = maxFindings

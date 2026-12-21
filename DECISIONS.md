@@ -1,5 +1,22 @@
 # Decisions
 
+## ADR-020 — How the gate compares with the base (2026-12-21)
+Context: plan 05 M4 asks for a baseline of the merge-base, from a working tree in a temporary directory, with a cache.
+Decision:
+- `build`, `format` and commands with `baseline: true` run on the base before any step runs on the change, so that no code of the change ran yet. `gate.json` is that of the change (GATE003 reports a change of it).
+- **The working tree is in the directory of the user** (`%LOCALAPPDATA%/agent-gates/worktrees`, `$XDG_CACHE_HOME` or `~/.cache`), not in the temporary one. MSBuild, NuGet and others read files from all directories above, and on Linux every user can write to `/tmp`.
+- **No `git worktree prune`.** It forgets every working tree whose directory is missing, also one of the user on a drive that is not connected. The gate removes those with its own name for this repository directory: when it ends, also when it is cancelled, and at the start of the next run what a killed one left. Another working tree of the same repository has another name, because a gate can be running there.
+- The name of a remembered result is a hash of the git directory, the remote, the commit, `gate.json`, the version of the gate, the installed SDKs, the system, the step, and path, size and time of the programs of commands. Remembered results are used when all steps of the run have one, because steps can need each other. A step that failed on the base is not remembered. Results are redacted before that. Older than 30 days are removed.
+- The same user can change remembered results, also with the code of a step. That is the trust of a build (§4); CI starts without them.
+- **Equal findings are counted.** Two in a file with the same tool, rule and fingerprint, where the base has one, are one old and one new; the one on a changed line is the new one. When a change removes one and adds an equal one to the same file, nothing is new: nobody can tell that from a move.
+- A measured value that got worse is a regression and says "was 12 on the base".
+- A fingerprint of the gate itself has no path of the repository directory in it, and old findings follow a renamed file. A tool with its own fingerprints decides that itself.
+- Fingerprints with a secret in them are replaced by a hash instead of being redacted, so that two of them do not become one.
+- **A step that cannot run on the base** (it does not build, or a tool is new) uses the changed lines as without a baseline, and the report says so. Failing would leave no way to repair a broken main branch. When there can be no working tree at all, the gate stops and names `--no-baseline`.
+- Filters are off in the working tree, so files of Git LFS are pointers there. Submodules are not checked out.
+- On Windows, `core.autocrlf`, `core.eol` and `core.longpaths` of the system configuration are now used by all calls of git, unless the user or the repository sets them. Git for Windows has them there, and without them the base would have other line endings than the change.
+Consequences: deviation from plan: yes (place of the working tree; no prune).
+
 ## ADR-019 — How the test and diff-coverage steps work (2026-12-21)
 Context: spike T3.1, with the SDKs 8.0.112 and 10.0.405, xunit 2.9.3, Expecto 10.2.3 and coverlet.collector 6.0.4. With `--logger trx --collect "XPlat Code Coverage" --results-directory <dir>` both SDKs write one TRX file for each project and framework in `<dir>` and `coverage.cobertura.xml` in a directory with a random name below it, and again below `In/` for some. Expecto has the stack trace in the message, and `StackTrace` is missing. A test host that crashes gives exit code 1 and a TRX file without results. A project without tests gives exit code 0. A collector that is not installed gives only a warning. In a report of coverlet the source is the root of the disk and the file names start there.
 Decision:

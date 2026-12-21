@@ -114,7 +114,7 @@ let listResults (root: string) (id: string) : Result<string list, string> =
 
 /// Removes what is in a directory. Links are removed, not followed: `Directory.Delete` cannot remove a
 /// directory with a junction in it.
-let private clear (directory: string) =
+let clear (directory: string) =
     let directories = List<string>()
     let waiting = Stack [ directory ]
 

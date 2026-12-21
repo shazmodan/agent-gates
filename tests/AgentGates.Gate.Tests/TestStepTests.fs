@@ -68,7 +68,7 @@ let private gate (repo: FixtureRepo) args =
     use out = new StringWriter()
     use err = new StringWriter()
 
-    let args = [ "--since"; "HEAD"; "--format"; "agent" ] @ args
+    let args = [ "--since"; "HEAD"; "--format"; "agent"; "--no-baseline" ] @ args
 
     let code = Cli.runIn repo.Root CancellationToken.None out err (Array.ofList args)
     Expect.equal (err.ToString()) "" "no tool error"

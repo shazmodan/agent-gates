@@ -81,7 +81,12 @@ let redactResult (redact: string -> string) (result: StepResult) : StepResult =
             Tool = redact finding.Tool
             RuleId = redact finding.RuleId
             Message = redact finding.Message
-            Fingerprint = redact finding.Fingerprint
+            // Removing a part could make two of them equal.
+            Fingerprint =
+                if redact finding.Fingerprint = finding.Fingerprint then
+                    finding.Fingerprint
+                else
+                    fingerprint finding.Tool finding.RuleId "" "" finding.Fingerprint
             Properties =
                 finding.Properties
                 |> Map.toList
