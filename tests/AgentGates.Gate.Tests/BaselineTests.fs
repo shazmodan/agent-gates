@@ -318,6 +318,74 @@ let private worktreeTests =
                     Expect.equal runs.Value 3 "old"
                     Expect.isFalse (File.Exists unrelated) "old ones are removed")
 
+            testCase "the model of a step is remembered with its result"
+            <| fun () ->
+                withDirectory (fun directory ->
+                    use repo = FixtureRepo.CreateFrom [ "a.txt", "a" ]
+                    let runs = ref 0
+
+                    let step =
+                        { step with
+                            Work = Builtin FloorplanDiff
+                        }
+
+                    /// With the text of the model that the step makes.
+                    let runWith (model: string option) refresh =
+                        let runStep (tree: Git.Repo) _ =
+                            runs.Value <- runs.Value + 1
+
+                            match model with
+                            | None -> async.Return(failed "s" "broken" [])
+                            | Some text ->
+                                let file = Path.Combine(Git.repoRoot tree, ".gate/run/s", FloorplanStep.modelPath)
+                                Directory.CreateDirectory(Path.GetDirectoryName file) |> ignore
+
+                                if text <> "" then
+                                    File.WriteAllText(file, text)
+
+                                async.Return(finished [])
+
+                        let setting =
+                            { settingOf directory repo runStep with
+                                Refresh = refresh
+                            }
+
+                        let result = Baseline.run setting [ step ] |> Async.RunSynchronously
+                        let result = (Expect.wantOk result "a baseline")["s"]
+
+                        let model =
+                            match setting.Models.TryGetValue "s" with
+                            | true, model -> Some model
+                            | false, _ -> None
+
+                        result, model, runs.Value
+
+                    let file pattern =
+                        Directory.GetFiles(Path.Combine(directory, "baselines"), pattern)
+                        |> Array.exactlyOne
+
+                    Expect.equal (runWith (Some "[1]") false) (Ok [], Some "[1]", 1) "made"
+                    Expect.equal (runWith (Some "[2]") false) (Ok [], Some "[1]", 1) "remembered"
+                    File.Delete(file "*.model.json")
+                    Expect.equal (runWith (Some "[3]") false) (Ok [], Some "[3]", 2) "no model"
+                    File.WriteAllText(file "*.model.json", "[")
+                    Expect.equal (runWith (Some "[4]") false) (Ok [], Some "[4]", 3) "a damaged model"
+                    File.Delete(file "*.sarif")
+                    Expect.equal (runWith (Some "[5]") false) (Ok [], Some "[5]", 4) "no result"
+
+                    // A step that fails, or makes none, never gives the one of an earlier run.
+                    Expect.equal (runWith None true) (Error "broken", None, 5) "it failed"
+                    let result, model, _ = runWith (Some "") true
+                    Expect.isError result "it made no model"
+                    Expect.equal model None "nothing old"
+
+                    // Another program has it open, and nobody can write or read it.
+                    use _ =
+                        new FileStream(file "*.model.json", FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+
+                    let result, model, _ = runWith (Some "[6]") true
+                    Expect.equal (result, model) (Ok [], Some "[6]") "this run has it")
+
             testCase "a run that is cancelled leaves no working tree"
             <| fun () ->
                 withDirectory (fun directory ->

@@ -4,6 +4,7 @@ module AgentGates.Gate.Tests.Helper
 open System
 open System.Diagnostics
 open System.IO
+open System.Text.Json
 open System.Threading
 
 let private assembly = Reflection.Assembly.GetExecutingAssembly().Location
@@ -97,7 +98,12 @@ let main (args: string list) : int =
             |> Array.map (fun file ->
                 let text = File.ReadAllText file
                 let name = (text.Split('\n')[0]).Trim().Replace("module ", "")
-                let effect = if text.Contains "// effect" then "effect" else "pure"
+
+                let effect =
+                    if text.Contains "// effect more" then "more"
+                    elif text.Contains "// effect" then "effect"
+                    else "pure"
+
                 let path = Path.GetRelativePath(directory, file).Replace('\\', '/')
                 $"{name}|{path}|{effect}")
 
@@ -112,22 +118,22 @@ let main (args: string list) : int =
         | "stale" ->
             Console.Error.WriteLine "[  5.4s] The build failed; locating MSBuild to load what did build"
             Directory.CreateDirectory output |> ignore
-            File.WriteAllLines(Path.Combine(output, "floorplan.json"), modules)
+            File.WriteAllText(Path.Combine(output, "floorplan.json"), JsonSerializer.Serialize modules)
             0
         | _ ->
             Directory.CreateDirectory output |> ignore
-            File.WriteAllLines(Path.Combine(output, "floorplan.json"), modules)
+            File.WriteAllText(Path.Combine(output, "floorplan.json"), JsonSerializer.Serialize modules)
             0
     | "floorplan" :: mode :: _ :: "diff" :: before :: now :: rest ->
         let valueOf option =
             rest |> List.skipWhile ((<>) option) |> List.tryItem 1
 
         let read (path: string) =
-            File.ReadAllLines path
+            JsonSerializer.Deserialize<string array>(File.ReadAllText path)
             |> List.ofArray
             |> List.map (fun line ->
                 let parts = line.Split '|'
-                parts[0], (parts[1], parts[2] = "effect"))
+                parts[0], (parts[1], parts[2]))
 
         let before = Map.ofList (read before)
 
@@ -139,11 +145,12 @@ let main (args: string list) : int =
 
         let results =
             [
-                for name, (path, hasEffect) in read now do
-                    if hasEffect then
+                for name, (path, effect) in read now do
+                    if effect <> "pure" then
                         match before.TryFind name with
-                        | Some(_, false) -> result "FP001" "warning" name path
-                        | Some(_, true)
+                        | Some(_, "pure") -> result "FP001" "warning" name path
+                        | Some(_, "effect") when effect = "more" -> result "FP002" "note" name path
+                        | Some _
                         | None -> ()
 
                         if rules.Contains $"\"{name}\"" then

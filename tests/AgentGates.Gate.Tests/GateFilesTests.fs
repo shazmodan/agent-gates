@@ -168,6 +168,27 @@ let tests =
                 let code, output = gate repo []
                 Expect.equal code 2 output
 
+            testCase "the files with rules that floorplan.json names"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "app/floorplan.json",
+                            "// rules\n{ \"catalogs\": [ \"rules/ours.json\", \"./hidden.json\", \"../../out.json\" ] }"
+                            "app/rules/ours.json", "{}"
+                            "app/other.json", "{}"
+                            "lib/floorplan.json", "{ \"catalogs\": 1 }"
+                            ".gitignore", "hidden.json\n"
+                        ]
+
+                Expect.equal (touched repo) [] "no change"
+                repo.Write("app/other.json", "{ }")
+                Expect.equal (touched repo) [] "not named"
+                repo.Write("app/rules/ours.json", "{ \"remove\": [] }")
+                Expect.equal (touched repo) [ "app/rules/ours.json" ] "changed"
+                repo.Write("app/hidden.json", "{}")
+                Expect.equal (touched repo |> List.sort) [ "app/hidden.json"; "app/rules/ours.json" ] "ignored by git"
+
             testCase "an ignored file that differs in case from a tracked one"
             <| fun () ->
                 // Where that is one file, there is nothing to report.

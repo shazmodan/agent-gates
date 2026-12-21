@@ -101,7 +101,9 @@ Status: in review
 - change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - OWNER: the name `Floorplan` on nuget.org belongs to another package, so that repository needs another package name before a release (ADR-024). The names AgentGates.* and FSharp.CognitiveComplexity.Analyzers are free as of 2026-12-21.
-- A test of the step with the real analyzers, when they are on nuget.org (ADR-023).
+- floorplan: `analyze` should end with another code than 0 when its build fails, and its findings should name the module (ADR-024).
+- `gate doctor` could warn when the manifest has Floorplan and `nuget.config` maps no source for it (ADR-024).
+- Tests of the steps with the real analyzers and the real Floorplan, when they are on nuget.org (ADR-023, ADR-024). Both were run by hand.
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.

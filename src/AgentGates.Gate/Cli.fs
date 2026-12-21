@@ -168,7 +168,7 @@ type private Plan =
         Analyzers: string * string list
         /// The program and first arguments that run Floorplan.
         Floorplan: string * string list
-        /// The models of the base, by the id of the step that made them.
+        /// The text of the models of the base, by the id of the step that made them.
         Models: Dictionary<string, string>
     }
 

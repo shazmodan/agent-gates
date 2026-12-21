@@ -90,6 +90,14 @@ let private stepTests =
                     let _, _, models = gate "ok" repo [ "--refresh-baseline" ]
                     Expect.equal models 2 "made again")
 
+            testCase "a module that broke the rule already and gets worse is a regression"
+            <| fun () ->
+                withGate (fun gate ->
+                    use repo = FixtureRepo.CreateFrom files
+                    repo.Write("app/src/Old.fs", "module Old\n// effect more\n")
+                    let code, output, _ = gate "ok" repo []
+                    Expect.equal (code, regressions output) (1, [ "FP013", "app/src/Old.fs" ]) output)
+
             testCase "warnings fail the gate only when the policy says so"
             <| fun () ->
                 withGate (fun gate ->

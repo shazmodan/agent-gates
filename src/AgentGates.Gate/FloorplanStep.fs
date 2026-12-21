@@ -12,17 +12,14 @@ open AgentGates.Gate.Step
 /// Largest output that is kept, in bytes.
 let private maxOutput = 20 * 1024 * 1024
 
-/// Largest model that is used, in bytes.
-let private maxModel = 500L * 1024L * 1024L
-
 /// The program and first arguments of the installed tool.
 let installed: string * string list = "dotnet", [ Tools.floorplan.Command ]
 
 /// The rules that can fail the gate. The others are notes.
 let private explained = [ "FP001"; "FP003"; "FP010"; "FP012"; "FP013"; "FP021" ]
 
-/// The model of the last run of a step, from the top of the repository.
-let modelPath (id: string) = $".gate/run/{id}/model/floorplan.json"
+/// The model that a step made, in its output directory.
+let modelPath = "model/floorplan.json"
 
 /// Why a step could not do its work, with lines of the output of its program.
 type private Problem = string * string list
@@ -76,9 +73,9 @@ let private analyze redact tool root (solution: string option) (step: Step) : As
                 elif says "The build failed" then
                     Error("floorplan analyze could not build the solution", lastLines redact result)
                 else
-                    OutputDirectory.findResult root step.Id "model/floorplan.json"
+                    OutputDirectory.findResult root step.Id modelPath
                     |> Result.bind (fun path ->
-                        if FileInfo(path).Length > maxModel then
+                        if FileInfo(path).Length > SarifInput.maxSize then
                             Error "the model is too large"
                         else
                             Ok())
@@ -194,7 +191,7 @@ let runOnBase tool (root: string) (solution: string option) (step: Step) : Async
     }
 
 /// Compares the change with the model of the base. What breaks a rule there too is old. Without that model only what
-/// breaks a rule in a changed file is known. `isChanged` is for the files of the change.
+/// breaks a rule in a changed file is known. `baseModel` is the text of the model. `isChanged` is for the files of the change.
 let run
     tool
     (root: string)
@@ -206,7 +203,7 @@ let run
     : Async<StepResult> =
     async {
         let redact = Redact.forThisProcess ()
-        let now = modelPath step.Id
+        let now = $".gate/run/{step.Id}/{modelPath}"
         let compare = compareModels redact tool root solution step
 
         let result (found: SarifInput.SarifResult) (findings: Finding list) =
@@ -234,18 +231,39 @@ let run
                     |> List.filter (fun f -> f.Location |> Option.forall (fun l -> isChanged l.Path))
                     |> result found)
                 |> finish redact step
-        | Ok(), Some before ->
-            let! old = compare "base.sarif" before before
-            let! found = compare "change.sarif" before now
+        | Ok(), Some text ->
+            let before = $".gate/run/{step.Id}/base.json"
+            // The program could have put a link there.
+            match
+                OutputFile.resolve root (Path.Combine(root, before))
+                |> Result.bind (fun path -> OutputFile.write path text)
+            with
+            | Error reason -> return finish redact step (Error($"cannot write the model of the base: {reason}", []))
+            | Ok() ->
 
-            return
-                old
-                |> Result.bind (fun old -> found |> Result.map (fun found -> old, found))
-                |> Result.map (fun (old, found) ->
-                    let known = old.Findings |> List.map (fun f -> f.RuleId, f.Fingerprint) |> set
+                let! old = compare "base.sarif" before before
+                let! found = compare "change.sarif" before now
 
-                    found.Findings
-                    |> List.filter (fun f -> not (known.Contains(f.RuleId, f.Fingerprint)))
-                    |> result found)
-                |> finish redact step
+                return
+                    old
+                    |> Result.bind (fun old -> found |> Result.map (fun found -> old, found))
+                    |> Result.map (fun (old, found) ->
+                        let known = old.Findings |> List.map (fun f -> f.RuleId, f.Fingerprint) |> set
+
+                        // A module that broke the rule and now has more effects, or other ones, is not old. The fingerprint
+                        // is that of the module only.
+                        let worse =
+                            found.Findings
+                            |> List.filter (fun f -> f.RuleId = "FP001" || f.RuleId = "FP002")
+                            |> List.choose (fun f -> f.Location |> Option.map _.Path)
+                            |> set
+
+                        let isWorse (f: Finding) =
+                            f.RuleId = "FP013"
+                            && f.Location |> Option.exists (fun l -> worse.Contains l.Path)
+
+                        found.Findings
+                        |> List.filter (fun f -> isWorse f || not (known.Contains(f.RuleId, f.Fingerprint)))
+                        |> result found)
+                    |> finish redact step
     }
