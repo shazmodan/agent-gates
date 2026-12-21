@@ -75,6 +75,8 @@ let private initTests =
                     "F#",
                     [
                         "dotnet-tools.json", ownFile "dotnet-tools.json"
+                        // Restored tools are remembered for each SDK.
+                        "global.json", ownFile "global.json"
                         "src/A.fsproj", fsharp
                         "src/A.fs", "module A\n\nlet b = 1\n"
                     ],
