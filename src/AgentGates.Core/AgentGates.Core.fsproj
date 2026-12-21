@@ -19,6 +19,7 @@
     <Compile Include="Globs.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="OutputFile.fs" />
+    <Compile Include="UserDirectory.fs" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AgentGates.TestSupport" />

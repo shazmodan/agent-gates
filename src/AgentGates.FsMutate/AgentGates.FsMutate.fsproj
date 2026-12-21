@@ -13,10 +13,16 @@
     <MinVerTagPrefix>fsmutate-v</MinVerTagPrefix>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Model.fs" />
+    <Compile Include="Mutators.fs" />
+    <Compile Include="Discover.fs" />
+    <Compile Include="Workspace.fs" />
+    <Compile Include="Projects.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Argu" />
+    <PackageReference Include="FSharp.Compiler.Service" />
     <PackageReference Include="MinVer" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>

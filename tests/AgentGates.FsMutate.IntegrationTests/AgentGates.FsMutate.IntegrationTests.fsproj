@@ -7,6 +7,7 @@
   <ItemGroup>
     <Compile Include="Fixture.fs" />
     <Compile Include="RuntimeTests.fs" />
+    <Compile Include="DryRunTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>
@@ -15,6 +16,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\AgentGates.FsMutate\AgentGates.FsMutate.fsproj" />
     <ProjectReference Include="..\..\src\AgentGates.Core\AgentGates.Core.fsproj" />
     <ProjectReference Include="..\AgentGates.TestSupport\AgentGates.TestSupport.fsproj" />
   </ItemGroup>

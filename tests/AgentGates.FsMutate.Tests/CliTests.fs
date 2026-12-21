@@ -1,13 +1,21 @@
 module AgentGates.FsMutate.Tests.CliTests
 
 open System.IO
+open System.Threading
 open Expecto
 open AgentGates.FsMutate
+open AgentGates.TestSupport.FixtureRepo
+
+/// Nothing here gets as far as a copy.
+let private host: Cli.Host = { Directory = Error "no directory" }
 
 let private run (args: string list) =
     use out = new StringWriter()
     use err = new StringWriter()
-    let code = Cli.run out err (Array.ofList args)
+
+    let code =
+        Cli.runIn host (Directory.GetCurrentDirectory()) CancellationToken.None out err (Array.ofList args)
+
     code, out.ToString(), err.ToString()
 
 [<Tests>]
@@ -29,4 +37,48 @@ let tests =
                 let code, out, err = run [ "--no-such-option" ]
                 Expect.equal (code, out) (2, "") "exit code"
                 Expect.stringContains err "--no-such-option" "which one"
+
+            testCase "wrong options are errors before anything runs"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom [ "src/A.fsproj", "<Project />"; "src/A.csproj", "<Project />" ]
+
+                let run args =
+                    use out = new StringWriter()
+                    use err = new StringWriter()
+
+                    let code =
+                        Cli.runIn host repo.Root CancellationToken.None out err (Array.ofList args)
+
+                    code, out.ToString(), err.ToString()
+
+                let project = [ "--project"; "src/A.fsproj"; "--dry-run" ]
+
+                for args, reason in
+                    [
+                        [ "--dry-run" ], "--project is needed"
+                        [ "--project"; "src/B.fsproj"; "--dry-run" ], "--project: there is no 'src/B.fsproj'"
+                        [ "--project"; "src/A.csproj"; "--dry-run" ], "is no F# project"
+                        [ "--project"; "../A.fsproj"; "--dry-run" ], "is not in the repository"
+                        project @ [ "--mutators"; "compare,nothing" ],
+                        "there is no 'nothing'; the mutators are bool, not"
+                        project @ [ "--mutators"; "," ], "--mutators needs at least one"
+                        project @ [ "--exclude"; "/src" ], "--exclude: '/src' must be relative"
+                        project, "no directory"
+                    ] do
+                    let code, out, err = run args
+                    Expect.equal (code, out) (2, "") reason
+                    Expect.stringContains err reason "why"
+
+                use out = new StringWriter()
+                use err = new StringWriter()
+
+                // The directory is not used.
+                let host: Cli.Host = { Directory = Ok repo.Root }
+
+                let code =
+                    Cli.runIn host repo.Root CancellationToken.None out err [| "--project"; "src/A.fsproj" |]
+
+                Expect.equal code 2 "nothing to do"
+                Expect.stringContains (err.ToString()) "only list the mutants, with --dry-run" "why"
         ]
