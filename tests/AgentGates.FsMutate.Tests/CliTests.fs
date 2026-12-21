@@ -66,7 +66,7 @@ let tests =
                         project @ [ "--exclude"; "/src" ], "--exclude: '/src' must be relative"
                         project @ [ "--tests"; "src/B.fsproj" ], "--tests: there is no 'src/B.fsproj'"
                         project @ [ "--runner"; "xunit" ], "--runner: there is no 'xunit'; use auto, exe or dotnet-test"
-                        project @ [ "--concurrency"; "0" ], "--concurrency must be from 1 to 1000"
+                        project @ [ "--concurrency"; "0" ], "--concurrency must be from 1 to 64"
                         project @ [ "--timeout-factor"; "0.5" ], "--timeout-factor must be from 1 to 1000"
                         project @ [ "--timeout-factor"; "NaN" ], "--timeout-factor must be from 1 to 1000"
                         project, "no directory"

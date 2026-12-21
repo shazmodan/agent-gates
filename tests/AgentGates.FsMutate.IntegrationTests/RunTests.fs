@@ -75,7 +75,10 @@ let private run (repo: FixtureRepo) tests kind concurrency =
     finally
         deleteTreeWithRetry copies
 
-let private isAsExpected (result: Result<Mutant list, string>, started: int list, warnings: string list) =
+let private isAsExpectedWith
+    (said: string list)
+    (result: Result<Mutant list, string>, started: int list, warnings: string list)
+    =
     let mutants = Expect.wantOk result "it ran"
 
     let statuses =
@@ -89,9 +92,12 @@ let private isAsExpected (result: Result<Mutant list, string>, started: int list
         mutants
         |> List.filter (fun m -> m.Status <> NoCoverage && m.Status <> CompileError)
         |> List.map _.Id
+        |> List.sort
 
     Expect.equal started withTests "each that the tests reach ran once, and no other"
-    Expect.equal warnings [] "nothing to say"
+    Expect.equal warnings said "what was reported"
+
+let private isAsExpected = isAsExpectedWith []
 
 [<Tests>]
 let tests =
@@ -126,7 +132,8 @@ let tests =
                     "module Other\n\nopen Xunit\n\n[<Fact>]\nlet nothing () = Assert.True true\n"
                 )
 
-                run repo [ expecto; "Other/Other.fsproj" ] Runner.DotnetTest 4 |> isAsExpected
+                run repo [ expecto; "Other/Other.fsproj" ] Runner.DotnetTest 4
+                |> isAsExpectedWith [ "the tests of Other.fsproj reach none of the mutants" ]
 
             testCase "tests that do not pass without a mutant are an error of the tool"
             <| fun () ->

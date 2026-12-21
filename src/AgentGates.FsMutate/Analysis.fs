@@ -43,14 +43,14 @@ let private readSources (copy: string) (exclude: Globs.Globs) (project: Projects
     | :? IOException
     | :? UnauthorizedAccessException as e -> Error e.Message
 
-let rec private readAllTests (paths: string list) (found: Projects.TestProject list) =
+let rec private readAllTests (copy: string) (paths: string list) (found: Projects.TestProject list) =
     async {
         match paths with
         | [] -> return Ok(List.rev found)
         | path :: others ->
-            match! Projects.readTests path with
+            match! Projects.readTests copy path with
             | Error reason -> return Error reason
-            | Ok project -> return! readAllTests others (project :: found)
+            | Ok project -> return! readAllTests copy others (project :: found)
     }
 
 /// Builds and runs the tests for mutants that were found.
@@ -61,9 +61,9 @@ let private test options run (events: Events) copy project sources mutants =
         match! Build.run copy project paths sources mutants with
         | Error reason -> return Error reason
         | Ok mutants ->
-            match! readAllTests paths [] with
+            match! readAllTests copy paths [] with
             | Error reason -> return Error reason
-            | Ok projects -> return! Runner.run run events.Started projects mutants
+            | Ok projects -> return! Runner.run run events.Warn events.Started projects mutants
     }
 
 let run (options: Options) (events: Events) (repo: Git.Repo) : Async<Result<Mutant list, string>> =

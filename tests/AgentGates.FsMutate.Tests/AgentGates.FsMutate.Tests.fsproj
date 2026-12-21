@@ -9,6 +9,7 @@
     <Compile Include="SchemataTests.fs" />
     <Compile Include="BuildTests.fs" />
     <Compile Include="WorkspaceTests.fs" />
+    <Compile Include="RunnerTests.fs" />
     <Compile Include="CliTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>

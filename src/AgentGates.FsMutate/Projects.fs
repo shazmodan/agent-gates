@@ -154,8 +154,21 @@ let read (path: string) : Async<Result<Project, string>> =
             Files = project.Items "Compile" "FullPath"
         })
 
-/// Reads a project with tests. What packages set is known only after a restore.
-let readTests (path: string) : Async<Result<TestProject, string>> =
+/// Refuses what the build made when it is not a file in the copy. The tests run in its directory, and must not do so
+/// in the one where fsmutate was started.
+let checkAssembly (copy: string) (project: TestProject) : Result<TestProject, string> =
+    let isInCopy =
+        Path.IsPathFullyQualified project.Assembly
+        && Paths.toRepoPath copy project.Assembly
+           |> Result.bind (Paths.resolveWithin copy)
+           |> Result.isOk
+
+    if isInCopy && File.Exists project.Assembly then
+        Ok project
+    else
+        Error $"{Path.GetFileName project.Path} makes no file in the repository: its TargetPath is '{project.Assembly}'"
+
+let private readTestProject (path: string) : Async<Result<TestProject, string>> =
     readWith path "PackageReference" "TargetPath,OutputType,GenerateProgramFile" (fun project ->
         let isTrue name =
             (project.Property name).Equals("true", StringComparison.OrdinalIgnoreCase)
@@ -171,3 +184,10 @@ let readTests (path: string) : Async<Result<TestProject, string>> =
                 // The program that Microsoft.NET.Test.Sdk makes runs no tests.
                 && not (isTrue "GenerateProgramFile")
         })
+
+/// Reads a project with tests in the copy, which was built. What packages set is known only after a restore.
+let readTests (copy: string) (path: string) : Async<Result<TestProject, string>> =
+    async {
+        let! project = readTestProject path
+        return project |> Result.bind (checkAssembly copy)
+    }

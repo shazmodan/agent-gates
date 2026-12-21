@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M3 — Test execution (branch feature/fsmutate-m3-run; M1 and M2 are approved and wait for CI)
+Milestone: plan 04 M3 — Test execution (branch feature/fsmutate-m3-run)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -102,11 +102,11 @@ Status: in review
   - [x] T0.1 Projects, packaging, `--help`, `--version`, plan in docs/plan.md
   - [x] T0.2 Fixture Calc with Expecto and xUnit tests
   - [x] T0.3 Spikes (ADR-025)
-- [ ] M1 — Discovery and mutators
+- [x] M1 — Discovery and mutators (merged 2026-12-21; reviewer and security approved in round 2)
   - [x] T1.1 `Discover` (ADR-026)
   - [x] T1.2 Mutators
   - [x] T1.3 `--dry-run`, with the temporary copy (part of T2.2)
-- [ ] M2 — Schemata, workspace and build
+- [x] M2 — Schemata, workspace and build (merged 2026-12-21; both approved in round 1)
   - [x] T2.1 `Schemata` (ADR-027)
   - [x] T2.2 Control module and project changes (the copy is from T1.3)
   - [x] T2.3 `Build` with rollback

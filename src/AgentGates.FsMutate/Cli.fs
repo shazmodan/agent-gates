@@ -94,13 +94,13 @@ let private readRunner (args: ParseResults<Arguments>) : Result<Runner.Options, 
         | other -> Error $"--runner: there is no '{other}'; use auto, exe or dotnet-test"
 
     let concurrency =
-        args.GetResult(Concurrency, max 1 (Environment.ProcessorCount / 2))
+        args.GetResult(Concurrency, Environment.ProcessorCount / 2 |> max 1 |> min 64)
 
     let factor = args.GetResult(Timeout_Factor, 3.0)
 
     match kind with
     | Error reason -> Error reason
-    | Ok _ when concurrency < 1 || concurrency > 1000 -> Error "--concurrency must be from 1 to 1000"
+    | Ok _ when concurrency < 1 || concurrency > 64 -> Error "--concurrency must be from 1 to 64"
     | Ok _ when not (factor >= 1.0 && factor <= 1000.0) -> Error "--timeout-factor must be from 1 to 1000"
     | Ok kind ->
         Ok

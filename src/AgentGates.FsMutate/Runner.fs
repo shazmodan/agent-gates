@@ -28,15 +28,15 @@ let private maxBaseline = TimeSpan.FromMinutes 30.0
 
 type private Outcome =
     | Passed of TimeSpan
-    /// With what it wrote.
-    | Failed of string
+    | Failed of Process.ProcessResult
     /// It took too long, or wrote without an end.
     | Stopped of string
 
 /// Ends all runs that are not over.
 exception private CannotRun of reason: string
 
-let private isProgram kind (project: Projects.TestProject) =
+/// Whether the tests are run with the program that the project makes.
+let isProgram kind (project: Projects.TestProject) =
     match kind with
     | Auto -> project.IsExpectoProgram
     | Exe -> true
@@ -62,7 +62,7 @@ let private runTests kind timeout variables (project: Projects.TestProject) : As
 
         match! Projects.dotnetWith variables directory timeout args with
         | Ok result when result.ExitCode = 0 -> return Passed result.Duration
-        | Ok result -> return Failed(result.StdOut + "\n" + result.StdErr)
+        | Ok result -> return Failed result
         | Error(Process.TimedOut _ as e)
         | Error(Process.OutputLimitExceeded _ as e) -> return Stopped(Process.describe e)
         | Error e -> return raise (CannotRun(Process.describe e))
@@ -79,9 +79,9 @@ let private mustPass kind variables (project: Projects.TestProject) : Async<Time
         match! runTests kind maxBaseline variables project with
         | Passed duration -> return duration
         | Stopped reason -> return raise (CannotRun $"the tests of {name} without a mutant: {reason}")
-        | Failed output ->
+        | Failed result ->
             let lines =
-                Text.splitLines output
+                Text.splitLines (result.StdOut + "\n" + result.StdErr)
                 |> List.filter (fun line -> line.Trim() <> "")
                 |> List.map (Text.shorten 300)
 
@@ -95,6 +95,44 @@ let private mustPass kind variables (project: Projects.TestProject) : Async<Time
                 )
     }
 
+/// Most files that the programs of one test run can write, and the size of the largest one that is read.
+let private maxFiles = 10_000
+
+let private maxFileLength = 16L * 1024L * 1024L
+
+/// Reads the ids in the files with a prefix. The tests can write there too: only ordinary files are read, which a pipe
+/// (with length 0) or a link is not.
+let readReached (directory: string) (prefix: string) : Result<Set<int>, string> =
+    try
+        let files =
+            Directory.EnumerateFiles(directory, prefix + ".*")
+            |> Seq.truncate (maxFiles + 1)
+            |> Seq.map FileInfo
+            |> List.ofSeq
+
+        if files.Length > maxFiles then
+            Error $"the tests wrote more than {maxFiles} files about what they reach"
+        elif
+            files
+            |> List.exists (fun file -> not (isNull file.LinkTarget) || file.Length > maxFileLength)
+        then
+            Error "a file about what the tests reach is a link or too large"
+        else
+            let ids =
+                [
+                    for file in files do
+                        if file.Length > 0L then
+                            for line in File.ReadLines file.FullName do
+                                match Int32.TryParse line with
+                                | true, id -> id
+                                | false, _ -> ()
+                ]
+
+            Ok(Set.ofList ids)
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException as e -> Error $"cannot read what the tests reach: {e.Message}"
+
 /// The ids of the mutants that the tests of a project reach.
 let private reachedBy kind (directory: string) (project: Projects.TestProject) : Async<Set<int>> =
     async {
@@ -102,21 +140,16 @@ let private reachedBy kind (directory: string) (project: Projects.TestProject) :
         let! _ = mustPass kind [ "FSMUTATE_COVERAGE", file ] project
 
         // One of each program. There is none when it reached no mutant.
-        return
-            [
-                for file in Directory.GetFiles(directory, Path.GetFileName file + ".*") do
-                    for line in File.ReadAllLines file do
-                        match Int32.TryParse line with
-                        | true, id -> id
-                        | false, _ -> ()
-            ]
-            |> Set.ofList
+        match readReached directory (Path.GetFileName file) with
+        | Ok ids -> return ids
+        | Error reason -> return raise (CannotRun reason)
     }
 
 /// Runs the tests for each mutant that is `Pending`, and gives all with their statuses. `started` is called with each
-/// mutant before its tests run, from any thread.
+/// mutant before its tests run, from any thread, and `warn` with what the user should know.
 let run
     (options: Options)
+    (warn: string -> unit)
     (started: Mutant -> unit)
     (projects: Projects.TestProject list)
     (mutants: Mutant list)
@@ -158,8 +191,13 @@ let run
                 for project, duration in measured do
                     let! ids = reachedBy options.Kind directory project
                     reached.Add(project, duration, ids)
+
+                    // Code without tests, or tests of something else.
+                    if not (mutants |> List.exists (fun m -> m.Status = Pending && ids.Contains m.Id)) then
+                        warn $"the tests of {Path.GetFileName project.Path} reach none of the mutants"
             finally
-                Directory.Delete(directory, true)
+                if not (Workspace.remove directory) then
+                    warn $"a directory could not be removed: {directory}"
 
             let work =
                 [

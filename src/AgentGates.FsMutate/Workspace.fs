@@ -63,8 +63,8 @@ let private makeWritable (directory: string) =
         for file in Directory.EnumerateFiles(directory, "*", options) do
             File.SetAttributes(file, FileAttributes.Normal)
 
-/// Removes a copy, and says whether it is gone. Programs can use its files for a moment after they ended.
-let private remove (directory: string) : bool =
+/// Removes a directory, and says whether it is gone. Programs can use its files for a moment after they ended.
+let remove (directory: string) : bool =
     let rec attempt left =
         let isGone =
             try
