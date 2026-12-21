@@ -3,6 +3,7 @@
 module AgentGates.FsMutate.IntegrationTests.RuntimeTests
 
 open System.IO
+open System.Text.Json
 open Expecto
 open AgentGates.FsMutate.IntegrationTests.Fixture
 
@@ -33,6 +34,34 @@ let tests =
     <| testList
         "Test runners"
         [
+            testCase "MSBuild gives the files of a project in their order, without a restore"
+            <| fun () ->
+                withCalc (fun directory ->
+                    let code, output =
+                        dotnet
+                            directory
+                            []
+                            [
+                                "msbuild"
+                                "Calc/Calc.fsproj"
+                                "-getItem:Compile"
+                                "-getProperty:TargetFramework"
+                            ]
+
+                    Expect.equal code 0 output
+                    use document = JsonDocument.Parse output
+                    let compile = document.RootElement.GetProperty("Items").GetProperty "Compile"
+
+                    Expect.equal
+                        [
+                            for item in compile.EnumerateArray() -> item.GetProperty("Identity").GetString()
+                        ]
+                        [ "Rules.fs"; "Loops.fs" ]
+                        "files"
+
+                    let properties = document.RootElement.GetProperty "Properties"
+                    Expect.equal (properties.GetProperty("TargetFramework").GetString()) "net10.0" "framework")
+
             testCase "the fixture passes, and a switch in the environment works, with both runners"
             <| fun () ->
                 withCalc (fun directory ->

@@ -2,7 +2,7 @@
 
 A small library for the tests of `fsmutate`, with the same tests as an Expecto program (`Calc.Tests`) and with xUnit (`Calc.XunitTests`). It is not part of the solution, and nothing of the repository around it applies to its projects.
 
-Some behaviour is not tested on purpose. These mutants are expected, with the mutators that are on by default. Everything that is not in the first four groups is killed.
+Some behaviour is not tested on purpose. These mutants are expected, with the mutators that are on by default. There are 20: 13 killed, 4 survived, and one each with a timeout, no coverage and a compile error.
 
 | Status | Where | Mutant |
 |---|---|---|

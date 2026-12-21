@@ -663,7 +663,7 @@ Introduce small, deliberate bugs ("mutants") into F# code, run the tests against
 | Strategy | **Mutant schemata:** every mutant is compiled into the code at once as `(if FsMutateRuntime.Control.active <id> then (<mutated>) else (<original>))`; the active mutant is chosen at runtime by environment variable. One build per run instead of one per mutant. |
 | Mutant shape | Only expressions whose range is **on a single line** (F# offside rule makes wrapping multi-line expressions fragile). Multi-line candidates are counted as `Ignored (multi-line)`. |
 | Isolation | All work happens in a **temporary copy** of the repository (tracked + untracked-but-not-ignored files, from `git ls-files`), never in the user's working tree. |
-| Project loading | Ionide.ProjInfo (same as Floorplan). |
+| Project loading | Ionide.ProjInfo (same as Floorplan). Replaced by `dotnet msbuild -getItem`, see ADR-025. |
 | Parsing | FCS untyped parse; no type checking (compile-error rollback handles type-invalid mutants). |
 | Build | `dotnet build` of the copy with a binlog; diagnostics read with MSBuild.StructuredLogger (same as the gate runner; share code through `AgentGates.Core` if it fits, ADR). In the copy only: `TreatWarningsAsErrors=false`. |
 | Runner | Auto-detect: Expecto test projects that are executables run directly (`dotnet <Tests>.dll`) — much faster; everything else uses `dotnet test --no-build`. Override with `--runner exe|dotnet-test`. |
