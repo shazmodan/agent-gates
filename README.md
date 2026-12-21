@@ -6,7 +6,7 @@ Quality gates for .NET repositories that are changed by coding agents.
 |---|---|---|---|
 | change guard | `AgentGates.ChangeGuard` | `dotnet change-guard` | in development |
 | gate runner | `AgentGates.Gate` | `dotnet gate` | in development |
-| fsmutate | `AgentGates.FsMutate` | `dotnet fsmutate` | planned |
+| fsmutate | `AgentGates.FsMutate` | `dotnet fsmutate` | in development |
 
 ## Gate runner
 
@@ -52,6 +52,36 @@ error change-guard CG001 src/Auth/TokenService.cs:42:1: new suppression: #pragma
 ```
 
 Configuration, options and output are in [docs/gate.md](docs/gate.md). How to connect it to Claude Code, GitHub Copilot and GitHub Actions is in [docs/agents.md](docs/agents.md).
+
+## fsmutate
+
+Mutation testing for F#: makes small changes in the code, such as `<` to `<=`, and reports those that no test notices. Coverage says which lines the tests run; this says whether the tests would notice if those lines were wrong.
+
+> **Trust: fsmutate builds the repository and runs its tests, and so runs its code**, as `dotnet test` does. fsmutate itself works in a copy and does not change your files, but the tests can.
+
+The package is not on nuget.org yet. Build it and install it from the directory:
+
+```
+dotnet pack src/AgentGates.FsMutate -c Release -o artifacts/packages
+dotnet new tool-manifest
+dotnet tool install AgentGates.FsMutate --prerelease --add-source <path to agent-gates>/artifacts/packages
+```
+
+Then, in the repository that you want to check:
+
+```
+dotnet fsmutate --project src/Lib/Lib.fsproj --tests tests/Lib.Tests/Lib.Tests.fsproj --since main
+```
+
+```
+src/Lib/Rules.fs:8:8 survived (compare): No test fails when `total >= 100` becomes `total > 100`.
+
+mutation score 73.6 % (13 killed, 1 timeout, 4 survived, 1 no coverage, 1 do not compile)
+```
+
+Know the limits: only expressions on one line are changed, and all tests of a project run for each mutant that the project reaches. Mutants that were ignored or do not compile are not in the score. Tests that write to the build output need `--concurrency 1`.
+
+Options, mutators, all limits and how to use it with coding agents are in [docs/fsmutate.md](docs/fsmutate.md).
 
 ## Change guard
 

@@ -49,3 +49,33 @@ jobs:
           name: packages-${{ matrix.os }}
           path: artifacts/packages
           if-no-files-found: error
+
+  # Which changes of the library no test notices. It only reports: without --threshold, only an error of the tool fails.
+  mutants:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    # Only the newest commit of a branch matters here.
+    concurrency:
+      group: mutants-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.4xx
+      - run: dotnet build src/AgentGates.FsMutate -c Release
+      - name: fsmutate on AgentGates.Core
+        run: >-
+          dotnet src/AgentGates.FsMutate/bin/Release/net10.0/AgentGates.FsMutate.dll
+          --project src/AgentGates.Core/AgentGates.Core.fsproj
+          --tests tests/AgentGates.Core.Tests/AgentGates.Core.Tests.fsproj
+          --since origin/main
