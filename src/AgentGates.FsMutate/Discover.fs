@@ -202,6 +202,34 @@ let private parse (defines: string list) (path: string) (text: string) : Result<
     else
         Ok result.ParseTree
 
+/// The names of what is around a node, from the outside.
+let private symbolOf (path: SyntaxNode list) : string =
+    let join (ids: LongIdent) =
+        ids |> List.map _.idText |> String.concat "."
+
+    let rec nameOfPattern pattern =
+        match pattern with
+        | SynPat.Named(ident = SynIdent(id, _)) -> id.idText
+        // Of a member without the name for the object, which says nothing.
+        | SynPat.LongIdent(longDotId = ids) -> (List.last ids.LongIdent).idText
+        | SynPat.Typed(pat = inner)
+        | SynPat.Attrib(pat = inner)
+        | SynPat.Paren(pat = inner) -> nameOfPattern inner
+        | _ -> ""
+
+    // Most of a long path are expressions.
+    path
+    |> List.choose (fun node ->
+        match node with
+        | SyntaxNode.SynBinding(SynBinding(headPat = pattern)) -> Some(nameOfPattern pattern)
+        | SyntaxNode.SynTypeDefn(SynTypeDefn(typeInfo = SynComponentInfo(longId = ids)))
+        | SyntaxNode.SynModule(SynModuleDecl.NestedModule(moduleInfo = SynComponentInfo(longId = ids)))
+        | SyntaxNode.SynModuleOrNamespace(SynModuleOrNamespace(longId = ids)) -> Some(join ids)
+        | _ -> None)
+    |> List.filter (fun name -> name <> "")
+    |> List.rev
+    |> String.concat "."
+
 /// The changes of a node, as its range, the mutator and the new text.
 let private changesAt (mutators: Mutator list) (source: Source) (path: SyntaxNode list) (node: SyntaxNode) =
     match node with
@@ -222,8 +250,8 @@ let private changesAt (mutators: Mutator list) (source: Source) (path: SyntaxNod
         | _ -> [ condition.Range, guardId, "true" ]
     | _ -> []
 
-let private ofFile (mutators: Mutator list) (defines: string list) (path: string, text: string) =
-    parse defines path text
+let private ofFile (mutators: Mutator list) (defines: string list) (file: string, text: string) =
+    parse defines file text
     |> Result.map (fun tree ->
         let starts = lineStarts text
         let source (range: range) = textOf text starts (spanOf range)
@@ -246,19 +274,23 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
                     | Some what -> (what, node.Range) :: closed
                     | None -> closed
 
-                changesAt mutators shortSource path node @ found, closed)
+                let changes =
+                    changesAt mutators shortSource path node
+                    |> List.map (fun (range, mutator, replacement) -> range, mutator, replacement, path)
+
+                changes @ found, closed)
 
         let rangesOf what =
             closed |> List.filter (fst >> (=) what) |> List.map snd
 
-        let rangeOf (range: range, _, _) = range
+        let rangeOf (range: range, _, _, _) = range
 
         let arithmetic, others =
-            found |> List.partition (fun (_, mutator, _) -> mutator = arithId)
+            found |> List.partition (fun (_, mutator, _, _) -> mutator = arithId)
 
         (outside (rangesOf ForArith) rangeOf arithmetic) @ others
         |> outside (rangesOf ForAll) rangeOf
-        |> List.map (fun (range, mutator, replacement) ->
+        |> List.map (fun (range, mutator, replacement, path) ->
             let status =
                 if range.StartLine <> range.EndLine then multiLine
                 elif lengthOf range > maxLength then tooLong
@@ -266,9 +298,10 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
 
             {
                 Id = 0
-                File = path
+                File = file
                 Span = spanOf range
                 Mutator = mutator
+                Symbol = if status = Pending then symbolOf path else ""
                 Original =
                     if status = Pending || lengthOf range <= maxShown then
                         source range

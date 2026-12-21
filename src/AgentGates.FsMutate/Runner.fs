@@ -95,10 +95,10 @@ let private mustPass kind variables (project: Projects.TestProject) : Async<Time
                 )
     }
 
-/// Most files that the programs of one test run can write, and the size of the largest one that is read.
+/// Most files that the programs of one test run can write, and how long they can be together.
 let private maxFiles = 10_000
 
-let private maxFileLength = 16L * 1024L * 1024L
+let private maxLength = 16L * 1024L * 1024L
 
 /// Reads the ids in the files with a prefix. The tests can write there too: only ordinary files are read, which a pipe
 /// (with length 0) or a link is not.
@@ -113,22 +113,20 @@ let readReached (directory: string) (prefix: string) : Result<Set<int>, string> 
         if files.Length > maxFiles then
             Error $"the tests wrote more than {maxFiles} files about what they reach"
         elif
-            files
-            |> List.exists (fun file -> not (isNull file.LinkTarget) || file.Length > maxFileLength)
+            files |> List.exists (fun file -> not (isNull file.LinkTarget))
+            || files |> List.sumBy _.Length > maxLength
         then
-            Error "a file about what the tests reach is a link or too large"
+            Error "the files about what the tests reach are links or too large"
         else
-            let ids =
-                [
-                    for file in files do
-                        if file.Length > 0L then
-                            for line in File.ReadLines file.FullName do
-                                match Int32.TryParse line with
-                                | true, id -> id
-                                | false, _ -> ()
-                ]
-
-            Ok(Set.ofList ids)
+            files
+            |> Seq.filter (fun file -> file.Length > 0L)
+            |> Seq.collect (fun file -> File.ReadLines file.FullName)
+            |> Seq.choose (fun line ->
+                match Int32.TryParse line with
+                | true, id -> Some id
+                | false, _ -> None)
+            |> Set.ofSeq
+            |> Ok
     with
     | :? IOException
     | :? UnauthorizedAccessException as e -> Error $"cannot read what the tests reach: {e.Message}"

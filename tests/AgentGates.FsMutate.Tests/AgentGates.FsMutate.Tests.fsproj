@@ -10,10 +10,16 @@
     <Compile Include="BuildTests.fs" />
     <Compile Include="WorkspaceTests.fs" />
     <Compile Include="RunnerTests.fs" />
+    <Compile Include="ReportTests.fs" />
     <Compile Include="CliTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\schemas\sarif-schema-2.1.0.json" Link="schemas\sarif-schema-2.1.0.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\schemas\mutation-testing-report-schema.json" Link="schemas\mutation-testing-report-schema.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="JsonSchema.Net" />
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Expecto" />
     <PackageReference Include="Expecto.FsCheck" />

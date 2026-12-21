@@ -266,6 +266,23 @@ let private general =
 
                 Expect.stringStarts reason "src/A.fs:2: " "where"
 
+            testCase "the names around a mutant"
+            <| fun () ->
+                let text =
+                    "namespace N.O\nmodule A =\n    let f x =\n        let g (y: int) = y > 1\n        x > 2\n"
+                    + "    type T() =\n        member this.M x = x > 3\n        member _.P = b > 4\n    let (c, d) = e > 5, 1\n"
+
+                Expect.equal
+                    (find Mutators.all [] text |> List.map (fun m -> m.Original, m.Symbol))
+                    [
+                        "y > 1", "N.O.A.f.g"
+                        "x > 2", "N.O.A.f"
+                        "x > 3", "N.O.A.T.M"
+                        "b > 4", "N.O.A.T.P"
+                        "e > 5", "N.O.A"
+                    ]
+                    "from the outside"
+
             testCase "what follows a place where nothing is changed"
             <| fun () ->
                 let text =

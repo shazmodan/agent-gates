@@ -66,6 +66,12 @@ let tests =
                     large.Close()
                     Expect.isError (Runner.readReached directory "a") "too large"
 
+                    for name in [ "c.1"; "c.2" ] do
+                        use half = File.Create(Path.Combine(directory, name))
+                        half.SetLength(9L * 1024L * 1024L)
+
+                    Expect.isError (Runner.readReached directory "c") "too large together"
+
                     if not (OperatingSystem.IsWindows()) then
                         File.CreateSymbolicLink(Path.Combine(directory, "b.1"), "/dev/zero") |> ignore
                         Expect.isError (Runner.readReached directory "b") "a link"
@@ -88,7 +94,16 @@ let tests =
 
                     Expect.isOk (check inside) "in the copy"
 
-                    for assembly in [ ""; "bin/T.dll"; "T.dll"; outside; Path.Combine(copy, "bin"); inside + "x" ] do
+                    for assembly in
+                        [
+                            ""
+                            "bin/T.dll"
+                            "T.dll"
+                            outside
+                            copy + "/../T.dll"
+                            Path.Combine(copy, "bin")
+                            inside + "x"
+                        ] do
                         Expect.isError (check assembly) $"'{assembly}'"
 
                     let link = Path.Combine(copy, "link")
