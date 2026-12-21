@@ -61,7 +61,7 @@ let tests =
                     Expect.equal code 2 "exit code"
                     Expect.isFalse (err.Contains '\u001b') "no escape character")
 
-            testCase "a valid configuration with a step that cannot do its work is never a success"
+            testCase "a valid configuration with a step that cannot run yet is never a success"
             <| fun () ->
                 withFile "{ \"steps\": [ { \"id\": \"a\", \"builtin\": \"nuget-audit\" } ] }" (fun file ->
                     use repo = FixtureRepo.CreateFrom [ "a", "a" ]

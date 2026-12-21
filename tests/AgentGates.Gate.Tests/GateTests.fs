@@ -584,7 +584,7 @@ let gateTests =
                 Expect.isFalse (isRunning child) "the child was stopped"
                 Expect.isEmpty (out.ToString()) "no report"
 
-            testCase "a builtin that cannot do its work fails the gate"
+            testCase "a builtin that this version cannot run fails the gate"
             <| fun () ->
                 use repo = changedWith []
 
