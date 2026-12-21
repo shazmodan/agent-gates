@@ -31,6 +31,10 @@ let ids: string list =
         "FP012"
         "FP013"
         "FP021"
+        // Of fsmutate.
+        "FSM001"
+        "FSM002"
+        "FSM003"
     ]
 
 /// The document of a rule. The case of the ID does not matter.

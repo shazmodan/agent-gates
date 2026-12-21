@@ -167,6 +167,44 @@ let main (args: string list) : int =
         if mode = "wrong-code" then 0
         elif all.Contains "FP013" then 1
         else 0
+    // Stands in for fsmutate, with the arguments that it gets.
+    | "mutate" :: mode :: log :: rest ->
+        File.WriteAllLines(log, rest)
+        let output = (rest |> List.skipWhile ((<>) "--output"))[1]
+
+        let result rule level place =
+            $"{{ \"ruleId\": \"{rule}\", \"level\": \"{level}\", \"message\": {{ \"text\": \"{rule} says so\" }}{place} }}"
+
+        let placed =
+            ", \"locations\": [ { \"physicalLocation\": { \"artifactLocation\": { \"uri\": \"src/A.fs\" }, \"region\": { \"startLine\": 1 } } } ]"
+
+        let isLow = mode = "low" || mode = "wrong-code"
+
+        let results =
+            [
+                if isLow then
+                    result "FSM003" "error" ""
+
+                result "FSM001" "warning" placed
+                result "FSM002" "warning" placed
+            ]
+            |> String.concat ", "
+
+        match mode with
+        | "missing" ->
+            Console.Error.WriteLine "dotnet-fsmutate does not exist."
+            1
+        | "crash" ->
+            Console.Error.WriteLine "fsmutate: the tests do not pass"
+            2
+        | "nothing" -> 0
+        | _ ->
+            File.WriteAllText(
+                output,
+                $"{{ \"version\": \"2.1.0\", \"runs\": [ {{ \"tool\": {{ \"driver\": {{ \"name\": \"fsmutate\" }} }}, \"results\": [ {results} ] }} ] }}"
+            )
+
+            if mode = "low" then 1 else 0
     | [ "sleep" ] ->
         Thread.Sleep(TimeSpan.FromMinutes 2.0)
         0

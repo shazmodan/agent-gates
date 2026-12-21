@@ -81,7 +81,7 @@ mutation score 73.6 % (13 killed, 1 timeout, 4 survived, 1 no coverage, 1 do not
 
 Know the limits: only expressions on one line are changed, and all tests of a project run for each mutant that the project reaches. Mutants that were ignored or do not compile are not in the score. Tests that write to the build output need `--concurrency 1`.
 
-Options, mutators, all limits and how to use it with coding agents are in [docs/fsmutate.md](docs/fsmutate.md).
+Options, mutators, all limits and how to use it with coding agents are in [docs/fsmutate.md](docs/fsmutate.md). It can also be [a step of the gate](docs/gate.md#mutation-testing-with-fsmutate).
 
 ## Change guard
 

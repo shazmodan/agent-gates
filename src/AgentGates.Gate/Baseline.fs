@@ -28,7 +28,8 @@ let hasBaseline (step: Step) : bool =
     | Builtin(FSharpAnalyzers _) -> true
     | Builtin Test
     | Builtin DiffCoverage
-    | Builtin ChangeGuard -> false
+    | Builtin ChangeGuard
+    | Builtin(Fsmutate _) -> false
     | Command command -> command.Baseline
 
 /// How long the result of a step is kept.

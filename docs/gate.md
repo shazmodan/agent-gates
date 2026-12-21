@@ -66,11 +66,13 @@ Exit codes: `0` nothing got worse, `1` regressions or a step that could not do i
 | `steps[].modes` | `fast`, `full` or both (default: both). |
 | `steps[].dependsOn` | Steps that have to do their work first. If one fails, this one is skipped. |
 | `steps[].timeoutSeconds` | Default 600. |
-| `steps[].threshold` | For `diff-coverage`, in percent. |
+| `steps[].threshold` | For `diff-coverage` and `fsmutate`, in percent. |
+| `steps[].project`, `tests` | For `fsmutate`: the project with the code, and those with its tests. |
 | `steps[].analyzers` | For `fsharp-analyzers`: directories with analyzers, from the top of the repository, or in `{nuget}/`, the directory where NuGet keeps packages. |
 | `steps[].includeTests` | For `fsharp-analyzers`: whether it also looks at projects with tests (default: no). |
 | `policy.failOn` | From which severity findings of change-guard and Floorplan fail the gate: `error` (default) or `warning`. |
-| `policy.newCode.diffCoverage` | The threshold for steps without their own (default 80). |
+| `policy.newCode.diffCoverage` | The threshold for `diff-coverage` steps without their own (default 80). |
+| `policy.newCode.mutationScore` | The threshold for `fsmutate` steps without their own (default 70). |
 
 The file is read strictly: an unknown property is an error. The schema is in [schemas/gate.schema.json](../schemas/gate.schema.json).
 
@@ -85,6 +87,7 @@ The file is read strictly: an unknown property is an error. The schema is in [sc
 | `diff-coverage` | Nothing; reads the coverage of the `test` step. Test projects need `coverlet.collector`. | Only changed lines count. |
 | `fsharp-analyzers` | `dotnet fsharp-analyzers` on the F# projects, see below | Compared with the base. |
 | `floorplan-diff` | `dotnet floorplan`, see below | Compared with the base. |
+| `fsmutate` | `dotnet fsmutate`, see below | Only changed lines count. |
 | `nuget-audit` | `dotnet list package --vulnerable`, which needs the network | Compared with the base. |
 
 ### Analyzers for F#
@@ -129,6 +132,28 @@ dotnet tool install Floorplan --source <that directory>
 - Without the base (`--no-baseline`, or a base that cannot be built), only broken rules (FP010, FP013) in changed files are reported, by the first file of a module. The other rules need two models and find nothing.
 - Floorplan builds the solution itself. The step fails when that build fails, because the tool would go on with the output of an earlier one.
 - A change of `floorplan.json` is [GATE003](gate-rules/GATE003.md). So is a change of the files with effect rules that it names (`catalogs`), and a link to one.
+
+### Mutation testing with fsmutate
+
+The step `fsmutate` makes small changes in the added lines of an F# project, and fails the gate when the tests notice too few of them. See [fsmutate](fsmutate.md) for what it changes and what it cannot see. `gate init` does not add the step, as it cannot know which tests belong to which project:
+
+```json
+{
+  "id": "mutants",
+  "builtin": "fsmutate",
+  "project": "src/Lib/Lib.fsproj",
+  "tests": ["tests/Lib.Tests/Lib.Tests.fsproj"],
+  "threshold": 70,
+  "modes": ["full"],
+  "dependsOn": ["test"],
+  "timeoutSeconds": 3600
+}
+```
+
+- It takes minutes, so it only runs in the mode `full`. Set `timeoutSeconds` for a large change. Let it depend on the step with `test`: it needs tests that pass.
+- Below the threshold, the score ([FSM003](gate-rules/FSM003.md)) and every change that no test noticed ([FSM001](gate-rules/FSM001.md), [FSM002](gate-rules/FSM002.md)) are regressions. `--max-findings` limits how many are listed. With a score that is good enough, they are only counted as notes.
+- A change without anything that fsmutate can change has no score, and passes.
+- Use a step for each project, each with its own `id`.
 
 ## What counts as new
 
@@ -200,3 +225,6 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [FP012](gate-rules/FP012.md) | warning | New cycle of modules |
 | [FP013](gate-rules/FP013.md) | error | Effect in a module that must be pure |
 | [FP021](gate-rules/FP021.md) | warning | Entry point removed |
+| [FSM001](gate-rules/FSM001.md) | warning | No test notices a change of the code |
+| [FSM002](gate-rules/FSM002.md) | warning | No test reaches the code |
+| [FSM003](gate-rules/FSM003.md) | error | The tests notice too few changes of the code |

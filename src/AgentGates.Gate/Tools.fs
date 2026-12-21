@@ -51,6 +51,14 @@ let floorplan =
         InstallOptions = " --source <directory with its package>"
     }
 
+let fsmutate =
+    {
+        Command = "fsmutate"
+        Package = "AgentGates.FsMutate"
+        Probe = "--version"
+        InstallOptions = ""
+    }
+
 /// Whether a tool can be used.
 type State =
     | Available
