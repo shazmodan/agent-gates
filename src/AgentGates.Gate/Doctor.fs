@@ -131,6 +131,23 @@ let run
                 else
                     async.Return []
 
+            let usesFsmutate =
+                config.Steps
+                |> List.exists (fun step ->
+                    match step.Work with
+                    | Builtin(Fsmutate _) -> true
+                    | Builtin _
+                    | Command _ -> false)
+
+            let! fsmutate =
+                if usesFsmutate then
+                    async {
+                        let! state = find Tools.fsmutate
+                        return [ describe "fsmutate" state ]
+                    }
+                else
+                    async.Return []
+
             return
                 general
                 @ [
@@ -144,6 +161,7 @@ let run
                     yield! fantomas
                     yield! analyzers
                     yield! floorplan
+                    yield! fsmutate
 
                     for step in config.Steps do
                         match step.Work with

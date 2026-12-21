@@ -522,6 +522,7 @@ let private worktreeTests =
                         Builtin NugetAudit, true
                         Builtin FloorplanDiff, true
                         Builtin(FSharpAnalyzers { Paths = []; IncludeTests = false }), true
+                        Builtin(Fsmutate { Project = "a.fsproj"; Tests = [] }), false
                         command true, true
                         command false, false
                     ] do
@@ -542,6 +543,7 @@ let private host cacheDirectory : Cli.Host =
         StepSummary = None
         Analyzers = FSharpAnalyzersStep.installed
         Floorplan = FloorplanStep.installed
+        Fsmutate = FsmutateStep.installed
     }
 
 let private gate directory (repo: FixtureRepo) args =

@@ -198,6 +198,7 @@ let private gate mode (repo: FixtureRepo) args =
             StepSummary = None
             Analyzers = tool mode
             Floorplan = FloorplanStep.installed
+            Fsmutate = FsmutateStep.installed
         }
 
     try

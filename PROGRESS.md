@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M5 — Docs, dogfooding, release prep (branch feature/fsmutate-m5-docs)
+Milestone: plan 04 M6 — Gate runner integration (branch feature/fsmutate-m6-gate)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -118,12 +118,15 @@ Status: in review
   - [x] T4.1 `--since`
   - [x] T4.2 Score and `--threshold`
   - [x] T4.3 Text, JSON and SARIF (ADR-029)
-- [ ] M5 — Docs, dogfooding, release prep
+- [ ] M5 — Docs, dogfooding, release prep (reviewer approved in round 2, security in round 1)
   - [x] T5.1 README and docs/fsmutate.md
   - [x] T5.2 CI job `mutants`. A first run by hand on what M1 to M4 changed in the library found that `Text.shorten` and `UserDirectory` had no tests there; they have now.
   - [ ] T5.3 Performance check
   - [ ] T5.4 Tag `fsmutate-v0.1.0` (after M6)
-- [ ] M6 — Gate runner integration
+- [ ] M6 — Gate runner integration (both approved in round 1)
+  - [x] T6.1 Builtin step `fsmutate`
+  - [x] T6.2 Classification (ADR-030)
+  - [x] T6.3 Hints
 
 ## Follow-ups (non-blocking review findings, ideas)
 - change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).

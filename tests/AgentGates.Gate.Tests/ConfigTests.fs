@@ -34,6 +34,9 @@ let private withTop (text: string) = $"{{ {text}, \"steps\": [ {build} ] }}"
 let private command (more: string) =
     steps $"{{ \"id\": \"a\", \"command\": \"x\"{more} }}"
 
+let private mutation (more: string) =
+    steps $"{{ \"id\": \"a\", \"builtin\": \"fsmutate\", {more} }}"
+
 /// What is wrong, a text, and what the message must name.
 let private refusedByBoth =
     [
@@ -99,6 +102,26 @@ let private refusedByBoth =
         "analyzers without a name",
         steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [\"\"] }",
         [ "steps[0].analyzers[0]" ]
+        "a project for another builtin",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"project\": \"a.fsproj\" }",
+        [ "steps[0].project"; "fsmutate" ]
+        "tests for a command", command ", \"tests\": [\"a.fsproj\"]", [ "tests"; "fsmutate" ]
+        "fsmutate without a project", mutation "\"tests\": [\"t.fsproj\"]", [ "'project' is missing" ]
+        "fsmutate without tests", mutation "\"project\": \"a.fsproj\"", [ "'tests' is missing" ]
+        "fsmutate with no tests", mutation "\"project\": \"a.fsproj\", \"tests\": []", [ "steps[0].tests" ]
+        "fsmutate on a solution", mutation "\"project\": \"a.sln\", \"tests\": [\"t.fsproj\"]", [ "a.sln" ]
+        "fsmutate with an option as a project",
+        mutation "\"project\": \"a.fsproj\", \"tests\": [\"--exclude=a.fsproj\"]",
+        [ "steps[0].tests[0]" ]
+        "fsmutate in the mode fast",
+        mutation "\"project\": \"a.fsproj\", \"tests\": [\"t.fsproj\"], \"modes\": [\"fast\", \"full\"]",
+        [ "steps[0].modes" ]
+        "arguments for fsmutate",
+        mutation "\"project\": \"a.fsproj\", \"tests\": [\"t.fsproj\"], \"args\": [\"--mutators\", \"bool\"]",
+        [ "steps[0].args" ]
+        "analyzers for fsmutate",
+        mutation "\"project\": \"a.fsproj\", \"tests\": [\"t.fsproj\"], \"analyzers\": [\"a\"]",
+        [ "steps[0].analyzers" ]
         "arguments for the analyzers",
         steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"args\": [\"--exclude-files\"] }",
         [ "steps[0].args" ]
@@ -261,9 +284,30 @@ let tests =
             testCase "the schema has the builtins of the tool"
             <| fun () ->
                 for name, builtin in builtins do
-                    let text = steps $"{{ \"id\": \"a\", \"builtin\": \"{name}\" }}"
+                    // This one does not work without them.
+                    let more, builtin =
+                        match builtin with
+                        | Fsmutate _ ->
+                            ", \"project\": \"src/a.fsproj\", \"tests\": [\"t.fsproj\", \"u.FSPROJ\"]",
+                            Fsmutate
+                                {
+                                    Project = "src/a.fsproj"
+                                    Tests = [ "t.fsproj"; "u.FSPROJ" ]
+                                }
+                        | builtin -> "", builtin
+
+                    let text = steps $"{{ \"id\": \"a\", \"builtin\": \"{name}\"{more} }}"
                     Expect.isTrue (isValid text) name
                     Expect.equal (accepted name text).Steps[0].Work (Builtin builtin) name
+
+            testCase "fsmutate runs in the mode full when nothing else is said"
+            <| fun () ->
+                let text =
+                    mutation "\"project\": \"a.fsproj\", \"tests\": [\"t.fsproj\"], \"threshold\": 60"
+
+                Expect.isTrue (isValid text) "the schema"
+                let step = (accepted "mutation" text).Steps[0]
+                Expect.equal (step.Modes, step.Threshold) (set [ Full ], Some 60) "the step"
 
             testCase "a step can depend on a later one"
             <| fun () ->

@@ -22,6 +22,7 @@ let private gateWith summary (repo: FixtureRepo) (args: string list) =
             StepSummary = summary
             Analyzers = FSharpAnalyzersStep.installed
             Floorplan = FloorplanStep.installed
+            Fsmutate = FsmutateStep.installed
         }
 
     try

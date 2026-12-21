@@ -168,6 +168,8 @@ type private Plan =
         Analyzers: string * string list
         /// The program and first arguments that run Floorplan.
         Floorplan: string * string list
+        /// The program and first arguments that run fsmutate.
+        Fsmutate: string * string list
         /// The text of the models of the base, by the id of the step that made them.
         Models: Dictionary<string, string>
     }
@@ -239,6 +241,11 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
             | false, _ -> None
 
         FloorplanStep.run plan.Floorplan plan.Root plan.Config.Solution plan.Config.Policy.FailOn isChanged model step
+    | Builtin(Builtin.Fsmutate mutation) ->
+        let threshold =
+            step.Threshold |> Option.defaultValue plan.Config.Policy.MutationScore
+
+        FsmutateStep.run plan.Fsmutate plan.Root plan.BaseSha threshold mutation step
 
 /// Runs a step in the working tree of the base.
 let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
@@ -345,6 +352,8 @@ type Host =
         Analyzers: string * string list
         /// The program and first arguments that run Floorplan.
         Floorplan: string * string list
+        /// The program and first arguments that run fsmutate.
+        Fsmutate: string * string list
     }
 
 /// Checks everything before a step runs.
@@ -419,6 +428,7 @@ let private makePlan (host: Host) (directory: string) (args: ParseResults<Argume
                                 GateFiles = gateFiles
                                 Analyzers = host.Analyzers
                                 Floorplan = host.Floorplan
+                                Fsmutate = host.Fsmutate
                                 Models = Dictionary()
                             })
     }
@@ -645,6 +655,7 @@ let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err
                 | path -> Some path
             Analyzers = FSharpAnalyzersStep.installed
             Floorplan = FloorplanStep.installed
+            Fsmutate = FsmutateStep.installed
         }
 
     runWith host directory cancel out err argv
