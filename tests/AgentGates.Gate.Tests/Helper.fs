@@ -75,6 +75,14 @@ let main (args: string list) : int =
             Console.Error.WriteLine "dotnet-fsharp-analyzers does not exist."
             1
         | "nothing" -> 127
+        // It logs this, and ends as if nothing happened.
+        | "unwritten" ->
+            Console.Out.WriteLine "[10:00:00.000] [FSharp.Analyzers.Cli] error: Could not write sarif to x"
+            File.WriteAllText((valuesOf "--report").Head, sarif)
+            0
+        | "unknown" ->
+            File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Cognitive complexity of", "Complexity of"))
+            0
         | _ ->
             File.WriteAllText((valuesOf "--report").Head, sarif)
             if mode = "ok" || mode = "incomplete" then 0 else 127

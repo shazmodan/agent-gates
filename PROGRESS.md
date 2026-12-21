@@ -94,6 +94,7 @@ Status: in review
 
 ## Follow-ups (non-blocking review findings, ideas)
 - change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).
+- fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - A test of the step with the real analyzers, when they are on nuget.org (ADR-023).
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.

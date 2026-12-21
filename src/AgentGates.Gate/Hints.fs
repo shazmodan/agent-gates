@@ -1,5 +1,5 @@
-/// The rules of the gate itself, and those that it measures. Their documents, `docs/gate-rules/*.md`, are part of the tool, and the hints in
-/// the reports come from them.
+/// The rules of the gate itself, and those that it measures. Their documents,
+/// `docs/gate-rules/*.md`, are part of the tool, and the hints in the reports come from them.
 module AgentGates.Gate.Hints
 
 open System

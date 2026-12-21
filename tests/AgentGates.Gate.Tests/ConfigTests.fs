@@ -96,6 +96,9 @@ let private refusedByBoth =
         "analyzers that are no list",
         steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": \"a\" }",
         [ "steps[0].analyzers" ]
+        "analyzers without a name",
+        steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [\"\"] }",
+        [ "steps[0].analyzers[0]" ]
         "arguments for the analyzers",
         steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"args\": [\"--exclude-files\"] }",
         [ "steps[0].args" ]

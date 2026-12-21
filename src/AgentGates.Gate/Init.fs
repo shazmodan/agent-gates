@@ -14,6 +14,7 @@ type Detected =
     {
         Solution: string
         HasFSharp: bool
+        HasFSharpProject: bool
         HasTests: bool
         /// A test project collects coverage.
         HasCoverage: bool
@@ -87,6 +88,7 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                     {
                         Solution = solution
                         HasFSharp = files |> List.exists (hasExtension [ ".fs"; ".fsi"; ".fsx" ])
+                        HasFSharpProject = files |> List.exists (hasExtension [ ".fsproj" ])
                         HasTests = isUsed tests
                         HasCoverage = isUsed tests && isUsed coverage
                         Since =
@@ -228,7 +230,7 @@ let runWith
                         async.Return Tools.Available
 
                 let! analyzers =
-                    if detected.HasFSharp then
+                    if detected.HasFSharpProject then
                         async {
                             match! find Tools.fsharpAnalyzers with
                             | Tools.Available ->
@@ -279,7 +281,7 @@ let runWith
                                 yield! missing "format" fantomas
                                 yield! missing "fsharp-analyzers" (fst analyzers)
 
-                                if detected.HasFSharp && analyzers = (Tools.Available, None) then
+                                if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
                                     $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`."
 
                                 if not detected.HasTests then

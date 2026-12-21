@@ -3,6 +3,7 @@ module AgentGates.Gate.FSharpAnalyzersStep
 
 open System
 open System.IO
+open System.Security.Cryptography
 open System.Text.Json
 open System.Text.RegularExpressions
 open System.Xml
@@ -32,7 +33,8 @@ let private measured =
         "FCC003", "^'(.+)' has ([0-9]+) parameters"
         "FCC004", "^'(.+)' is ([0-9]+) lines long"
     ]
-    |> List.map (fun (rule, pattern) -> rule, Regex(pattern, RegexOptions.CultureInvariant))
+    |> List.map (fun (rule, pattern) ->
+        rule, Regex(pattern, RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking))
 
 /// Adds the measured value to a finding that has one, so that a worse one is seen. The name of the function is what
 /// makes it the same finding: the rest of the message changes with the value.
@@ -61,7 +63,21 @@ let withMetric (finding: Finding) : Finding =
         })
     |> Option.defaultValue finding
 
-/// Whether the tool says that it looked at everything. It ends with 0 also when a project does not compile.
+/// Whether a finding should have a measured value, but its message is not one of the known ones. A worse value would
+/// not be seen then. The analyzers say it in another way when a function is nested too deeply for a value.
+let private isNotUnderstood (finding: Finding) =
+    measured |> List.exists (fun (rule, _) -> rule = finding.RuleId)
+    && not (finding.Properties.ContainsKey "metric.value")
+    && not (finding.Message.StartsWith("Incomplete cognitive complexity: ", StringComparison.Ordinal))
+
+/// What the tool logs as its own error, such as an analyzer that crashed, or a result that it could not write. It can
+/// end with 0 then, and leave a result that says that everything went well.
+let private ownError (result: ProcessResult) : string option =
+    Text.splitLines result.StdOut @ Text.splitLines result.StdErr
+    |> List.tryFind _.Contains("[FSharp.Analyzers.Cli] error:", StringComparison.Ordinal)
+
+/// Whether the tool says that it looked at everything. It says no when a project does not compile, for which it ends
+/// with 0, and when an analyzer crashed, which an error of another analyzer hides in the exit code.
 let isComplete (sarif: string) : bool =
     try
         use document = JsonDocument.Parse sarif
@@ -210,6 +226,24 @@ let findAnalyzers (top: string) (paths: string list) : Async<Result<string list,
                         $"GATE002: there are no analyzers in {missing}; a project gets them with a PackageReference and `dotnet restore`")
     }
 
+/// What tells analyzers apart: the content of their files.
+let describeAnalyzers (top: string) (paths: string list) : Async<string> =
+    async {
+        match! findAnalyzers top paths with
+        | Error reason -> return reason
+        | Ok directories ->
+            return
+                directories
+                |> List.collect (fun directory ->
+                    Directory.GetFiles(directory, "*.dll", SearchOption.AllDirectories)
+                    |> List.ofArray
+                    |> List.sort
+                    |> List.map (fun file ->
+                        use stream = File.OpenRead file
+                        $"{Path.GetRelativePath(directory, file)}|{Convert.ToHexString(SHA256.HashData stream)}"))
+                |> String.concat "\n"
+    }
+
 /// Numbers in a version are compared as numbers, and a version comes after its previews.
 let private versionKey (version: string) =
     let parts = version.Split('-', 2)
@@ -247,7 +281,7 @@ let findPackage (root: string) : Async<string option> =
         return packages |> Result.toOption |> Option.bind newestIn
     }
 
-let private readResult (root: string) (step: Step) (exitCode: int) : Result<SarifInput.SarifResult, string> =
+let private readResult (root: string) (step: Step) (result: ProcessResult) : Result<SarifInput.SarifResult, string> =
     SarifInput.readText root step.Id resultFile
     |> Result.mapError (fun reason -> $"fsharp-analyzers gave no result: {reason}")
     |> Result.bind (fun text ->
@@ -255,20 +289,26 @@ let private readResult (root: string) (step: Step) (exitCode: int) : Result<Sari
             SarifInput.readWith withMetric root step.Id resultFile
         else
             Error
-                "the analyzers did not see everything, because a project does not compile; does the step depend on the one with 'build'?")
+                "the analyzers did not see everything, because a project does not compile or an analyzer crashed; does the step depend on the one with 'build'?")
     |> Result.bind (fun found ->
-        // The tool ends with another code than 0 when an analyzer gives an error, and also when one crashes.
-        if
-            exitCode = 0
+        let unknown = found.Findings |> List.tryFind isNotUnderstood
+
+        match ownError result, unknown with
+        | Some line, _ -> Error $"it could not do all of its work: {shorten 300 line}"
+        | None, Some finding ->
+            Error
+                $"this version of the gate does not understand a message of {finding.RuleId}: {shorten 300 finding.Message}"
+        // It ends with another code when an analyzer gives an error.
+        | None, None when
+            result.ExitCode = 0
             || found.Findings |> List.exists (fun f -> f.Severity = Severity.Error)
-        then
+            ->
             // A file can be in several projects.
             Ok
                 { found with
                     Findings = found.Findings |> List.distinctBy (fun f -> f.RuleId, f.Location, f.Message)
                 }
-        else
-            Error $"fsharp-analyzers ended with exit code {exitCode}, but gave no error")
+        | None, None -> Error "it gave no error that explains its exit code")
 
 /// Runs the analyzers on every F# project, except those with tests. `top` is the working tree of the change.
 let run
@@ -322,7 +362,7 @@ let run
                          + "`dotnet tool install fsharp-analyzers`")
                         (lastLines redact result)
             | Ok result ->
-                match readResult root step result.ExitCode with
+                match readResult root step result with
                 | Error reason ->
                     return
                         failed

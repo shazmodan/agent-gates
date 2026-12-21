@@ -102,7 +102,8 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 
 - Put the tool in the tool manifest (`dotnet tool install fsharp-analyzers`), and the package in a project with `PrivateAssets="all"`, so that `dotnet restore` gets it. The version in `analyzers` has to be the same.
 - Findings of FCC001 to FCC004 have a measured value. A function that was above the limit already is only a regression when its value got worse.
-- The step fails when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
+- Two functions with the same name in a file, for example in two modules, are compared by their values only: when one gets better and the other gets as bad as that one was, nothing is reported.
+- The step fails when an analyzer crashes, and when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
 - A project with tests is one that refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`, in the project file itself.
 - A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). Nothing reports a comment that silences an analyzer (`// fsharpanalyzer: ignore-line`).
 

@@ -112,22 +112,16 @@ let private describePrograms (root: string) (steps: Step list) : Async<string li
                 let file = FileInfo path
                 $"{path}|{file.Length}|{file.LastWriteTimeUtc.Ticks}"
 
-        /// Analyzers in the repository are those of the change. In a package, their path has the version.
-        let describeAnalyzers (path: string) =
-            let directory = Path.Combine(root, path)
-
-            if
-                path.StartsWith(nugetPlaceholder, StringComparison.Ordinal)
-                || not (Directory.Exists directory)
-            then
-                []
-            else
-                Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
-                |> List.ofArray
-                |> List.sort
-                |> List.map (fun file ->
-                    let file = FileInfo file
-                    $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}")
+        // Those in the repository are the ones of the change, and a package can be built again with the same version.
+        let! analyzers =
+            steps
+            |> List.choose (fun step ->
+                match step.Work with
+                | Builtin(FSharpAnalyzers analyzers) ->
+                    Some(FSharpAnalyzersStep.describeAnalyzers root analyzers.Paths)
+                | Builtin _
+                | Command _ -> None)
+            |> Async.Sequential
 
         return
             (match sdks with
@@ -137,8 +131,9 @@ let private describePrograms (root: string) (steps: Step list) : Async<string li
                 for step in steps do
                     match step.Work with
                     | Command command -> describe command.Executable
-                    | Builtin(FSharpAnalyzers analyzers) -> yield! analyzers.Paths |> List.collect describeAnalyzers
                     | Builtin _ -> ()
+
+                yield! analyzers
             ]
     }
 

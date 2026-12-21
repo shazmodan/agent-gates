@@ -76,6 +76,20 @@ let private pureTests =
                 Expect.equal (print (complexity "f" 12)) (print (complexity "f" 23)) "the same function"
                 Expect.notEqual (print (complexity "f1" 12)) (print (complexity "f2" 12)) "another function"
 
+            testCase "a long name with many quotes takes no time"
+            <| fun () ->
+                let name = String.replicate 200_000 "' is 1 (limit 1"
+                let watch = Diagnostics.Stopwatch.StartNew()
+
+                let found =
+                    FSharpAnalyzersStep.withMetric (finding "FCC001" $"Cognitive complexity of '{name}")
+
+                Expect.equal (found.Properties.TryFind "metric.value") None "not a whole message"
+                Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 10.0) "time"
+
+                let hostile = FSharpAnalyzersStep.withMetric (complexity "a' is 1 (limit 9)" 30)
+                Expect.equal (hostile.Properties.TryFind "metric.value") (Some "30") "the value of the tool"
+
             testCase "whether the tool saw everything"
             <| fun () ->
                 let sarif invocations =
@@ -238,7 +252,7 @@ let private stepTests =
             testCase "a function that got worse is a regression, and an old one is not"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom files
-                repo.Write("src/B.txt", "unrelated")
+                repo.Write("src/A.fs", "module A\n\n\n// FCC001 f 12\nlet f = 1\nlet g = 2\n")
                 let code, output = gate "ok" repo []
                 Expect.equal (code, regressions output) (0, []) output
                 Expect.stringContains output "\"legacy\":1" "counted, without the one in the tests"
@@ -307,7 +321,9 @@ let private stepTests =
                 for mode, expected in
                     [
                         "incomplete", "did not see everything"
-                        "crash", "gave no error"
+                        "crash", "no error that explains its exit code"
+                        "unwritten", "Could not write sarif"
+                        "unknown", "does not understand a message of FCC001"
                         "nothing", "gave no result"
                         "missing", "GATE002: fsharp-analyzers is not installed"
                     ] do
@@ -330,6 +346,42 @@ let private stepTests =
 
                     Expect.stringStarts reason "GATE002: " $"{paths}"
 
+            testCase "other analyzers are seen"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+
+                let describe () =
+                    FSharpAnalyzersStep.describeAnalyzers repo.Root [ "analyzers" ]
+                    |> Async.RunSynchronously
+
+                let before = describe ()
+                Expect.equal (describe ()) before "the same"
+                let time = File.GetLastWriteTimeUtc(repo.FullPath "analyzers/x.dll")
+                repo.Write("analyzers/x.dll", "y")
+                File.SetLastWriteTimeUtc(repo.FullPath "analyzers/x.dll", time)
+                Expect.notEqual (describe ()) before "another content with the same size and time"
+
+            testCase "gate doctor looks for the tool and the analyzers"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+
+                let check state text =
+                    Doctor.run (fun _ -> async.Return state) (Ok "x") (repo.Open()) (parse text)
+                    |> Async.RunSynchronously
+                    |> Doctor.report
+
+                let text, isGood = check Tools.Available config
+                Expect.isTrue isGood text
+                Expect.stringContains text "ok       fsharp-analyzers is installed" "the tool"
+                Expect.stringContains text "ok       the analyzers for F# are there" "the analyzers"
+
+                let text, isGood =
+                    check (Tools.Missing [ "install it" ]) (config.Replace("\"analyzers\" ]", "\"none\" ]"))
+
+                Expect.isFalse isGood text
+                Expect.stringContains text "problem  fsharp-analyzers is not installed" "no tool"
+                Expect.stringContains text "problem  GATE002: there are no analyzers in none" "no analyzers"
+
             testCase "a solution without F#"
             <| fun () ->
                 use repo =
@@ -345,8 +397,8 @@ let private initTests =
     <| fun () ->
         let path = "{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.0/analyzers/dotnet/fs"
 
-        let init (found: string option) state =
-            use repo = FixtureRepo.CreateFrom [ "A.fsproj", project ""; "A.fs", "module A" ]
+        let initIn files (found: string option) state =
+            use repo = FixtureRepo.CreateFrom files
 
             let result =
                 Init.runWith
@@ -364,6 +416,7 @@ let private initTests =
 
             config.Steps |> List.tryFind (fun s -> s.Id = "fsharp-analyzers"), lines
 
+        let init = initIn [ "A.fsproj", project ""; "A.fs", "module A" ]
         let step, _ = init (Some path) (fun _ -> Tools.Available)
 
         Expect.equal
@@ -393,6 +446,12 @@ let private initTests =
 
         Expect.isNone step "no tool"
         Expect.stringContains lines "  dotnet tool install fsharp-analyzers" "what to do"
+
+        let step, lines =
+            initIn [ "A.csproj", "<Project />"; "x.fsx", "" ] None (fun _ -> Tools.Available)
+
+        Expect.isNone step "only a script"
+        Expect.isFalse (lines.Contains "fsharp-analyzers") "nothing about it"
 
 [<Tests>]
 let tests =
