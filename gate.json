@@ -1,0 +1,9 @@
+{
+  "$schema": "./schemas/gate.schema.json",
+  "solution": "agent-gates.sln",
+  "steps": [
+    { "id": "build", "builtin": "build", "timeoutSeconds": 1200 },
+    { "id": "format", "builtin": "format" },
+    { "id": "test", "builtin": "test", "modes": ["full"], "dependsOn": ["build"], "timeoutSeconds": 3600 }
+  ]
+}
