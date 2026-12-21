@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M2 — Schemata, workspace and build (branch feature/fsmutate-m2-schemata)
+Milestone: plan 04 M3 — Test execution (branch feature/fsmutate-m3-run; M1 and M2 are approved and wait for CI)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -110,7 +110,10 @@ Status: in review
   - [x] T2.1 `Schemata` (ADR-027)
   - [x] T2.2 Control module and project changes (the copy is from T1.3)
   - [x] T2.3 `Build` with rollback
-- [ ] M3 — Test execution
+- [ ] M3 — Test execution (ADR-028)
+  - [x] T3.1 Runners
+  - [x] T3.2 Run without a mutant, and reachability
+  - [x] T3.3 Runs for each mutant
 - [ ] M4 — `--since`, scoring, outputs, threshold
 - [ ] M5 — Docs, dogfooding, release prep
 - [ ] M6 — Gate runner integration

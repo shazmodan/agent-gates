@@ -18,8 +18,19 @@ type Project =
         Files: string list
     }
 
-/// Runs `dotnet` in the copy. Its processes end with it.
-let dotnet (directory: string) (timeout: TimeSpan) (args: string list) =
+/// A project with tests, after it was built.
+type TestProject =
+    {
+        Path: string
+        TargetFramework: string
+        /// What the build made.
+        Assembly: string
+        /// Whether the assembly is a program that runs its Expecto tests itself.
+        IsExpectoProgram: bool
+    }
+
+/// Runs `dotnet` in the copy, with more variables of the environment. Its processes end with it.
+let dotnetWith (variables: (string * string) list) (directory: string) (timeout: TimeSpan) (args: string list) =
     let spec = Process.spec "dotnet" args directory
 
     Process.run
@@ -27,49 +38,54 @@ let dotnet (directory: string) (timeout: TimeSpan) (args: string list) =
             Timeout = timeout
             Environment =
                 { spec.Environment with
+                    // Those of a run that this one is a part of.
+                    RemovePrefixes = [ "FSMUTATE_" ]
                     Set =
                         [
                             "MSBUILDDISABLENODEREUSE", "1"
                             "DOTNET_CLI_USE_MSBUILD_SERVER", "0"
                             "DOTNET_CLI_TELEMETRY_OPTOUT", "1"
                         ]
-                        @ spec.Environment.Set
+                        @ variables
                 }
         }
+
+/// Runs `dotnet` in the copy.
+let dotnet directory timeout args = dotnetWith [] directory timeout args
 
 let private split (value: string) =
     value.Split(';', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
     |> List.ofArray
 
-/// The project and its list of frameworks, from what MSBuild writes.
-let private parse (path: string) (json: string) : Result<Project * string list, string> =
+/// What MSBuild knows of a project.
+type private Evaluated =
+    {
+        Property: string -> string
+        /// A field of all items of a kind.
+        Items: string -> string -> string list
+    }
+
+let private parse (json: string) : Result<Evaluated, string> =
     try
         use document = JsonDocument.Parse json
-        let properties = document.RootElement.GetProperty "Properties"
+        // It lives longer than the document.
+        let root = document.RootElement.Clone()
 
-        let property (name: string) =
-            properties.GetProperty(name).GetString().Trim()
-
-        let compile = document.RootElement.GetProperty("Items").GetProperty "Compile"
-
-        Ok(
+        Ok
             {
-                Path = path
-                TargetFramework = property "TargetFramework"
-                Defines = split (property "DefineConstants")
-                Files =
-                    [
-                        for item in compile.EnumerateArray() -> item.GetProperty("FullPath").GetString()
-                    ]
-            },
-            split (property "TargetFrameworks")
-        )
+                Property = fun name -> root.GetProperty("Properties").GetProperty(name).GetString().Trim()
+                Items =
+                    fun kind field ->
+                        [
+                            for item in root.GetProperty("Items").GetProperty(kind).EnumerateArray() ->
+                                item.GetProperty(field).GetString()
+                        ]
+            }
     with
     | :? JsonException
-    | :? InvalidOperationException
-    | :? KeyNotFoundException -> Error "MSBuild gave no data of the project"
+    | :? InvalidOperationException -> Error "MSBuild gave no data of the project"
 
-let private evaluate (path: string) (framework: string option) =
+let private evaluate (path: string) (framework: string option) (items: string) (properties: string) =
     async {
         let forFramework =
             match framework with
@@ -88,10 +104,7 @@ let private evaluate (path: string) (framework: string option) =
                 (TimeSpan.FromMinutes 2.0)
                 ([ "msbuild"; path; "-nologo" ]
                  @ forFramework
-                 @ [
-                     "-getItem:Compile"
-                     "-getProperty:TargetFramework,TargetFrameworks,DefineConstants"
-                 ])
+                 @ [ $"-getItem:{items}"; $"-getProperty:{properties}" ])
 
         return
             match result with
@@ -102,18 +115,18 @@ let private evaluate (path: string) (framework: string option) =
                 |> List.tryHead
                 |> Option.defaultValue $"exit code {result.ExitCode}"
                 |> Error
-            | Ok result -> parse path result.StdOut
+            | Ok result -> parse result.StdOut
     }
 
-/// Reads a project. Of several frameworks, the first is used.
-let read (path: string) : Async<Result<Project, string>> =
+/// Reads a project for its framework, or for the first of several.
+let private readWith (path: string) (items: string) (properties: string) (make: Evaluated -> 'a) =
     async {
-        let! first = evaluate path None
+        let! first = evaluate path None items "TargetFramework,TargetFrameworks"
 
         let framework =
             first
-            |> Result.bind (fun (project, frameworks) ->
-                match project.TargetFramework, frameworks with
+            |> Result.bind (fun project ->
+                match project.Property "TargetFramework", split (project.Property "TargetFrameworks") with
                 | "", [] -> Error "it has no TargetFramework"
                 | "", framework :: _
                 | framework, _ -> Ok framework)
@@ -121,10 +134,40 @@ let read (path: string) : Async<Result<Project, string>> =
         let! project =
             match framework with
             | Error reason -> async.Return(Error reason)
-            | Ok framework -> evaluate path (Some framework)
+            | Ok framework -> evaluate path (Some framework) items $"TargetFramework,{properties}"
 
         return
-            project
-            |> Result.map fst
+            try
+                project |> Result.map make
+            with
+            | :? InvalidOperationException
+            | :? KeyNotFoundException -> Error "MSBuild gave no data of the project"
             |> Result.mapError (fun reason -> $"cannot read {Path.GetFileName path}: {reason}")
     }
+
+let read (path: string) : Async<Result<Project, string>> =
+    readWith path "Compile" "DefineConstants" (fun project ->
+        {
+            Path = path
+            TargetFramework = project.Property "TargetFramework"
+            Defines = split (project.Property "DefineConstants")
+            Files = project.Items "Compile" "FullPath"
+        })
+
+/// Reads a project with tests. What packages set is known only after a restore.
+let readTests (path: string) : Async<Result<TestProject, string>> =
+    readWith path "PackageReference" "TargetPath,OutputType,GenerateProgramFile" (fun project ->
+        let isTrue name =
+            (project.Property name).Equals("true", StringComparison.OrdinalIgnoreCase)
+
+        {
+            Path = path
+            TargetFramework = project.Property "TargetFramework"
+            Assembly = project.Property "TargetPath"
+            IsExpectoProgram =
+                (project.Property "OutputType").Equals("Exe", StringComparison.OrdinalIgnoreCase)
+                && project.Items "PackageReference" "Identity"
+                   |> List.exists (fun name -> name.Equals("Expecto", StringComparison.OrdinalIgnoreCase))
+                // The program that Microsoft.NET.Test.Sdk makes runs no tests.
+                && not (isTrue "GenerateProgramFile")
+        })

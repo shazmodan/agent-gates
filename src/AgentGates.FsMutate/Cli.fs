@@ -13,6 +13,9 @@ type private Arguments =
     | Tests of path: string
     | [<Unique>] Mutators of ids: string
     | Exclude of glob: string
+    | [<Unique>] Concurrency of count: int
+    | [<Unique>] Timeout_Factor of factor: float
+    | [<Unique>] Runner of kind: string
     | [<Unique>] Dry_Run
     | [<Unique>] Keep_Temp
     | [<Unique>] Version
@@ -30,6 +33,12 @@ type private Arguments =
 
                 $"the kinds of changes, separated by commas: {ids}."
             | Exclude _ -> "source files to leave out, such as `src/Generated/**`. Repeatable."
+            | Concurrency _ ->
+                "how many mutants are tested at the same time (default: half of the processors). They use the same files of the build: with tests that write there, use 1."
+            | Timeout_Factor _ ->
+                "a mutant can take so many times as long as the tests without one, and five seconds (default: 3)."
+            | Runner _ ->
+                "how tests run: `exe` starts the program that the project makes, `dotnet-test` works with all, and `auto` (default) takes `exe` for Expecto."
             | Dry_Run -> "list the mutants, and build and run nothing."
             | Keep_Temp -> "keep the temporary copy of the repository, and print where it is."
             | Version -> "print the version and exit."
@@ -76,30 +85,53 @@ let private readGlobs (patterns: string list) : Result<Globs.Globs, string> =
         | Ok() -> None)
     |> Option.defaultWith (fun () -> Ok(Globs.create patterns))
 
-/// The source files of a project in the copy, with their paths from its top and their texts.
-let private readSources (copy: string) (exclude: Globs.Globs) (project: Projects.Project) =
-    try
-        project.Files
-        // Signatures have no code.
-        |> List.filter (fun file -> Path.GetExtension(file).ToLowerInvariant() = ".fs")
-        // Those of packages are not of the repository.
-        |> List.choose (fun file -> Paths.toRepoPath copy file |> Result.toOption)
-        |> List.filter (fun path -> not (Globs.isMatch exclude path.Value))
-        |> List.map (fun path -> path.Value, File.ReadAllText(Path.Combine(copy, path.Value)))
-        |> Ok
-    with
-    | :? IOException
-    | :? UnauthorizedAccessException as e -> Error e.Message
+let private readRunner (args: ParseResults<Arguments>) : Result<Runner.Options, string> =
+    let kind =
+        match args.GetResult(Runner, "auto") with
+        | "auto" -> Ok Runner.Auto
+        | "exe" -> Ok Runner.Exe
+        | "dotnet-test" -> Ok Runner.DotnetTest
+        | other -> Error $"--runner: there is no '{other}'; use auto, exe or dotnet-test"
+
+    let concurrency =
+        args.GetResult(Concurrency, max 1 (Environment.ProcessorCount / 2))
+
+    let factor = args.GetResult(Timeout_Factor, 3.0)
+
+    match kind with
+    | Error reason -> Error reason
+    | Ok _ when concurrency < 1 || concurrency > 1000 -> Error "--concurrency must be from 1 to 1000"
+    | Ok _ when not (factor >= 1.0 && factor <= 1000.0) -> Error "--timeout-factor must be from 1 to 1000"
+    | Ok kind ->
+        Ok
+            {
+                Kind = kind
+                Concurrency = concurrency
+                TimeoutFactor = factor
+            }
 
 /// A mutant on one line.
 let private describe (mutant: Mutant) : string =
     let place = $"{mutant.File}:{mutant.Span.Line}:{mutant.Span.Column + 1}"
     let original = Text.normalizeWhitespace mutant.Original
 
-    match mutant.Status with
-    | Ignored reason -> $"{place} {mutant.Mutator}: {original} (ignored: {reason})"
-    | CompileError -> $"{place} {mutant.Mutator}: {original} → {mutant.Replacement} (does not compile)"
-    | _ -> $"{place} {mutant.Mutator}: {original} → {mutant.Replacement}"
+    let status =
+        match mutant.Status with
+        | Pending -> ""
+        | Killed -> " (killed)"
+        | Survived -> " (survived)"
+        | Timeout -> " (timeout)"
+        | NoCoverage -> " (no coverage)"
+        | CompileError -> " (does not compile)"
+        | Ignored reason -> $" (ignored: {reason})"
+
+    let change =
+        if mutant.Replacement = "" && status.StartsWith " (ignored" then
+            original
+        else
+            $"{original} → {mutant.Replacement}"
+
+    $"{place} {mutant.Mutator}: {change}{status}"
 
 let private printLine (writer: TextWriter) (text: string) =
     writer.Write(Text.sanitizeForTerminal text + "\n")
@@ -108,17 +140,28 @@ let private listMutants (out: TextWriter) (mutants: Mutant list) =
     for mutant in mutants do
         printLine out (describe mutant)
 
-    let count status = (List.filter status mutants).Length
-    let errors = count (fun m -> m.Status = CompileError)
+    let counts =
+        [
+            "killed", Killed
+            "timeout", Timeout
+            "survived", Survived
+            "no coverage", NoCoverage
+            "do not compile", CompileError
+        ]
+        |> List.choose (fun (name, status) ->
+            match mutants |> List.filter (fun m -> m.Status = status) with
+            | [] -> None
+            | found -> Some $", {found.Length} {name}")
+        |> String.concat ""
 
     let ignored =
-        count (fun m ->
+        mutants
+        |> List.filter (fun m ->
             match m.Status with
             | Ignored _ -> true
             | _ -> false)
 
-    let compiled = if errors = 0 then "" else $", {errors} that do not compile"
-    printLine out $"{mutants.Length} mutants, {ignored} of them ignored{compiled}"
+    printLine out $"{mutants.Length} mutants, {ignored.Length} ignored{counts}"
 
 /// What the tool needs of the machine.
 type Host =
@@ -156,44 +199,40 @@ let private execute
             let mutators = chooseMutators (args.TryGetResult Mutators)
             let exclude = readGlobs (args.GetResults Exclude)
 
-            match project, tests, mutators, exclude, host.Directory with
-            | Error reason, _, _, _, _
-            | _, Error reason, _, _, _
-            | _, _, Error reason, _, _
-            | _, _, _, Error reason, _
-            | _, _, _, _, Error reason -> return Error reason
-            | Ok project, Ok tests, Ok mutators, Ok exclude, Ok parent ->
-                let! cancel = Async.CancellationToken
-                let warn text = printLine err $"fsmutate: {text}"
+            let runner = readRunner args
 
-                return!
-                    Workspace.withCopy parent warn (args.Contains Keep_Temp) repo (fun copy ->
-                        async {
-                            let path = Path.Combine(copy, project)
-                            let! project = Projects.read path
+            match project, tests, mutators, exclude, runner, host.Directory with
+            | Error reason, _, _, _, _, _
+            | _, Error reason, _, _, _, _
+            | _, _, Error reason, _, _, _
+            | _, _, _, Error reason, _, _
+            | _, _, _, _, Error reason, _
+            | _, _, _, _, _, Error reason -> return Error reason
+            | Ok project, Ok tests, Ok mutators, Ok exclude, Ok runner, Ok copies ->
+                let options: Analysis.Options =
+                    {
+                        Project = project
+                        Tests = tests
+                        Mutators = mutators
+                        Exclude = exclude
+                        Run = if args.Contains Dry_Run then None else Some runner
+                        Copies = copies
+                        Keep = args.Contains Keep_Temp
+                    }
 
-                            let found =
-                                project
-                                |> Result.bind (fun project ->
-                                    readSources copy exclude project
-                                    |> Result.bind (fun sources ->
-                                        Discover.run cancel mutators project.Defines sources
-                                        |> Result.map (fun mutants -> sources, mutants)))
+                let events: Analysis.Events =
+                    {
+                        Warn = fun text -> printLine err $"fsmutate: {text}"
+                        Started = ignore
+                    }
 
-                            let! mutants =
-                                match found with
-                                | Error reason -> async.Return(Error reason)
-                                | Ok(_, mutants) when args.Contains Dry_Run -> async.Return(Ok mutants)
-                                | Ok(sources, mutants) ->
-                                    let tests = tests |> List.map (fun test -> Path.Combine(copy, test))
-                                    Build.run copy path tests sources mutants
+                let! mutants = Analysis.run options events repo
 
-                            return
-                                mutants
-                                |> Result.map (fun mutants ->
-                                    listMutants out mutants
-                                    0)
-                        })
+                return
+                    mutants
+                    |> Result.map (fun mutants ->
+                        listMutants out mutants
+                        0)
     }
 
 /// Runs the tool in a directory until it is cancelled, writing to `out` and `err`, and returns the exit code.
@@ -220,7 +259,9 @@ let runIn
             match Async.RunSynchronously(execute host directory out err args, cancellationToken = cancel) with
             | Ok code -> code
             | Error message ->
-                printLine err $"fsmutate: {message}"
+                for line in Text.splitLines $"fsmutate: {message}" do
+                    printLine err line
+
                 2
     with :? ArguParseException as ex ->
         for line in Text.splitLines ex.Message do

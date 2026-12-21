@@ -1,0 +1,22 @@
+{
+  "Calc/Rules.fs:4:26 compare": "Killed",
+  "Calc/Rules.fs:8:8 compare": "Survived",
+  "Calc/Rules.fs:8:26 arith": "Killed",
+  "Calc/Rules.fs:10:38 compare": "Killed",
+  "Calc/Rules.fs:10:59 option": "Killed",
+  "Calc/Rules.fs:10:64 arith": "Killed",
+  "Calc/Rules.fs:20:14 compare": "Killed",
+  "Calc/Rules.fs:20:14 guard": "Killed",
+  "Calc/Rules.fs:20:23 string": "Killed",
+  "Calc/Rules.fs:21:12 string": "Killed",
+  "Calc/Rules.fs:22:12 string": "Killed",
+  "Calc/Rules.fs:25:48 filter": "Killed",
+  "Calc/Rules.fs:25:70 compare": "Survived",
+  "Calc/Rules.fs:28:28 arith": "CompileError",
+  "Calc/Rules.fs:28:28 string": "Survived",
+  "Calc/Rules.fs:31:51 logic": "Survived",
+  "Calc/Rules.fs:31:62 not": "Killed",
+  "Calc/Rules.fs:33:38 isEmpty": "Killed",
+  "Calc/Rules.fs:36:23 arith": "NoCoverage",
+  "Calc/Loops.fs:7:11 compare": "Timeout"
+}
