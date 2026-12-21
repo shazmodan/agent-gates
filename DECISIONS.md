@@ -1,5 +1,18 @@
 # Decisions
 
+## ADR-024 — Floorplan in the gate (2026-12-21)
+Context: plan 03 M7. The behaviour of Floorplan 0.1.0 was tried from its repository.
+Decision:
+- The step makes a model of the base in its working tree (`floorplan analyze --format json`), which is kept next to the remembered results, and one of the change, and compares them with `floorplan diff --format sarif`.
+- **What is old.** `diff` reports every broken rule of the new model, also old ones. The model of the base is therefore also compared with itself, and what that reports (rule and fingerprint) is left out. Both use the `floorplan.json` of the change, so a new rule makes nothing new of what was there; the change of the file is GATE003.
+- The findings are about the change, as those of change-guard: `policy.failOn` says whether warnings fail. FP001, FP003, FP012 and FP021 are often what was asked for.
+- Without a model of the base (`--no-baseline`, or a base that cannot be built) the model of the change is compared with itself, and broken rules in changed files count.
+- `floorplan analyze` goes on with the output of an earlier build when its own build fails, and ends with 0. The step fails when the tool says so. Its exit code has to fit the result, as with change-guard.
+- `diff` writes places relative to the directory of the solution; the step puts that before them.
+- **The name `Floorplan` on nuget.org is another package, of somebody else.** No hint of the gate installs it from there: the command names a directory as the only source. A better name for the package is a decision of the owner.
+- The tests use a program that stands in for the tool. The real one was run by hand.
+Consequences: a module that breaks the rule for pure modules already can get another effect, which is a note (FP002). Deviation from plan: no.
+
 ## ADR-023 — Analyzers for F# in the gate (2026-12-21)
 Context: plan 02 M6. The behaviour of `fsharp-analyzers` 0.43.1 was tried with FSharp.CognitiveComplexity.Analyzers 0.0.0-alpha.0.5, which is not on nuget.org.
 Decision:

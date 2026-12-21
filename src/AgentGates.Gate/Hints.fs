@@ -24,6 +24,13 @@ let ids: string list =
         "FCC002"
         "FCC003"
         "FCC004"
+        // Of Floorplan, those that can fail the gate.
+        "FP001"
+        "FP003"
+        "FP010"
+        "FP012"
+        "FP013"
+        "FP021"
     ]
 
 /// The document of a rule. The case of the ID does not matter.

@@ -86,15 +86,21 @@ Status: in review
   - [ ] T6.4 Tag `gate-v0.1.0`, after T6.3
 
 ## Plan 02 — F# complexity analyzers (repository fsharp-cognitive-complexity)
-- [ ] M6 — Step `fsharp-analyzers` (branch feature/gate-fsharp-analyzers)
+- [x] M6 — Step `fsharp-analyzers` (merged 2026-12-21; reviewer approved in round 1, security in round 2)
   - [x] T6.1 The step (ADR-023)
   - [x] T6.2 Measured values
   - [x] T6.3 Baseline, `gate init`, `gate doctor`
   - [x] T6.4 Hints
 
+## Plan 03 — Floorplan (repository floorplan)
+- [ ] M7 — Step `floorplan-diff` (branch feature/gate-floorplan-diff)
+  - [x] T7.1 The step (ADR-024)
+  - [x] T7.2 `gate init`, `gate doctor`, hints
+
 ## Follow-ups (non-blocking review findings, ideas)
 - change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
+- OWNER: the name `Floorplan` on nuget.org belongs to another package, so that repository needs another package name before a release (ADR-024). The names AgentGates.* and FSharp.CognitiveComplexity.Analyzers are free as of 2026-12-21.
 - A test of the step with the real analyzers, when they are on nuget.org (ADR-023).
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.

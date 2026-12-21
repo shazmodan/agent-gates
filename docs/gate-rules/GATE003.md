@@ -4,7 +4,7 @@ Severity: error
 
 ## What it detects
 
-A change of a file that decides what the gate runs: `gate.json`, the tool manifest, `nuget.config` and `global.json` at the top of the repository, and `Directory.Build.rsp`, `MSBuild.rsp`, `.fantomasignore` and `fcc.json` in any directory. Also one of them that git ignores or does not know.
+A change of a file that decides what the gate runs: `gate.json`, the tool manifest, `nuget.config` and `global.json` at the top of the repository, and `Directory.Build.rsp`, `MSBuild.rsp`, `.fantomasignore`, `fcc.json` and `floorplan.json` in any directory. Also one of them that git ignores or does not know.
 
 ## Why it matters
 

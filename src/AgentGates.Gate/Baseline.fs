@@ -3,6 +3,7 @@
 module AgentGates.Gate.Baseline
 
 open System
+open System.Collections.Generic
 open System.Globalization
 open System.IO
 open System.Security.Cryptography
@@ -22,6 +23,7 @@ let hasBaseline (step: Step) : bool =
     | Builtin Build
     | Builtin Builtin.Format
     | Builtin NugetAudit
+    | Builtin FloorplanDiff
     | Builtin(FSharpAnalyzers _) -> true
     | Builtin Test
     | Builtin DiffCoverage
@@ -98,6 +100,8 @@ type Setting =
         Refresh: bool
         /// Runs a step in another working tree.
         RunStep: Git.Repo -> Step -> Async<StepResult>
+        /// Gets the files with the models that steps made of the base, by the id of the step.
+        Models: Dictionary<string, string>
     }
 
 /// What tells programs apart that a step uses. Those of the repository belong to its commit.
@@ -215,6 +219,23 @@ let private write (file: string) (findings: Finding list) =
     | :? IOException
     | :? UnauthorizedAccessException -> ()
 
+/// The model that a step made of the base, next to what it found.
+let private modelFile (file: string) =
+    Path.ChangeExtension(file, ".model.json")
+
+/// Keeps the model of a step. The working tree in which it is will be removed.
+let private keepModel (tree: string) (step: Step) (file: string) =
+    try
+        OutputDirectory.findResult tree step.Id "model/floorplan.json"
+        |> Result.iter (fun path ->
+            // Another run can read it at any time.
+            let unfinished = $"{file}.{Guid.NewGuid():N}"
+            File.Copy(path, unfinished)
+            File.Move(unfinished, modelFile file, true))
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException -> ()
+
 /// Most results that are kept.
 let private maxFiles = 1000
 
@@ -304,7 +325,10 @@ let private moveMessages (from: string) (target: string) (finding: Finding) : Fi
     }
 
 /// Runs the steps on the base, in a working tree that is removed again, also when the run is cancelled.
-let private runOnBase (setting: Setting) (steps: Step list) : Async<Result<(Step * StepBaseline) list, string>> =
+let private runOnBase
+    (setting: Setting)
+    (files: (Step * string) list)
+    : Async<Result<(Step * StepBaseline) list, string>> =
     async {
         let path = worktreePrefix setting + Guid.NewGuid().ToString("N").Substring(0, 8)
 
@@ -315,7 +339,12 @@ let private runOnBase (setting: Setting) (steps: Step list) : Async<Result<(Step
                 match! Git.openRepo path with
                 | Error e -> return Error(Git.describe e)
                 | Ok tree ->
+                    let steps = files |> List.map fst
                     let! results = Runner.run (setting.RunStep tree) steps
+
+                    for step, file in files do
+                        if step.Work = Builtin FloorplanDiff then
+                            keepModel (Git.repoRoot tree) step file
 
                     let baselineOf (step: Step) : StepBaseline =
                         let result = results |> List.find (fun r -> r.Id = step.Id)
@@ -348,12 +377,26 @@ let private runOrRemember (setting: Setting) (steps: Step list) : Async<Result<M
                 else
                     files
                     |> List.choose (fun (step, file) ->
-                        tryRead file |> Option.map (fun findings -> step.Id, Ok findings))
+                        if step.Work = Builtin FloorplanDiff && not (File.Exists(modelFile file)) then
+                            None
+                        else
+                            tryRead file |> Option.map (fun findings -> step.Id, Ok findings))
+
+            let useModels () =
+                for step, file in files do
+                    if step.Work = Builtin FloorplanDiff && File.Exists(modelFile file) then
+                        setting.Models[step.Id] <- modelFile file
 
             if remembered.Length = steps.Length then
+                useModels ()
                 return Ok(Map.ofList remembered)
             else
-                let! found = runOnBase setting steps
+                // Not one of an earlier run, when this one makes none.
+                for _, file in files do
+                    File.Delete(modelFile file)
+
+                let! found = runOnBase setting files
+                useModels ()
 
                 return
                     found

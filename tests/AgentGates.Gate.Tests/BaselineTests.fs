@@ -195,6 +195,7 @@ let private settingOf (directory: string) (repo: FixtureRepo) runStep : Baseline
         ConfigText = "{}"
         Refresh = false
         RunStep = runStep
+        Models = System.Collections.Generic.Dictionary()
     }
 
 let private worktrees (repo: FixtureRepo) =
@@ -446,6 +447,7 @@ let private worktreeTests =
                         Builtin DiffCoverage, false
                         Builtin ChangeGuard, false
                         Builtin NugetAudit, true
+                        Builtin FloorplanDiff, true
                         Builtin(FSharpAnalyzers { Paths = []; IncludeTests = false }), true
                         command true, true
                         command false, false
@@ -466,6 +468,7 @@ let private host cacheDirectory : Cli.Host =
         CacheDirectory = cacheDirectory
         StepSummary = None
         Analyzers = FSharpAnalyzersStep.installed
+        Floorplan = FloorplanStep.installed
     }
 
 let private gate directory (repo: FixtureRepo) args =

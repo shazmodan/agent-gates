@@ -64,6 +64,7 @@ let tests =
                     Expect.isTrue (GateFiles.isGuarded path) path
 
                 Expect.isTrue (GateFiles.isGuarded "src/fcc.json") "the limits of the analyzers"
+                Expect.isTrue (GateFiles.isGuarded "src/floorplan.json") "the rules of Floorplan"
 
                 for path in [ "src/gate.json"; "src/global.json"; "a-nuget.config"; "src/A.cs" ] do
                     Expect.isFalse (GateFiles.isGuarded path) path

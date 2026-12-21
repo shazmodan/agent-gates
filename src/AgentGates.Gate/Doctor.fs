@@ -122,6 +122,15 @@ let run
                             ]
                     }
 
+            let! floorplan =
+                if uses FloorplanDiff then
+                    async {
+                        let! state = find Tools.floorplan
+                        return [ describe "Floorplan" state ]
+                    }
+                else
+                    async.Return []
+
             return
                 general
                 @ [
@@ -134,6 +143,7 @@ let run
 
                     yield! fantomas
                     yield! analyzers
+                    yield! floorplan
 
                     for step in config.Steps do
                         match step.Work with

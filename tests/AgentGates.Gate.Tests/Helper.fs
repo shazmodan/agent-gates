@@ -86,6 +86,80 @@ let main (args: string list) : int =
         | _ ->
             File.WriteAllText((valuesOf "--report").Head, sarif)
             if mode = "ok" || mode = "incomplete" then 0 else 127
+    // Stands in for Floorplan, with the arguments that it gets. A module is a file with its name in the first line,
+    // and `// effect` in it when it has one.
+    | "floorplan" :: mode :: log :: "analyze" :: solution :: rest ->
+        let directory = Path.GetDirectoryName(Path.GetFullPath solution)
+
+        let modules =
+            Directory.GetFiles(directory, "*.fs", SearchOption.AllDirectories)
+            |> Array.sort
+            |> Array.map (fun file ->
+                let text = File.ReadAllText file
+                let name = (text.Split('\n')[0]).Trim().Replace("module ", "")
+                let effect = if text.Contains "// effect" then "effect" else "pure"
+                let path = Path.GetRelativePath(directory, file).Replace('\\', '/')
+                $"{name}|{path}|{effect}")
+
+        File.AppendAllText(log, "analyze\n")
+        let output = (rest |> List.skipWhile ((<>) "-o"))[1]
+
+        match mode with
+        | "missing" ->
+            Console.Error.WriteLine "dotnet-floorplan does not exist."
+            1
+        | "crash" -> 2
+        | "stale" ->
+            Console.Error.WriteLine "[  5.4s] The build failed; locating MSBuild to load what did build"
+            Directory.CreateDirectory output |> ignore
+            File.WriteAllLines(Path.Combine(output, "floorplan.json"), modules)
+            0
+        | _ ->
+            Directory.CreateDirectory output |> ignore
+            File.WriteAllLines(Path.Combine(output, "floorplan.json"), modules)
+            0
+    | "floorplan" :: mode :: _ :: "diff" :: before :: now :: rest ->
+        let valueOf option =
+            rest |> List.skipWhile ((<>) option) |> List.tryItem 1
+
+        let read (path: string) =
+            File.ReadAllLines path
+            |> List.ofArray
+            |> List.map (fun line ->
+                let parts = line.Split '|'
+                parts[0], (parts[1], parts[2] = "effect"))
+
+        let before = Map.ofList (read before)
+
+        let rules =
+            valueOf "--config" |> Option.map File.ReadAllText |> Option.defaultValue ""
+
+        let result rule level name path =
+            $"{{ \"ruleId\": \"{rule}\", \"level\": \"{level}\", \"message\": {{ \"text\": \"{name} has an effect\" }}, \"partialFingerprints\": {{ \"floorplanFingerprint/v1\": \"{rule}{name}\" }}, \"locations\": [ {{ \"physicalLocation\": {{ \"artifactLocation\": {{ \"uri\": \"{path}\", \"uriBaseId\": \"%%SRCROOT%%\" }} }} }} ] }}"
+
+        let results =
+            [
+                for name, (path, hasEffect) in read now do
+                    if hasEffect then
+                        match before.TryFind name with
+                        | Some(_, false) -> result "FP001" "warning" name path
+                        | Some(_, true)
+                        | None -> ()
+
+                        if rules.Contains $"\"{name}\"" then
+                            result "FP013" "error" name path
+            ]
+
+        let all = String.concat ", " results
+
+        File.WriteAllText(
+            (valueOf "-o").Value,
+            $"{{ \"version\": \"2.1.0\", \"runs\": [ {{ \"tool\": {{ \"driver\": {{ \"name\": \"floorplan\", \"rules\": [ {{ \"id\": \"FP001\" }}, {{ \"id\": \"FP030\" }} ] }} }}, \"results\": [ {all} ] }} ] }}"
+        )
+
+        if mode = "wrong-code" then 0
+        elif all.Contains "FP013" then 1
+        else 0
     | [ "sleep" ] ->
         Thread.Sleep(TimeSpan.FromMinutes 2.0)
         0

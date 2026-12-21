@@ -100,6 +100,7 @@ let private compare (repo: FixtureRepo) : (string * FindingClass) list =
                 ConfigText = ""
                 Refresh = false
                 RunStep = fun tree _ -> audit 0 (Git.repoRoot tree)
+                Models = System.Collections.Generic.Dictionary()
             }
 
         let baselines = Baseline.run setting [ step ] |> Async.RunSynchronously
@@ -243,6 +244,7 @@ let private stepTests =
                         CacheDirectory = Error "not used"
                         StepSummary = None
                         Analyzers = FSharpAnalyzersStep.installed
+                        Floorplan = FloorplanStep.installed
                     }
 
                 // There is no project, so the step fails without the network.

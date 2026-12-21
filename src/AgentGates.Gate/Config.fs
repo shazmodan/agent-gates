@@ -29,6 +29,7 @@ type Builtin =
     | ChangeGuard
     | NugetAudit
     | FSharpAnalyzers of Analyzers
+    | FloorplanDiff
 
 /// A program that the repository brings along.
 type Command =
@@ -98,6 +99,7 @@ let builtins: (string * Builtin) list =
         "diff-coverage", DiffCoverage
         "change-guard", ChangeGuard
         "nuget-audit", NugetAudit
+        "floorplan-diff", FloorplanDiff
         "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
     ]
 
@@ -196,7 +198,7 @@ let private checkBuiltinArgs (reader: Config.Reader) place (builtin: Builtin) (a
     match builtin, args with
     | ChangeGuard, _ -> checkScopes args
     | _, [] -> ()
-    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _), _ :: _ ->
+    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | FloorplanDiff), _ :: _ ->
         reader.Fail place "this builtin takes no arguments"
 
 let private readFlag (reader: Config.Reader) place (element: JsonElement) =

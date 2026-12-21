@@ -23,9 +23,15 @@ let private atTop =
     ]
 
 /// Files in any directory: arguments of the build, what Fantomas does not look at, and the limits of the analyzers
-/// for F#.
+/// for F#, and the rules of Floorplan.
 let private anywhere =
-    [ "directory.build.rsp"; "msbuild.rsp"; ".fantomasignore"; "fcc.json" ]
+    [
+        "directory.build.rsp"
+        "msbuild.rsp"
+        ".fantomasignore"
+        "fcc.json"
+        "floorplan.json"
+    ]
 
 /// Whether a path of the repository decides what the gate runs. In any case: some systems do not look at it.
 let isGuarded (path: string) : bool =
