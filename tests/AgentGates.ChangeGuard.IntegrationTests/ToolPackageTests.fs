@@ -61,8 +61,12 @@ type private Installed =
         IsInUserPath: bool
     }
 
-/// Packs a tool, installs it from a directory, and runs it with `--version`.
-let private installAndRun (package: string) (command: string) : Installed =
+/// Packs tools, installs them from a directory, and calls `work` with their versions, the directory where they are
+/// installed, and the environment for programs there.
+let private withInstalled
+    (packages: string list)
+    (use': string list -> string -> (string * string) list -> string -> 'a)
+    : 'a =
     let root = findRepoRoot (DirectoryInfo AppContext.BaseDirectory)
 
     let temp =
@@ -87,18 +91,20 @@ let private installAndRun (package: string) (command: string) : Installed =
         ]
 
     try
-        let project = Path.Combine(root, "src", package, package + ".fsproj")
-
         // --no-build: the solution must be built first (both target frameworks), as CI and
         // the fast checks do. Packing here would race with other test runs over obj/.
-        let code, out, err =
-            run root env "dotnet" [ "pack"; project; "-c"; configuration; "--no-build"; "-o"; feed ]
+        let versions =
+            packages
+            |> List.map (fun package ->
+                let project = Path.Combine(root, "src", package, package + ".fsproj")
 
-        Expect.equal code 0 $"pack failed: {out} {err}"
+                let code, out, err =
+                    run root env "dotnet" [ "pack"; project; "-c"; configuration; "--no-build"; "-o"; feed ]
 
-        let nupkg = Directory.GetFiles(feed, package + ".*.nupkg") |> Array.exactlyOne
+                Expect.equal code 0 $"pack failed: {out} {err}"
 
-        let version = Path.GetFileNameWithoutExtension(nupkg).Substring(package.Length + 1)
+                let nupkg = Directory.GetFiles(feed, package + ".*.nupkg") |> Array.exactlyOne
+                Path.GetFileNameWithoutExtension(nupkg).Substring(package.Length + 1))
 
         // Only the local feed is a package source, so a package with the same id and
         // version on nuget.org can never be installed instead.
@@ -117,11 +123,22 @@ let private installAndRun (package: string) (command: string) : Installed =
         let code, out, err = run work env "dotnet" [ "new"; "tool-manifest" ]
         Expect.equal code 0 $"tool-manifest failed: {out} {err}"
 
-        let code, out, err =
-            run work env "dotnet" [ "tool"; "install"; package; "--version"; version ]
+        for package, version in List.zip packages versions do
+            let code, out, err =
+                run work env "dotnet" [ "tool"; "install"; package; "--version"; version ]
 
-        Expect.equal code 0 $"tool install failed: {out} {err}"
+            Expect.equal code 0 $"tool install failed: {out} {err}"
 
+        use' versions work env temp
+    finally
+        try
+            Directory.Delete(temp, true)
+        with _ ->
+            ()
+
+/// Installs a tool and runs it with `--version`.
+let private installAndRun (package: string) (command: string) : Installed =
+    withInstalled [ package ] (fun versions work env temp ->
         let code, out, err = run work env "dotnet" [ command; "--version" ]
 
         // Always empty on other systems than Windows.
@@ -131,17 +148,12 @@ let private installAndRun (package: string) (command: string) : Installed =
             |> Option.defaultValue ""
 
         {
-            PackageVersion = version
+            PackageVersion = List.exactlyOne versions
             ExitCode = code
             Output = out.Trim()
             Errors = err
             IsInUserPath = userPath.Contains(Path.GetFileName temp)
-        }
-    finally
-        try
-            Directory.Delete(temp, true)
-        with _ ->
-            ()
+        })
 
 [<Tests>]
 let tests =
@@ -164,4 +176,48 @@ let tests =
                 Expect.equal tool.ExitCode 0 $"gate --version failed: {tool.Errors}"
                 Expect.equal tool.Output tool.PackageVersion "--version prints the package version"
                 Expect.isFalse tool.IsInUserPath "the user's PATH is left alone"
+
+            testCase "gate init with both tools gives a configuration that passes"
+            <| fun () ->
+                withInstalled [ "AgentGates.ChangeGuard"; "AgentGates.Gate" ] (fun _ work env _ ->
+                    let write (name: string) (text: string) =
+                        File.WriteAllText(Path.Combine(work, name), text)
+
+                    let git args =
+                        let code, out, err =
+                            run work env "git" ([ "-c"; "user.name=t"; "-c"; "user.email=t@example.invalid" ] @ args)
+
+                        Expect.equal code 0 $"git {args}: {out} {err}"
+
+                    write
+                        "A.csproj"
+                        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"
+
+                    write "A.cs" "public static class A\n{\n    public static int B => 1;\n}\n"
+                    write ".gitignore" "bin/\nobj/\n"
+                    git [ "init"; "--quiet"; "--initial-branch=main" ]
+                    git [ "add"; "--all" ]
+                    git [ "commit"; "--quiet"; "--message=first" ]
+
+                    let code, out, err = run work env "dotnet" [ "gate"; "init" ]
+                    Expect.equal code 0 $"{out} {err}"
+                    Expect.stringContains out "build, format, change-guard, nuget-audit" "all steps"
+                    Expect.isFalse (out.Contains "left out") "every tool is there"
+                    git [ "add"; "--all" ]
+                    git [ "commit"; "--quiet"; "--message=gate" ]
+
+                    // Not on the base: that would write to the directory of the user.
+                    let gate = [ "gate"; "--fast"; "--since"; "HEAD"; "--no-baseline" ]
+                    let code, out, err = run work env "dotnet" gate
+                    Expect.equal code 0 $"{out} {err}"
+
+                    // An agent that suppresses a warning gets the hint of change-guard.
+                    write
+                        "A.cs"
+                        "#pragma warning disable CS8602\npublic static class A\n{\n    public static int B => 1;\n}\n"
+
+                    let code, out, err = run work env "dotnet" gate
+                    Expect.equal code 1 $"{out} {err}"
+                    Expect.stringContains out "error change-guard CG001 A.cs:1:" "found"
+                    Expect.stringContains out "    fix: Fix the code the warning points at." "how to fix it")
         ]

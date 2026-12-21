@@ -5,8 +5,53 @@ Quality gates for .NET repositories that are changed by coding agents.
 | Tool | Package | Command | Status |
 |---|---|---|---|
 | change guard | `AgentGates.ChangeGuard` | `dotnet change-guard` | in development |
-| gate runner | `AgentGates.Gate` | `dotnet gate` | planned |
+| gate runner | `AgentGates.Gate` | `dotnet gate` | in development |
 | fsmutate | `AgentGates.FsMutate` | `dotnet fsmutate` | planned |
+
+## Gate runner
+
+Runs the quality tools of a repository, such as the build, the format check, tests and the audit of packages, and compares the results with the main branch. Only what a change made worse fails it, so it also works in a repository with many old warnings.
+
+> **Trust: the gate builds and tests the repository, and so runs its code.** That is the same as running `dotnet build` and `dotnet test`. It also starts the commands in `gate.json` and the tools in the tool manifest, and it builds the base of the change too. Do not run it on a repository, or a change, whose code you would not run. (`change-guard` alone never runs code of the repository.)
+
+### Install
+
+The packages are not on nuget.org yet. Build them and install them from the directory:
+
+```
+dotnet build -c Release
+dotnet pack -c Release --no-build -o artifacts/packages
+```
+
+Then, in the repository that you want to check:
+
+```
+dotnet new tool-manifest
+dotnet tool install AgentGates.Gate --prerelease --add-source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.ChangeGuard --prerelease --add-source <path to agent-gates>/artifacts/packages
+dotnet gate init
+```
+
+For F#, install `fantomas` before `dotnet gate init`. Look at `gate.json`, and commit it to the main branch.
+
+### Use
+
+```
+dotnet gate                              # fast: build, format and change-guard, while you work
+dotnet gate --full                       # also tests, coverage of changed lines and vulnerable packages
+dotnet gate --full --since origin/main   # in CI
+dotnet gate explain CG001                # what a rule is about, and how to fix it
+dotnet gate doctor                       # why does it not work?
+```
+
+```
+FAIL (fast, base 4f2a91c; compared with the base)
+error change-guard CG001 src/Auth/TokenService.cs:42:1: new suppression: #pragma warning disable CS8602
+    fix: Fix the code the warning points at.
+1 regressions, 214 legacy, 0 notes, 3 fixed
+```
+
+Configuration, options and output are in [docs/gate.md](docs/gate.md). How to connect it to Claude Code, GitHub Copilot and GitHub Actions is in [docs/agents.md](docs/agents.md).
 
 ## Change guard
 

@@ -1,5 +1,14 @@
 # Decisions
 
+## ADR-022 — Agents and the gate on itself (2026-12-21)
+Context: plan 05 M6. The hooks of Claude Code were read at https://code.claude.com/docs/en/hooks on 2026-12-21.
+Decision:
+- The event is `Stop`. Exit code 2 keeps Claude going and gives it the standard error; every other code but 0 is an error that does not. So the hook turns 1 of the gate into 2, and 2 of the gate into 1: when the gate itself cannot run, Claude can rarely repair that. `Stop` has no `matcher`, and `timeout` is in seconds.
+- Claude Code ends a row of eight continuations itself, so the hook does not look at `stop_hook_active`.
+- Tests take the snippets out of the documents: JSON is parsed, configurations are read by the gate, commands are parsed with its options, and the shell part of the hook runs with every exit code. The YAML is not parsed.
+- CI runs the gate on this repository as soon as `gate.json` is there. The file comes in a change of its own (branch `feature/gate-own-config`), which fails on purpose until a person has looked at it. A configuration with another name, given with `--config`, would get around that.
+Consequences: the acceptance "CI on the branch runs the gate on itself and passes", and the tag, wait for that change. Deviation from plan: no.
+
 ## ADR-021 — Hints, init, explain, doctor, package audit and markdown (2026-12-21)
 Context: plan 05 M5.
 Decision:
@@ -15,7 +24,7 @@ Decision:
 - The markdown report writes every special character of a tool as a number, so that nothing in it is a link, HTML or a mention. It is added to `GITHUB_STEP_SUMMARY` in every format; a problem with that only gives a message.
 - Output for another program is UTF-8 on every system, for both tools. On Windows it had the code page of the console, which changed letters such as `å` in file names.
 - `init`, `explain CG…` and `doctor` start `dotnet` and its tools in the repository, whose tool manifest and `global.json` choose them. That is the trust of a build (§4).
-Consequences: a run of `--full` needs the network for the base too. A configuration of `init` with the change-guard step is not run by a test yet, because the tool has to be installed for that (M6). Deviation from plan: yes (how the audit compares; steps that `init` leaves out).
+Consequences: a run of `--full` needs the network for the base too. A configuration of `init` with the change-guard step is run by the test of the packages. Deviation from plan: yes (how the audit compares; steps that `init` leaves out).
 
 ## ADR-020 — How the gate compares with the base (2026-12-21)
 Context: plan 05 M4 asks for a baseline of the merge-base, from a working tree in a temporary directory, with a cache.
