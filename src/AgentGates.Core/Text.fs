@@ -76,5 +76,11 @@ let shorten (length: int) (text: string) : string =
         text
     else
         let cut = length - 1
-        let cut = if Char.IsHighSurrogate text[cut - 1] then cut - 1 else cut
+
+        let cut =
+            if cut > 0 && Char.IsHighSurrogate text[cut - 1] then
+                cut - 1
+            else
+                cut
+
         text.Substring(0, cut) + "…"

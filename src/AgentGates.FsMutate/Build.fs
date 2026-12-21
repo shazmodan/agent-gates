@@ -80,32 +80,52 @@ let rec private buildAll (projects: string list) =
             | outcome -> return outcome
     }
 
+/// Writes a file of the copy. Code of the repository, which ran in the first build, can have made a link of it or of a
+/// directory above it; that is refused, so that nothing outside of the copy is written.
+let private write (copy: string) (path: string) (save: Stream -> unit) : Result<unit, string> =
+    let full = Path.GetFullPath path
+
+    match Paths.toRepoPath copy full |> Result.bind (Paths.resolveWithin copy) with
+    | Ok real when real = full ->
+        use stream = new FileStream(full, FileMode.Create)
+        save stream
+        Ok()
+    | Ok _
+    | Error _ -> Error $"{Path.GetFileName path} in the copy became a link"
+
+let private writeText copy path (text: string) =
+    write copy path (fun stream -> stream.Write(ReadOnlySpan(UTF8Encoding(false).GetBytes text)))
+
 /// Adds the module with the switches to a project, before all of its files.
-let private addControl (project: string) : Result<unit, string> =
+let private addControl (copy: string) (project: string) : Result<unit, string> =
     try
         let control = Path.Combine(Path.GetDirectoryName project, Schemata.controlFile)
 
         if File.Exists control then
             Error $"the project already has a file {Schemata.controlFile}"
         else
-            File.WriteAllText(control, Schemata.control)
-            let document = XDocument.Load(project, LoadOptions.PreserveWhitespace)
+            use reader =
+                XmlReader.Create(project, XmlReaderSettings(DtdProcessing = DtdProcessing.Prohibit))
+
+            let document = XDocument.Load(reader, LoadOptions.PreserveWhitespace)
+            reader.Close()
             let name local = document.Root.Name.Namespace + local
 
             document.Root.Add(
                 XElement(name "ItemGroup", XElement(name "CompileBefore", XAttribute("Include", Schemata.controlFile)))
             )
 
-            document.Save(project, SaveOptions.DisableFormatting)
-            Ok()
+            writeText copy control Schemata.control
+            |> Result.bind (fun () ->
+                write copy project (fun stream -> document.Save(stream, SaveOptions.DisableFormatting)))
     with
     | :? XmlException
     | :? IOException
     | :? UnauthorizedAccessException as e -> Error $"cannot change {Path.GetFileName project}: {e.Message}"
 
-/// Builds the test projects in the copy, first as they are and then with the mutants in `project`. Gives the mutants, with
-/// `CompileError` for those that had to be left out. `sources` are the paths and texts of the files that have them.
-let run
+/// `run` with a way to build projects, which gives the errors.
+let runWith
+    (buildAll: string list -> Async<Result<BuildLog.Diagnostic list, string>>)
     (copy: string)
     (project: string)
     (tests: string list)
@@ -143,17 +163,29 @@ let run
     /// `doubtful` are those that were left out and could compile now, without the ones around them.
     let rec attempt number (doubtful: Set<int>) (mutants: Mutant list) =
         async {
-            let placed =
+            let written =
                 [
                     for file, text in files do
                         let text, placed =
                             Schemata.rewrite text (mutants |> List.filter (fun m -> m.File = file))
 
-                        File.WriteAllText(full file, text, UTF8Encoding false)
-                        full file, placed
+                        full file, placed, writeText copy (full file) text
                 ]
 
-            match! buildAll tests with
+            let placed = written |> List.map (fun (file, placed, _) -> file, placed)
+
+            let refused =
+                written
+                |> List.tryPick (fun (_, _, outcome) ->
+                    match outcome with
+                    | Error reason -> Some reason
+                    | Ok() -> None)
+
+            match!
+                refused
+                |> Option.map (Error >> async.Return)
+                |> Option.defaultWith (fun () -> buildAll tests)
+            with
             | Error reason -> return Error reason
             | Ok [] when doubtful.IsEmpty || number > lastChance -> return Ok mutants
             | Ok [] -> return! mutants |> withStatus Pending doubtful |> attempt (number + 1) Set.empty
@@ -187,7 +219,12 @@ let run
         | Error reason -> return Error reason
         | Ok(error :: _) -> return Error $"the project does not build without mutants: {describe error}"
         | Ok [] ->
-            match addControl project with
+            match addControl copy project with
             | Error reason -> return Error reason
             | Ok() -> return! attempt 1 Set.empty mutants
     }
+
+/// Builds the test projects in the copy, first as they are and then with the mutants in `project`. Gives the mutants,
+/// with `CompileError` for those that had to be left out. `sources` are the paths and texts of the files that have them.
+let run copy project tests sources mutants =
+    runWith buildAll copy project tests sources mutants

@@ -133,7 +133,7 @@ let private activeId =
     | true, id -> id
     | _ -> -1
 
-// Only a file in the directory for temporary files. Everything else is refused.
+// Only in a directory of fsmutate, which is in the one for temporary files. Everything else is refused.
 let private coveragePath =
     match System.Environment.GetEnvironmentVariable "FSMUTATE_COVERAGE" with
     | null
@@ -142,14 +142,21 @@ let private coveragePath =
         let full = System.IO.Path.GetFullPath path
         let temporary = System.IO.Path.GetFullPath(System.IO.Path.GetTempPath())
 
-        if full.StartsWith(temporary, System.StringComparison.Ordinal) then full else ""
+        if full.StartsWith(System.IO.Path.Combine(temporary, "fsmutate-"), System.StringComparison.Ordinal) then
+            full
+        else
+            ""
 
 let private reached = System.Collections.Concurrent.ConcurrentDictionary<int, bool>()
 
 do
     if coveragePath <> "" then
         System.AppDomain.CurrentDomain.ProcessExit.Add(fun _ ->
-            System.IO.File.AppendAllLines(coveragePath, reached.Keys |> Seq.map string))
+            // A new file for each program, as tests can start others. An existing one or a link is refused.
+            let file = coveragePath + "." + System.Guid.NewGuid().ToString("N")
+            use stream = new System.IO.FileStream(file, System.IO.FileMode.CreateNew)
+            use writer = new System.IO.StreamWriter(stream)
+            reached.Keys |> Seq.iter (fun id -> writer.WriteLine(string id)))
 
 /// Whether a mutant is switched on. The `do` above runs because values of this file are used here.
 let active (id: int) : bool =

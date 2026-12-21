@@ -37,7 +37,11 @@ let private withCopies (work: string -> unit) =
 
 let private run repo args =
     let mutable result = 0, [], ""
-    withCopies (fun copies -> result <- runIn copies CancellationToken.None repo args)
+
+    withCopies (fun copies ->
+        result <- runIn copies CancellationToken.None repo args
+        Expect.isEmpty (Directory.GetFileSystemEntries(Path.Combine(copies, "mutants"))) "the copy is gone")
+
     result
 
 let private withoutCompiling =
@@ -95,20 +99,31 @@ let tests =
                         let code, output = dotnet copy [ "FSMUTATE_COVERAGE", file ] expecto
                         Expect.equal code 0 output
 
-                        if File.Exists file then
-                            File.ReadAllLines file |> Array.map int |> Set.ofArray
-                        else
-                            Set.empty
+                        [
+                            for file in Directory.GetFiles(Path.GetDirectoryName file, Path.GetFileName file + ".*") do
+                                yield! File.ReadAllLines file |> Array.map int
+                        ]
+                        |> Set.ofList
 
                     // All but the one that does not compile, and the one in a function that no test calls.
                     let expected = set [ 0..19 ] - set [ 13; 18 ]
 
-                    let inTemp = Path.Combine(Path.GetTempPath(), $"fsmutate-{Guid.NewGuid():N}")
+                    let directory = tempDirectory "fsmutate"
 
                     try
-                        Expect.equal (reached inTemp) expected "what the tests reach"
+                        Expect.equal (reached (Path.Combine(directory, "reached"))) expected "what the tests reach"
                     finally
-                        File.Delete inTemp
+                        deleteTreeWithRetry directory
+
+                    let other = tempDirectory "other"
+
+                    try
+                        Expect.equal
+                            (reached (Path.Combine(other, "reached")))
+                            Set.empty
+                            "refused in other directories"
+                    finally
+                        deleteTreeWithRetry other
 
                     // The fixtures are in the directory for temporary files themselves.
                     let elsewhere = Path.Combine(AppContext.BaseDirectory, $"{Guid.NewGuid():N}")
