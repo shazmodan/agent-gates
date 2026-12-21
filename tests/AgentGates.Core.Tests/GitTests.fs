@@ -414,11 +414,16 @@ let tests =
             <| fun () ->
                 use fx = FixtureRepo.Create()
                 fx.Write("dir/a.txt", "a\n")
+                let gitlink = "100000000000000000000000000000000000000a"
+
+                fx.Git [ "update-index"; "--add"; "--cacheinfo"; $"160000,{gitlink},sub" ]
+                |> ignore
+
                 let sha = fx.Commit "base"
                 let repo = fx.Open()
                 use blobs = new Git.BlobReader(repo)
 
-                for path in [ "missing.txt"; "dir" ] do
+                for path in [ "missing.txt"; "dir"; "sub" ] do
                     match blobs.Read(sha, rp path, 1000) |> sync, Git.showFile repo sha (rp path) |> sync with
                     | Error read, Error shown -> Expect.equal read shown path
                     | other -> failtestf "%s: expected two errors, got %A" path other

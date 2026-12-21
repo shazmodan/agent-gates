@@ -552,14 +552,19 @@ type BlobReader internal (repo: Repo, timeout: TimeSpan, command: string list) =
         with
         | Error _ -> { batch with Closed = true }
         | Ok p ->
-            // Not read, but a full pipe would stop git.
-            p.StandardError.BaseStream.CopyToAsync Stream.Null |> ignore
+            try
+                // Not read, but a full pipe would stop git.
+                p.StandardError.BaseStream.CopyToAsync Stream.Null |> ignore
 
-            { batch with
-                Process = Some p
-                Started = batch.Started + 1
-                LastId = Some p.Id
-            }
+                { batch with
+                    Process = Some p
+                    Started = batch.Started + 1
+                    LastId = Some p.Id
+                }
+            with _ ->
+                // A process that is not kept must not go on running.
+                stopBatch p
+                { batch with Closed = true }
 
     let withoutProcess (batch: Batch) =
         Option.iter stopBatch batch.Process
@@ -593,10 +598,10 @@ type BlobReader internal (repo: Repo, timeout: TimeSpan, command: string list) =
                     | OverLimit -> return withoutProcess batch, OverLimit
                     | Lost -> return failed batch, Lost
                     | found -> return batch, found
-                with
-                | :? TimeoutException
-                | :? OperationCanceledException
-                | :? AggregateException -> return failed batch, Lost
+                with _ ->
+                    // A timeout, a cancelled run, or anything else: this process, also when it was just started,
+                    // is stopped, and `showFile` reads the file.
+                    return failed batch, Lost
         }
 
     let close (batch: Batch) =
