@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: none open. All plans are done except plan 05 T6.3 and T6.4
-Status: waits for the owner, who has to merge feature/gate-own-config (GATE003 and CG091 on purpose); then T6.3 and the tag `gate-v0.1.0`
+Milestone: none open. All plans are done except plan 05 T6.4
+Status: the gate runs on this repository; the tag `gate-v0.1.0` follows when CI of the branch feature/record-gate-dogfood has passed
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -82,7 +82,7 @@ Status: waits for the owner, who has to merge feature/gate-own-config (GATE003 a
 - [ ] M6 — Integration docs, dogfooding, release prep
   - [x] T6.1 README, docs/gate.md
   - [x] T6.2 docs/agents.md, with the hooks of Claude Code verified (ADR-022)
-  - [ ] T6.3 The gate on this repository: CI does it when `gate.json` is there (branch feature/gate-own-config, waits for a person)
+  - [x] T6.3 The gate on this repository: CI runs it on branches (the owner approved `gate.json` on 2026-12-21)
   - [ ] T6.4 Tag `gate-v0.1.0`, after T6.3
 
 ## Plan 02 — F# complexity analyzers (repository fsharp-cognitive-complexity)
