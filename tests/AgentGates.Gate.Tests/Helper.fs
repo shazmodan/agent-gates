@@ -20,6 +20,13 @@ let main (args: string list) : int =
     | [ "print"; text; exitCode ] ->
         Console.Error.WriteLine text
         int exitCode
+    // Stands in for `dotnet list package`, with the arguments that it gets.
+    | "show" :: source :: exitCode :: "list" :: _ ->
+        Console.Out.Write(
+            File.ReadAllText(source).Replace("{root}", Directory.GetCurrentDirectory().Replace('\\', '/'))
+        )
+
+        int exitCode
     // Stands in for change-guard, with the arguments that it gets.
     | "guard" :: source :: exitCode :: rest ->
         let output = rest |> List.skipWhile ((<>) "--output")

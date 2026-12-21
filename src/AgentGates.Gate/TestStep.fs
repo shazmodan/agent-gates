@@ -21,12 +21,7 @@ let private maxMessage = 1000
 /// Most characters of all results and reports of a run.
 let private maxTotal = 500L * 1024L * 1024L
 
-let private rule: Sarif.ReadRule =
-    {
-        Id = "GATE020"
-        ShortDescription = Some "Test failed"
-        HelpText = Some "Fix the code, or the test when it is wrong. Do not skip or remove it."
-    }
+let private rule = Hints.rule "GATE020"
 
 /// Whether `global.json` chooses the test platform that this version cannot use. When it cannot be read, `dotnet`
 /// says so itself.

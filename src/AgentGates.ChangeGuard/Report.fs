@@ -84,7 +84,7 @@ let sarif (info: ReportInfo) (findings: Finding list) : string =
                 Id = rule.Id
                 ShortDescription = RuleDocs.title rule.Id
                 HelpUri = Some(RuleDocs.url rule.Id)
-                HelpText = None
+                HelpText = RuleDocs.tryFind rule.Id |> Option.map (Text.section "How to fix it")
                 DefaultLevel = rule.Severity
             })
 

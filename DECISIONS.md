@@ -1,5 +1,22 @@
 # Decisions
 
+## ADR-021 — Hints, init, explain, doctor, package audit and markdown (2026-12-21)
+Context: plan 05 M5.
+Decision:
+- Each rule of the gate has a document in `docs/gate-rules`, which is part of the tool. `gate explain` prints it, and the hint in the reports is its section "How to fix it". The SARIF of change-guard now has that section of its own documents as help text, so the gate has hints for its rules without a copy. `gate explain CG001` asks change-guard, and other rules are looked up in `.gate/last.sarif`.
+- **`gate init` writes only steps that can run.** The step for change-guard, or for the format of F#, is left out when its tool is not installed, and the output says so with the commands that install it. A configuration that fails at once would not pass on a clean checkout, as the plan asks. With several solutions at the same level, a person has to choose one with `--solution`.
+- `gate init` cannot make its own file accepted: the first change of `gate.json` is GATE003 until it is on the main branch.
+- `gate doctor` ends with 2 when there is a problem. change-guard that is not installed is one, also when no step uses it.
+- **`nuget-audit`** runs `dotnet list package --vulnerable --include-transitive --format json`, **on the base too**, and compares the results: GATE040 is new when fewer projects had the package in this version on the base. Comparing project files, as the plan says, can be fooled: a name can be in a property, an imported file can have any name, and nothing there says where a transitive package comes from.
+- Without a result of the base (`--no-baseline`, or a base that cannot be looked at) every vulnerable package counts as new, and the report says so.
+- What was found on the base is remembered until the end of the day (UTC), because advisories are published at any time. An advisory that is published between both looks can count as new; `--refresh-baseline` repairs that.
+- An error in the output of `dotnet` fails the step. A warning is GATE041, a warning that is compared as the others: a change that makes the audit less complete does not pass.
+- `NuGetAudit`, `NuGetAuditSuppress` and `RestoreSources` in a project do not change what `dotnet list package` reports (tried with SDK 10.0.405).
+- The markdown report writes every special character of a tool as a number, so that nothing in it is a link, HTML or a mention. It is added to `GITHUB_STEP_SUMMARY` in every format; a problem with that only gives a message.
+- Output for another program is UTF-8 on every system, for both tools. On Windows it had the code page of the console, which changed letters such as `å` in file names.
+- `init`, `explain CG…` and `doctor` start `dotnet` and its tools in the repository, whose tool manifest and `global.json` choose them. That is the trust of a build (§4).
+Consequences: a run of `--full` needs the network for the base too. A configuration of `init` with the change-guard step is not run by a test yet, because the tool has to be installed for that (M6). Deviation from plan: yes (how the audit compares; steps that `init` leaves out).
+
 ## ADR-020 — How the gate compares with the base (2026-12-21)
 Context: plan 05 M4 asks for a baseline of the merge-base, from a working tree in a temporary directory, with a cache.
 Decision:

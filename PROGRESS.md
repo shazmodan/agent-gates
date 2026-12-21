@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M5 — Agent features (next)
-Status: not started
+Milestone: plan 05 M5 — Agent features (branch feature/gate-m5-agent-features)
+Status: in review
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -75,6 +75,10 @@ Status: not started
   - [x] T4.3 Classification with a baseline
   - [ ] T4.4 After the merge: `gate.json` and the fast checks of this repository (branch feature/gate-own-config; CG091 wants a person to look at it)
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
+  - [x] T5.1 Hints
+  - [x] T5.2 explain, init, doctor
+  - [x] T5.3 nuget-audit
+  - [x] T5.4 Markdown and the summary of a workflow
 - [ ] M6 — Integration docs, dogfooding, release prep
 
 ## Follow-ups (non-blocking review findings, ideas)

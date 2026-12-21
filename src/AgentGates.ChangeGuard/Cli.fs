@@ -247,8 +247,10 @@ let private consoleShowsUnicode () =
 
 [<EntryPoint>]
 let main argv =
+    let out, err = OutputFile.standardStreams ()
+
     try
-        runWith (consoleShowsUnicode ()) stdout stderr argv
+        runWith (consoleShowsUnicode ()) out err argv
     with ex ->
-        eprintfn "change-guard: %s" (Text.sanitizeForTerminal ex.Message)
+        err.WriteLine("change-guard: " + Text.sanitizeForTerminal ex.Message)
         2

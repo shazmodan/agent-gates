@@ -3,6 +3,7 @@
 module AgentGates.Gate.Baseline
 
 open System
+open System.Globalization
 open System.IO
 open System.Security.Cryptography
 open System.Text
@@ -19,11 +20,11 @@ type StepBaseline = Result<Finding list, string>
 let hasBaseline (step: Step) : bool =
     match step.Work with
     | Builtin Build
-    | Builtin Builtin.Format -> true
+    | Builtin Builtin.Format
+    | Builtin NugetAudit -> true
     | Builtin Test
     | Builtin DiffCoverage
-    | Builtin ChangeGuard
-    | Builtin NugetAudit -> false
+    | Builtin ChangeGuard -> false
     | Command command -> command.Baseline
 
 /// How long the result of a step is kept.
@@ -132,6 +133,9 @@ let private cacheFiles (setting: Setting) (steps: Step list) : Async<Result<(Ste
             identity
             |> Result.mapError Git.describe
             |> Result.map (fun identity ->
+                // Advisories are published at any time.
+                let today = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+
                 let shared =
                     [
                         yield! identity
@@ -146,7 +150,13 @@ let private cacheFiles (setting: Setting) (steps: Step list) : Async<Result<(Ste
 
                 steps
                 |> List.map (fun step ->
-                    step, Path.Combine(setting.Directory, "baselines", hash (step.Id :: shared) + ".sarif")))
+                    let parts =
+                        if step.Work = Builtin NugetAudit then
+                            today :: step.Id :: shared
+                        else
+                            step.Id :: shared
+
+                    step, Path.Combine(setting.Directory, "baselines", hash parts + ".sarif")))
     }
 
 /// None when there is nothing that can be used.

@@ -74,10 +74,10 @@ let tests =
                             System.Threading.CancellationToken.None
                             out
                             err
-                            [| "--config"; file; "--since"; "HEAD" |]
+                            [| "--config"; file; "--since"; "HEAD"; "--no-baseline" |]
 
                     Expect.equal code 1 "never a success for what did not run"
-                    Expect.stringContains (out.ToString()) "cannot run the builtin 'nuget-audit'" "why")
+                    Expect.stringContains (out.ToString()) "step a failed: dotnet list package" "why")
 
             testCase "a file that is too large is a tool error"
             <| fun () ->

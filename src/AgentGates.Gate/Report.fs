@@ -187,8 +187,16 @@ let private notice =
 /// How old findings are known when no step has a baseline.
 let withoutBaseline = "no baseline: only findings on changed lines count as new"
 
-/// How old findings are known when steps ran on the base. `byLines` has the other steps with findings that can be
-/// old, and `failures` those that could not run there, with the reason.
+/// For steps whose findings have no line. Without the base, nothing tells whether they are old.
+let everythingIsNew (steps: string list) : string =
+    if steps.IsEmpty then
+        ""
+    else
+        let steps = String.concat ", " steps
+        $"; every finding counts as new for {steps}"
+
+/// How old findings are known when steps ran on the base. `byLines` has the steps with findings that can be
+/// old but were not compared, and `failures` those that could not run there, with the reason.
 let withBaseline (byLines: string list) (failures: (string * string) list) : string =
     [
         "compared with the base"
@@ -196,8 +204,8 @@ let withBaseline (byLines: string list) (failures: (string * string) list) : str
         for step, reason in failures do
             $"'{step}' could not run on the base ({shorten maxFixLength reason})"
 
-        if not (byLines.IsEmpty && failures.IsEmpty) then
-            let steps = byLines @ List.map fst failures |> String.concat ", "
+        if not byLines.IsEmpty then
+            let steps = String.concat ", " byLines
             $"only findings on changed lines count as new for {steps}"
     ]
     |> String.concat "; "
@@ -334,6 +342,95 @@ let text (report: GateReport) : string =
 
         let seconds = sprintf "%7.1f s" step.Duration.TotalSeconds
         line $"{step.Id.PadRight width}  {seconds}  {outcome}"
+
+    sb.ToString()
+
+/// Text for a table or list in markdown, which shows it as it is: nothing in it is a link, an image, a name that
+/// is notified, or the end of the cell.
+let private literal (text: string) : string =
+    let text = clean text
+    let sb = StringBuilder()
+
+    for i in 0 .. text.Length - 1 do
+        let c = text[i]
+
+        let isPlain =
+            Char.IsAsciiLetterOrDigit c
+            || c > '\127'
+            || " ,;/'\"()=%-+?".Contains c
+            // Not in "http://" and "www.", which become links without any other sign.
+            || (c = ':' && not (text.AsSpan(i + 1).StartsWith "/"))
+            || (c = '.'
+                && not (text.AsSpan(0, i).EndsWith("www", StringComparison.OrdinalIgnoreCase)))
+
+        if isPlain then
+            sb.Append c |> ignore
+        elif Char.IsWhiteSpace c then
+            sb.Append ' ' |> ignore
+        // As a number, because a backslash does not stop everything.
+        else
+            sb.Append("&#").Append(int c).Append(';') |> ignore
+
+    sb.ToString()
+
+/// The report for a page, such as the summary of a GitHub workflow.
+let markdown (report: GateReport) : string =
+    let sb = StringBuilder()
+    let line (s: string) = sb.Append(s).Append('\n') |> ignore
+    let all = regressions report
+    let legacy, notes = otherCounts report
+    let result = if passes report then "passed" else "failed"
+    line $"## Gate {result}"
+    line ""
+    line $"Mode {modeName report.Mode}, base {shortSha report.BaseSha}; {literal report.Classification}."
+    line ""
+    line "| Regressions | Legacy | Notes | Fixed |"
+    line "|---:|---:|---:|---:|"
+    line $"| {all.Length} | {legacy} | {notes} | {fixedCount report} |"
+
+    if not all.IsEmpty then
+        line ""
+        line "### Regressions"
+        line ""
+
+        for c in all |> List.truncate report.MaxFindings do
+            let place =
+                match c.Finding.Location with
+                | Some l when l.StartLine > 0 -> $" {literal l.Path}, line {l.StartLine}"
+                | Some l -> $" {literal l.Path}"
+                | None -> ""
+
+            line
+                $"- **{severityName c.Finding.Severity} {literal c.Finding.RuleId}**{place}: {literal (messageOf c.Finding)}"
+
+            c.Fix |> Option.iter (fun fix -> line $"  - Fix: {literal fix}")
+
+        if all.Length > report.MaxFindings then
+            line $"- and {all.Length - report.MaxFindings} more"
+
+    if unplaced report > 0 then
+        line ""
+        line $"{unplaced report} of the legacy findings name a place that is not in the repository."
+
+    if withoutPlace report > 0 then
+        line ""
+        line $"{withoutPlace report} of the legacy findings have no place."
+
+    line ""
+    line "### Steps"
+    line ""
+    line "| Step | Time | Result |"
+    line "|---|---:|---|"
+
+    for step in report.Steps do
+        let outcome =
+            match step.Outcome with
+            | Finished -> "done"
+            | Failed(reason, _) -> $"**failed**: {literal reason}"
+            | Skipped reason -> $"skipped: {literal reason}"
+
+        let seconds = sprintf "%.1f s" step.Duration.TotalSeconds
+        line $"| {literal step.Id} | {seconds} | {outcome} |"
 
     sb.ToString()
 

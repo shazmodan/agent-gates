@@ -50,3 +50,18 @@ let write (path: string) (report: string) : Result<unit, string> =
     with
     | :? IOException
     | :? UnauthorizedAccessException as ex -> Error ex.Message
+
+/// Standard output and standard error. For another program always UTF-8, as the reports in files: Windows would use
+/// the code page of the console, which does not have every letter.
+let standardStreams () : TextWriter * TextWriter =
+    let forProgram (stream: Stream) =
+        new StreamWriter(stream, UTF8Encoding false, AutoFlush = true) :> TextWriter
+
+    (if Console.IsOutputRedirected then
+         forProgram (Console.OpenStandardOutput())
+     else
+         Console.Out),
+    (if Console.IsErrorRedirected then
+         forProgram (Console.OpenStandardError())
+     else
+         Console.Error)

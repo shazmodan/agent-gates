@@ -63,3 +63,9 @@ let splitLines (text: string) : string list =
         parts
         |> Array.map (fun l -> if l.EndsWith "\r" then l.Substring(0, l.Length - 1) else l)
         |> List.ofArray
+
+/// The text under a `## heading` of a document in markdown, up to the next one. "" when there is none.
+let section (heading: string) (document: string) : string =
+    match document.ReplaceLineEndings("\n").Split($"\n## {heading}\n", 2) with
+    | [| _; rest |] -> (rest.Split("\n## ", 2)[0]).Trim()
+    | _ -> ""

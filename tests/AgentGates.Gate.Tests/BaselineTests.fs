@@ -445,7 +445,7 @@ let private worktreeTests =
                         Builtin Test, false
                         Builtin DiffCoverage, false
                         Builtin ChangeGuard, false
-                        Builtin NugetAudit, false
+                        Builtin NugetAudit, true
                         command true, true
                         command false, false
                     ] do
@@ -460,13 +460,19 @@ let private project =
 let private warningIn (name: string) =
     $"public static class {name}\n{{\n    public static int F(string? s) => s.Length;\n}}\n"
 
+let private host cacheDirectory : Cli.Host =
+    {
+        CacheDirectory = cacheDirectory
+        StepSummary = None
+    }
+
 let private gate directory (repo: FixtureRepo) args =
     use out = new StringWriter()
     use err = new StringWriter()
     let args = [ "--since"; "HEAD"; "--format"; "agent" ] @ args
 
     let code =
-        Cli.runWith (Ok directory) repo.Root CancellationToken.None out err (Array.ofList args)
+        Cli.runWith (host (Ok directory)) repo.Root CancellationToken.None out err (Array.ofList args)
 
     Expect.equal (err.ToString()) "" "no tool error"
     code, out.ToString()
@@ -564,7 +570,10 @@ let private gateTests =
                 use out = new StringWriter()
                 use err = new StringWriter()
                 let args = [| "--no-baseline"; "--refresh-baseline" |]
-                let code = Cli.runWith (Error "none") repo.Root CancellationToken.None out err args
+
+                let code =
+                    Cli.runWith (host (Error "none")) repo.Root CancellationToken.None out err args
+
                 Expect.equal code 2 "refused"
                 Expect.stringContains (err.ToString()) "either" "why"
         ]
