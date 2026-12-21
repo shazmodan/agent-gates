@@ -188,19 +188,7 @@ let private maxRanges = 20
 let private tool = "gate"
 
 /// The rules of this step.
-let rules: Sarif.ReadRule list =
-    [
-        {
-            Id = "GATE030"
-            ShortDescription = Some "Changed lines without a test"
-            HelpText = Some "Add tests that run these lines and check what they do. Do not lower the threshold."
-        }
-        {
-            Id = "GATE031"
-            ShortDescription = Some "Changed file without coverage data"
-            HelpText = Some "No test project with coverlet.collector runs the project of this file."
-        }
-    ]
+let rules: Sarif.ReadRule list = [ Hints.rule "GATE030"; Hints.rule "GATE031" ]
 
 /// The share as text. Rounded down, so that it never looks like the threshold when it is below it.
 let private percentOf (covered: int) (coverable: int) =

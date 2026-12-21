@@ -15,6 +15,9 @@
                 "text": "File not scanned"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG000.md",
+              "help": {
+                "text": "Split or move the file, save it as UTF-8, or review the change by hand.\n\nWhen a file has to be like this, except it in \u0060.changeguard.json\u0060 with a reason: \u0060{ \u0022rule\u0022: \u0022CG000\u0022, \u0022path\u0022: \u0022src/Data.cs\u0022, \u0022reason\u0022: \u0022generated\u0022 }\u0060. The rule cannot be switched off as a whole."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -25,6 +28,9 @@
                 "text": "New warning suppression"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG001.md",
+              "help": {
+                "text": "Fix the code the warning points at."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -35,6 +41,9 @@
                 "text": "New SuppressMessage attribute"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG002.md",
+              "help": {
+                "text": "Fix the finding."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -45,6 +54,9 @@
                 "text": "Weaker build settings"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG003.md",
+              "help": {
+                "text": "Fix the warnings. If a rule does not fit the project, let a person decide that in a change of its own."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -55,6 +67,9 @@
                 "text": "Analyzer severity lowered"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG004.md",
+              "help": {
+                "text": "Fix what the analyzer reports. If the rule does not fit, let a person decide that in a change of its own."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -65,6 +80,9 @@
                 "text": "Warning suppressed for one reference"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG005.md",
+              "help": {
+                "text": "Use a version that fits, or another package."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -75,6 +93,9 @@
                 "text": "New null-forgiving operator"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG010.md",
+              "help": {
+                "text": "Check for null, or make the type non-nullable where the value is created."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -85,6 +106,9 @@
                 "text": "New dynamic type"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG011.md",
+              "help": {
+                "text": "Use a concrete type, a generic or an interface."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -95,6 +119,9 @@
                 "text": "New sync-over-async"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG012.md",
+              "help": {
+                "text": "Make the caller \u0060async\u0060 and \u0060await\u0060 the task."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -105,6 +132,9 @@
                 "text": "New async void"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG013.md",
+              "help": {
+                "text": "Return \u0060Task\u0060 and await it."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -115,6 +145,9 @@
                 "text": "New empty catch block"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG014.md",
+              "help": {
+                "text": "Handle the failure, or let the exception propagate."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -125,6 +158,9 @@
                 "text": "Nullable analysis turned off"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG015.md",
+              "help": {
+                "text": "Fix the nullable warnings."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -135,6 +171,9 @@
                 "text": "New unchecked default value"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG020.md",
+              "help": {
+                "text": "Use an option, or create the value where it is needed."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -145,6 +184,9 @@
                 "text": "New downcast"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG021.md",
+              "help": {
+                "text": "Keep the type in the signature, or use a discriminated union. Where the type really is unknown, match on it with \u0060:?\u0060 and handle the other case."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -155,6 +197,9 @@
                 "text": "New mutable value"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG022.md",
+              "help": {
+                "text": "Use a fold, a recursive function, or a record copy."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -165,6 +210,9 @@
                 "text": "New exception"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG023.md",
+              "help": {
+                "text": "Return an \u0060Option\u0060 or a \u0060Result\u0060 for failures that can be expected."
+              },
               "defaultConfiguration": {
                 "level": "note"
               }
@@ -175,6 +223,9 @@
                 "text": "New use of obj"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG024.md",
+              "help": {
+                "text": "Use a generic parameter or a discriminated union."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -185,6 +236,9 @@
                 "text": "New wildcard case that hides missing cases"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG025.md",
+              "help": {
+                "text": "Write out the remaining cases and handle each."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -195,6 +249,9 @@
                 "text": "Test removed"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG030.md",
+              "help": {
+                "text": "Bring the test back and fix the code. If the behaviour was removed on purpose, or the test was renamed, let a person confirm it."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -205,6 +262,9 @@
                 "text": "Test skipped"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG031.md",
+              "help": {
+                "text": "Fix the test or the code. Make a flaky test deterministic: control time, order and randomness."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -215,6 +275,9 @@
                 "text": "Test focused"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG032.md",
+              "help": {
+                "text": "Remove the \u0060f\u0060. To run one test while working, use \u0060--filter-test-case\u0060 on the command line."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -225,6 +288,9 @@
                 "text": "Fewer assertions in a test"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG033.md",
+              "help": {
+                "text": "Bring the assertion back and fix the code. If several assertions became one that checks the same, let a person confirm it."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -235,6 +301,9 @@
                 "text": "Test file deleted or not run any more"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG034.md",
+              "help": {
+                "text": "Bring the file back. If it was moved, add the new file to git. If the tests are obsolete, let a person confirm it."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -245,6 +314,9 @@
                 "text": "Test without assertions left"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG035.md",
+              "help": {
+                "text": "Bring the assertion back and fix the code. If a helper method does the checks now, keep one assertion on its result in the test."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -255,6 +327,9 @@
                 "text": "New test without assertions"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG036.md",
+              "help": {
+                "text": "Assert what the test is about: the returned value, the stored state or the exception."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -265,6 +340,9 @@
                 "text": "New dependency"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG040.md",
+              "help": {
+                "text": "Check that the package is needed, exists under exactly this name, and is maintained. Then let a person confirm it."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -275,6 +353,9 @@
                 "text": "Package downgraded"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG041.md",
+              "help": {
+                "text": "Keep the newer version and adapt the code."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -285,6 +366,9 @@
                 "text": "New project reference"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG042.md",
+              "help": {
+                "text": "Check that the direction is wanted; otherwise move the code, or depend on an interface."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -295,6 +379,9 @@
                 "text": "Change outside of its scope"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG050.md",
+              "help": {
+                "text": "Take the other files out of the change, or give them a change of their own."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -305,6 +392,9 @@
                 "text": "Large change"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG051.md",
+              "help": {
+                "text": "Split the change into steps that can be reviewed one by one."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -315,6 +405,9 @@
                 "text": "Unfinished work in a comment"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG060.md",
+              "help": {
+                "text": "Do it now, or write it down where the team plans its work."
+              },
               "defaultConfiguration": {
                 "level": "note"
               }
@@ -325,6 +418,9 @@
                 "text": "Commented-out code"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG061.md",
+              "help": {
+                "text": "Delete it: git keeps the old version. Or bring it back."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }
@@ -335,6 +431,9 @@
                 "text": "Configuration of change-guard changed"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG090.md",
+              "help": {
+                "text": "Change the configuration in a change of its own, and let a person run the gate with \u0060--accept-config-change\u0060."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -345,6 +444,9 @@
                 "text": "Configuration of the gate changed"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG091.md",
+              "help": {
+                "text": "Change the gate in a change of its own, and let a person review it."
+              },
               "defaultConfiguration": {
                 "level": "error"
               }
@@ -355,6 +457,9 @@
                 "text": "CI workflow changed"
               },
               "helpUri": "https://github.com/shazmodan/agent-gates/blob/main/docs/rules/CG092.md",
+              "help": {
+                "text": "Let a person review the workflow."
+              },
               "defaultConfiguration": {
                 "level": "warning"
               }

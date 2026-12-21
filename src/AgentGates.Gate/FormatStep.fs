@@ -14,12 +14,7 @@ open AgentGates.Gate.Step
 
 let private ruleId = "GATE010"
 
-let private rule: Sarif.ReadRule =
-    {
-        Id = ruleId
-        ShortDescription = Some "File not formatted"
-        HelpText = Some "Run `dotnet format` for C# and `dotnet fantomas .` for F#."
-    }
+let private rule = Hints.rule ruleId
 
 /// Largest output that is kept of a program, in bytes.
 let private maxOutput = 20 * 1024 * 1024

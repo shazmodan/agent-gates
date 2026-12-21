@@ -115,9 +115,32 @@ let tests =
                     "fail.txt", text (reportOf steps 2)
                     "pass.agent.json", agent (reportOf passing 50)
                     "pass.txt", text (reportOf passing 50)
+                    "fail.md", markdown (reportOf steps 2)
+                    "pass.md", markdown (reportOf passing 50)
                 ] do
                 testCase $"golden file {name}"
                 <| fun () -> Expect.equal actual (golden name actual) name
+
+            testCase "text of tools is only text in markdown"
+            <| fun () ->
+                let message = "| ![x](http://e.com) <img src=x> `a` www.e.com @user #1 [l](j)\n# h"
+
+                let bad = finding "R|1" Severity.Error "src/A.cs" 1 message
+
+                let step =
+                    { failed "s" "broken | <b>" [] with
+                        Findings = [ bad ]
+                    }
+
+                let page = markdown (reportOf [ step ] 50)
+                let line = page.Split '\n' |> Array.find _.StartsWith("- **")
+
+                for c in "|<>`@[]!" do
+                    Expect.isFalse (line.Contains c) $"{c}"
+
+                Expect.isFalse (line.Contains "www." || line.Contains "http:") "no link"
+                Expect.isFalse (page.Contains "<b>") "no HTML"
+                Expect.stringContains line "R&#124;1** src/A.cs, line 1" "readable when shown"
 
             testCase "a failed step fails the gate without a finding"
             <| fun () ->

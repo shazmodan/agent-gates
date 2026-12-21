@@ -584,7 +584,7 @@ let gateTests =
                 Expect.isFalse (isRunning child) "the child was stopped"
                 Expect.isEmpty (out.ToString()) "no report"
 
-            testCase "a builtin that this version cannot run fails the gate"
+            testCase "a builtin that cannot do its work fails the gate"
             <| fun () ->
                 use repo = changedWith []
 
@@ -592,7 +592,7 @@ let gateTests =
                     runGate repo [ "{ \"id\": \"b\", \"builtin\": \"nuget-audit\" }" ] []
 
                 Expect.equal code 1 "exit code"
-                Expect.stringContains out "'nuget-audit'" "names it"
+                Expect.stringContains out "step b failed: " "names it"
 
             testCase "--output writes the report, and .gate/last.sarif is always there but not in git"
             <| fun () ->

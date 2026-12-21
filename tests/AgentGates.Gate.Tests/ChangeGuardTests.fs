@@ -23,7 +23,7 @@ let private stepWith args : Step =
     }
 
 /// The tool as the solution built it, for the same configuration and framework as these tests.
-let private built: string * string list =
+let built: string * string list =
     let output =
         DirectoryInfo(Path.TrimEndingDirectorySeparator AppContext.BaseDirectory)
 

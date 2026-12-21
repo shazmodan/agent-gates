@@ -32,14 +32,7 @@ let isGuarded (path: string) : bool =
     List.contains path atTop
     || List.contains (path.Substring(path.LastIndexOf '/' + 1)) anywhere
 
-let private rule: Sarif.ReadRule =
-    {
-        Id = "GATE003"
-        ShortDescription = Some "Files of the gate changed"
-        HelpText =
-            Some
-                "Undo it, or make it a change of its own. A person who looked at it can run the gate with --accept-gate-change."
-    }
+let private rule = Hints.rule "GATE003"
 
 let private findingFor (message: string) (path: string) : Finding =
     {

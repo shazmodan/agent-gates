@@ -123,7 +123,7 @@ let toResult (root: string) (runs: Sarif.ReadRun list) : Result<SarifResult, str
             }
 
 /// The text of an ordinary file. What is checked is what is open, not what has its name a moment later.
-let private readOrdinary (path: string) : Result<string, string> =
+let readOrdinary (path: string) : Result<string, string> =
     let info = FileInfo path
 
     if not info.Exists then

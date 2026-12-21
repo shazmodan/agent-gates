@@ -15,6 +15,18 @@ type OutputFormat =
     | Text
     | Agent
     | Sarif
+    | Markdown
+
+/// Arguments of `gate init`.
+type InitArguments =
+    | Solution of path: string
+    | Force
+
+    interface IArgParserTemplate with
+        member this.Usage =
+            match this with
+            | Solution _ -> "solution or project to build, from the top of the repository."
+            | Force -> "replace a gate.json that is there."
 
 /// Command-line arguments.
 type Arguments =
@@ -30,6 +42,9 @@ type Arguments =
     | Config of path: string
     | [<CustomCommandLine "--accept-gate-change">] Accept_Gate_Change
     | Version
+    | [<CliPrefix(CliPrefix.None); SubCommand>] Doctor
+    | [<CliPrefix(CliPrefix.None)>] Explain of ruleId: string
+    | [<CliPrefix(CliPrefix.None)>] Init of ParseResults<InitArguments>
 
     interface IArgParserTemplate with
         member this.Usage =
@@ -50,6 +65,9 @@ type Arguments =
             | Accept_Gate_Change ->
                 "a person confirms that files which decide what the gate runs, such as gate.json, changed; turns GATE003 and CG091 off."
             | Version -> "print the version and exit."
+            | Doctor -> "look for what keeps the gate from working, such as a tool that is not installed."
+            | Explain _ -> "print the text about a rule, such as GATE010 or CG001."
+            | Init _ -> "write a first gate.json for the repository."
 
 /// Reads a text file, but never more than the limit, whatever its size was a moment ago.
 let private readText (path: string) : Result<string, string> =
@@ -202,9 +220,7 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
             step
     | Builtin Test -> runTests plan coverages step
     | Builtin DiffCoverage -> async.Return(runDiffCoverage plan coverages step)
-    | Builtin builtin ->
-        let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
-        async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
+    | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Repo plan.BaseSha plan.Config.Solution step
 
 /// Runs a step in the working tree of the base.
 let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
@@ -350,9 +366,28 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                             })
     }
 
+/// Adds the report to the summary of a GitHub workflow. It is for reading only, so a problem fails nothing.
+let private addToSummary (err: TextWriter) (summary: string option) (report: Report.GateReport) =
+    match summary with
+    | None -> ()
+    | Some path ->
+        try
+            File.AppendAllText(path, Report.markdown report + "\n")
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException
+        | :? ArgumentException
+        | :? NotSupportedException as ex ->
+            err.WriteLine(
+                "gate: cannot write the summary: "
+                + AgentGates.Core.Text.sanitizeForTerminal ex.Message
+            )
+
 /// Runs the steps and writes the reports; gives the exit code.
 let private runSteps
+    (summary: string option)
     (out: TextWriter)
+    (err: TextWriter)
     (format: OutputFormat)
     (plan: Plan)
     (baselines: Baselines option)
@@ -383,7 +418,11 @@ let private runSteps
                 Findings =
                     results
                     |> Report.classifyAll (fun step findings ->
+                        let isAudit =
+                            plan.Steps |> List.exists (fun s -> s.Id = step && s.Work = Builtin NugetAudit)
+
                         match baselines |> Option.bind (Map.tryFind step) with
+                        | _ when isAudit -> findings |> List.map (fun f -> f, NugetAuditStep.classOf f)
                         | Some(Ok before) -> Classify.byBaseline plan.Changes before findings
                         | Some(Error _)
                         | None -> findings |> List.map (fun f -> f, Classify.byLines plan.Changes f))
@@ -396,6 +435,9 @@ let private runSteps
             | Text -> Report.text report
             | Agent -> Report.agent report
             | Sarif -> Report.sarif report
+            | Markdown -> Report.markdown report
+
+        addToSummary err summary report
 
         // The steps ran code of the repository, so what is there is checked again.
         let write path text =
@@ -416,18 +458,65 @@ let private runSteps
             |> Result.map (fun () -> if Report.passes report then 0 else 1)
     }
 
-/// Looks at the base first, so that no code of the change ran before.
-let private runPlan cacheDirectory (out: TextWriter) (format: OutputFormat) (plan: Plan) =
+/// What the tool gets from the system that it runs on.
+type Host =
+    {
+        /// The directory for the results of the base.
+        CacheDirectory: Result<string, string>
+        /// The file for the summary of a GitHub workflow.
+        StepSummary: string option
+    }
+
+/// Runs a command that is not the gate itself.
+let private runCommand (host: Host) directory (out: TextWriter) (args: ParseResults<Arguments>) =
     async {
-        match! findBaselines cacheDirectory plan with
+        match! Git.openRepo directory with
+        | Error e -> return Error(Git.describe e)
+        | Ok repo ->
+            let root = Git.repoRoot repo
+
+            match args.TryGetResult Explain, args.TryGetResult Init with
+            | Some id, _ ->
+                let! text = Explain.run ChangeGuardStep.installed root id
+
+                return
+                    text
+                    |> Result.map (fun text ->
+                        for line in AgentGates.Core.Text.splitLines (text.TrimEnd()) do
+                            out.Write(AgentGates.Core.Text.sanitizeForTerminal line + "\n")
+
+                        0)
+            | None, Some options ->
+                let! lines =
+                    Init.run (Tools.find root) repo (options.TryGetResult Solution) (options.Contains Force)
+
+                return
+                    lines
+                    |> Result.map (fun lines ->
+                        for line in lines do
+                            out.Write(AgentGates.Core.Text.sanitizeForTerminal line + "\n")
+
+                        0)
+            | None, None ->
+                let config = readConfig root (args.TryGetResult Config) |> Result.map fst
+                let! checks = Doctor.run (Tools.find root) host.CacheDirectory repo config
+                let text, isGood = Doctor.report checks
+                out.Write text
+                return Ok(if isGood then 0 else 2)
+    }
+
+/// Looks at the base first, so that no code of the change ran before.
+let private runPlan (host: Host) (out: TextWriter) (err: TextWriter) (format: OutputFormat) (plan: Plan) =
+    async {
+        match! findBaselines host.CacheDirectory plan with
         | Error reason -> return Error reason
-        | Ok baselines -> return! runSteps out format plan baselines
+        | Ok baselines -> return! runSteps host.StepSummary out err format plan baselines
     }
 
 /// Runs the tool for the repository of a directory until it is cancelled, writing to `out` and `err`, and
-/// returns the process exit code. `cacheDirectory` is for the results of the base.
+/// returns the process exit code.
 let runWith
-    (cacheDirectory: Result<string, string>)
+    (host: Host)
     (directory: string)
     (cancel: CancellationToken)
     (out: TextWriter)
@@ -446,16 +535,39 @@ let runWith
             out.WriteLine(AgentGates.Core.Version.informationalVersion typeof<Arguments>.Assembly)
             0
         else
+            let isCommand argument =
+                match argument with
+                | Doctor
+                | Explain _
+                | Init _ -> true
+                | _ -> false
+
+            let all = args.GetAllResults()
+
             let work =
                 async {
-                    match! makePlan directory args with
-                    | Error message -> return Error message
-                    | Ok plan ->
-                        match OutputDirectory.lockFor plan.Root with
+                    if all |> List.exists isCommand then
+                        let isAlone =
+                            all
+                            |> List.forall (fun argument ->
+                                match argument with
+                                | Config _ -> args.Contains Doctor
+                                | other -> isCommand other)
+
+                        if isAlone && (all |> List.filter isCommand).Length = 1 then
+                            return! runCommand host directory out args
+                        else
+                            return Error "init, explain and doctor take no options of a run"
+                    else
+
+                        match! makePlan directory args with
                         | Error message -> return Error message
-                        | Ok otherRunsWait ->
-                            use _ = otherRunsWait
-                            return! runPlan cacheDirectory out (args.GetResult(Format, Text)) plan
+                        | Ok plan ->
+                            match OutputDirectory.lockFor plan.Root with
+                            | Error message -> return Error message
+                            | Ok otherRunsWait ->
+                                use _ = otherRunsWait
+                                return! runPlan host out err (args.GetResult(Format, Text)) plan
                 }
 
             match Async.RunSynchronously(work, cancellationToken = cancel) with
@@ -469,9 +581,19 @@ let runWith
 
         2
 
-/// `runWith` with the directory of the user.
+/// `runWith` with the directory of the user and the environment.
 let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err: TextWriter) (argv: string array) =
-    runWith (Baseline.defaultDirectory ()) directory cancel out err argv
+    let host =
+        {
+            CacheDirectory = Baseline.defaultDirectory ()
+            StepSummary =
+                match Environment.GetEnvironmentVariable "GITHUB_STEP_SUMMARY" with
+                | null
+                | "" -> None
+                | path -> Some path
+        }
+
+    runWith host directory cancel out err argv
 
 /// Runs the tool, writing to `out` and `err`, and returns the process exit code.
 let run (out: TextWriter) (err: TextWriter) (argv: string array) : int =
@@ -479,6 +601,7 @@ let run (out: TextWriter) (err: TextWriter) (argv: string array) : int =
 
 [<EntryPoint>]
 let main argv =
+    let out, err = OutputFile.standardStreams ()
     use cancellation = new CancellationTokenSource()
 
     // The programs of the steps are stopped before this one ends.
@@ -487,11 +610,11 @@ let main argv =
         cancellation.Cancel())
 
     try
-        runIn (Directory.GetCurrentDirectory()) cancellation.Token stdout stderr argv
+        runIn (Directory.GetCurrentDirectory()) cancellation.Token out err argv
     with
     | :? OperationCanceledException ->
-        eprintfn "gate: cancelled"
+        err.WriteLine "gate: cancelled"
         2
     | ex ->
-        eprintfn "gate: %s" (AgentGates.Core.Text.sanitizeForTerminal ex.Message)
+        err.WriteLine("gate: " + AgentGates.Core.Text.sanitizeForTerminal ex.Message)
         2

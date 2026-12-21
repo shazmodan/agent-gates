@@ -1,0 +1,267 @@
+/// Writes a first `gate.json`.
+module AgentGates.Gate.Init
+
+open System
+open System.IO
+open System.Text
+open System.Text.Encodings.Web
+open System.Text.Json
+open AgentGates.Core
+open AgentGates.Gate.Config
+
+/// What is in a repository.
+type Detected =
+    {
+        Solution: string
+        HasFSharp: bool
+        HasTests: bool
+        /// A test project collects coverage.
+        HasCoverage: bool
+        /// The main branch, when it is not `main`.
+        Since: string option
+    }
+
+let private hasExtension (extensions: string list) (path: string) =
+    extensions
+    |> List.exists (fun e -> path.EndsWith(e, StringComparison.OrdinalIgnoreCase))
+
+/// The solution nearest to the top of the repository, or the project when there is no solution.
+let chooseSolution (files: string list) : Result<string, string> =
+    let nearest extensions =
+        files
+        |> List.filter (hasExtension extensions)
+        |> List.groupBy (fun path -> path |> Seq.filter ((=) '/') |> Seq.length)
+        |> List.sortBy fst
+        |> List.tryHead
+        |> Option.map (snd >> List.sort)
+
+    match nearest [ ".sln"; ".slnx" ] |> Option.orElse (nearest [ ".csproj"; ".fsproj" ]) with
+    | None -> Error "there is no solution or project for C# or F# in the repository"
+    | Some [ one ] -> Ok one
+    | Some several ->
+        let names = several |> List.truncate 10 |> String.concat ", "
+        Error $"there is more than one to choose from ({names}); choose with --solution <path>"
+
+/// Looks at the files that git does not ignore.
+let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, string>> =
+    async {
+        let! tracked = Git.listFiles repo None
+        let! untracked = Git.untrackedFiles repo
+
+        let! tests =
+            Git.filesContainingAnyCase repo None [ "Microsoft.NET.Test.Sdk"; "<IsTestProject>true" ]
+
+        let! coverage = Git.filesContainingAnyCase repo None [ "coverlet.collector" ]
+        let! main = Git.resolveCommit repo "main"
+        let! master = Git.resolveCommit repo "master"
+
+        match tracked, untracked, tests, coverage with
+        | Error e, _, _, _
+        | _, Error e, _, _
+        | _, _, Error e, _
+        | _, _, _, Error e -> return Error(Git.describe e)
+        | Ok tracked, Ok untracked, Ok tests, Ok coverage ->
+            // git still lists a file that was deleted.
+            let files =
+                tracked @ (untracked |> List.map _.Value)
+                |> List.filter (fun path -> File.Exists(Path.Combine(Git.repoRoot repo, path)))
+
+            // `Directory.Packages.props` names a package without using it.
+            let isUsed =
+                List.exists (fun (path: string) ->
+                    hasExtension [ ".csproj"; ".fsproj"; ".props"; ".targets" ] path
+                    && not (path.EndsWith("Directory.Packages.props", StringComparison.OrdinalIgnoreCase)))
+
+            let solution =
+                match chosen with
+                | None -> chooseSolution files
+                | Some path ->
+                    match Paths.repoPath path with
+                    | Error e -> Error(Paths.describe e)
+                    | Ok path when List.contains path.Value files -> Ok path.Value
+                    | Ok path -> Error $"{path.Value} is not a file in the repository"
+
+            return
+                solution
+                |> Result.map (fun solution ->
+                    {
+                        Solution = solution
+                        HasFSharp = files |> List.exists (hasExtension [ ".fs"; ".fsi"; ".fsx" ])
+                        HasTests = isUsed tests
+                        HasCoverage = isUsed tests && isUsed coverage
+                        Since =
+                            match main, master with
+                            | Error _, Ok _ -> Some "master"
+                            | _ -> None
+                    })
+    }
+
+/// The text of `gate.json`, with the steps that can run.
+let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) : string =
+    use stream = new MemoryStream()
+
+    (use writer =
+        new Utf8JsonWriter(
+            stream,
+            JsonWriterOptions(Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
+        )
+
+     let list (name: string) (values: string list) =
+         writer.WriteStartArray name
+         values |> List.iter writer.WriteStringValue
+         writer.WriteEndArray()
+
+     let step (id: string) modes dependsOn =
+         writer.WriteStartObject()
+         writer.WriteString("id", id)
+         writer.WriteString("builtin", id)
+         list "modes" modes
+
+         if not (List.isEmpty dependsOn) then
+             list "dependsOn" dependsOn
+
+         writer.WriteEndObject()
+
+     let always, whenDone = [ "fast"; "full" ], [ "full" ]
+     writer.WriteStartObject()
+
+     writer.WriteString(
+         "$schema",
+         "https://raw.githubusercontent.com/shazmodan/agent-gates/main/schemas/gate.schema.json"
+     )
+
+     writer.WriteString("solution", detected.Solution)
+     detected.Since |> Option.iter (fun since -> writer.WriteString("since", since))
+     writer.WriteStartArray "steps"
+     step "build" always []
+
+     if hasFormat then
+         step "format" always []
+
+     if hasChangeGuard then
+         step "change-guard" always []
+
+     if detected.HasTests then
+         step "test" whenDone [ "build" ]
+
+     if detected.HasCoverage then
+         step "diff-coverage" whenDone [ "test" ]
+
+     step "nuget-audit" whenDone [ "build" ]
+     writer.WriteEndArray()
+     writer.WriteEndObject())
+
+    Encoding.UTF8.GetString(stream.ToArray()).ReplaceLineEndings "\n" + "\n"
+
+/// Adds the directory of the gate to `.gitignore`, unless it is there. Gives whether it did.
+let private ignoreOutput (root: string) : Result<bool, string> =
+    let file = FileInfo(Path.Combine(root, ".gitignore"))
+
+    if not (isNull file.LinkTarget) then
+        Error ".gitignore is a symbolic link"
+    else
+        let text =
+            if file.Exists && file.Length > 0L then
+                File.ReadAllText file.FullName
+            else
+                ""
+
+        let isThere =
+            Text.splitLines text
+            |> List.exists (fun line -> line.Trim().Trim('/') = OutputDirectory.name)
+
+        if isThere then
+            Ok false
+        else
+            let newLine = if text.Contains "\r\n" then "\r\n" else "\n"
+            let start = if text = "" || text.EndsWith '\n' then "" else newLine
+            File.AppendAllText(file.FullName, $"{start}{OutputDirectory.name}/{newLine}")
+            Ok true
+
+let private writeConfig (root: string) (force: bool) (text: string) : Result<unit, string> =
+    let file = FileInfo(Path.Combine(root, defaultName))
+
+    if not (isNull file.LinkTarget) then
+        Error $"{defaultName} is a symbolic link"
+    elif file.Exists && not force then
+        Error $"there is a {defaultName} already; --force replaces it"
+    else
+        // Without force, also not one that somebody else just made.
+        use stream =
+            new FileStream(file.FullName, (if force then FileMode.Create else FileMode.CreateNew), FileAccess.Write)
+
+        stream.Write(Encoding.UTF8.GetBytes text)
+        Ok()
+
+/// Writes the files, and tells what to do next. `find` looks for a tool.
+let run
+    (find: Tools.Tool -> Async<Tools.State>)
+    (repo: Git.Repo)
+    (solution: string option)
+    (force: bool)
+    : Async<Result<string list, string>> =
+    async {
+        let root = Git.repoRoot repo
+
+        // Before looking for tools, which takes a moment.
+        if File.Exists(Path.Combine(root, defaultName)) && not force then
+            return Error $"there is a {defaultName} already; --force replaces it"
+        else
+            match! detect repo solution with
+            | Error reason -> return Error reason
+            | Ok detected ->
+                let! changeGuard = find Tools.changeGuard
+
+                let! fantomas =
+                    if detected.HasFSharp then
+                        find Tools.fantomas
+                    else
+                        async.Return Tools.Available
+
+                let text =
+                    write detected (changeGuard = Tools.Available) (fantomas = Tools.Available)
+
+                // A path can have something that the configuration does not allow.
+                match parse text with
+                | Error reason -> return Error reason
+                | Ok config ->
+                    let written =
+                        try
+                            writeConfig root force text |> Result.bind (fun () -> ignoreOutput root)
+                        with
+                        | :? IOException
+                        | :? UnauthorizedAccessException as ex -> Error ex.Message
+
+                    let missing step state =
+                        match state with
+                        | Tools.Available -> []
+                        | Tools.Missing commands ->
+                            [
+                                $"The step '{step}' is left out, because its tool is not installed. Install it, then run `dotnet gate init --force`:"
+                                yield! commands |> List.map (fun command -> $"  {command}")
+                            ]
+                        | Tools.Broken reason ->
+                            [ $"The step '{step}' is left out, because its tool does not work: {reason}" ]
+
+                    return
+                        written
+                        |> Result.map (fun addedIgnore ->
+                            let steps = config.Steps |> List.map _.Id |> String.concat ", "
+
+                            [
+                                $"Wrote {defaultName} for {detected.Solution} with the steps {steps}."
+
+                                if addedIgnore then
+                                    $"Added {OutputDirectory.name}/ to .gitignore."
+
+                                yield! missing "change-guard" changeGuard
+                                yield! missing "format" fantomas
+
+                                if not detected.HasTests then
+                                    "There is no step for tests, because no project refers to Microsoft.NET.Test.Sdk."
+                                elif not detected.HasCoverage then
+                                    "There is no step for the coverage of changed lines, because no test project refers to coverlet.collector."
+
+                                $"Look at {defaultName} and commit it. The gate reports a change of it until it is on the main branch (`dotnet gate explain GATE003`)."
+                            ])
+    }

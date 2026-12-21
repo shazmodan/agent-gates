@@ -15,7 +15,9 @@
   <ItemGroup>
     <Compile Include="Config.fs" />
     <Compile Include="Redact.fs" />
+    <Compile Include="Hints.fs" />
     <Compile Include="Step.fs" />
+    <Compile Include="Tools.fs" />
     <Compile Include="Runner.fs" />
     <Compile Include="OutputDirectory.fs" />
     <Compile Include="SarifInput.fs" />
@@ -29,9 +31,16 @@
     <Compile Include="TestResults.fs" />
     <Compile Include="DiffCoverage.fs" />
     <Compile Include="TestStep.fs" />
+    <Compile Include="NugetAuditStep.fs" />
     <Compile Include="Baseline.fs" />
     <Compile Include="Report.fs" />
+    <Compile Include="Explain.fs" />
+    <Compile Include="Init.fs" />
+    <Compile Include="Doctor.fs" />
     <Compile Include="Cli.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\docs\gate-rules\*.md" LogicalName="gate-rules/%(Filename)" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Argu" />

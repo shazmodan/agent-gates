@@ -337,6 +337,95 @@ let text (report: GateReport) : string =
 
     sb.ToString()
 
+/// Text for a table or list in markdown, which shows it as it is: nothing in it is a link, an image, a name that
+/// is notified, or the end of the cell.
+let private literal (text: string) : string =
+    let text = clean text
+    let sb = StringBuilder()
+
+    for i in 0 .. text.Length - 1 do
+        let c = text[i]
+
+        let isPlain =
+            Char.IsAsciiLetterOrDigit c
+            || c > '\127'
+            || " ,;/'\"()=%-+?".Contains c
+            // Not in "http://" and "www.", which become links without any other sign.
+            || (c = ':' && not (text.AsSpan(i + 1).StartsWith "/"))
+            || (c = '.'
+                && not (text.AsSpan(0, i).EndsWith("www", StringComparison.OrdinalIgnoreCase)))
+
+        if isPlain then
+            sb.Append c |> ignore
+        elif Char.IsWhiteSpace c then
+            sb.Append ' ' |> ignore
+        // As a number, because a backslash does not stop everything.
+        else
+            sb.Append("&#").Append(int c).Append(';') |> ignore
+
+    sb.ToString()
+
+/// The report for a page, such as the summary of a GitHub workflow.
+let markdown (report: GateReport) : string =
+    let sb = StringBuilder()
+    let line (s: string) = sb.Append(s).Append('\n') |> ignore
+    let all = regressions report
+    let legacy, notes = otherCounts report
+    let result = if passes report then "passed" else "failed"
+    line $"## Gate {result}"
+    line ""
+    line $"Mode {modeName report.Mode}, base {shortSha report.BaseSha}; {literal report.Classification}."
+    line ""
+    line "| Regressions | Legacy | Notes | Fixed |"
+    line "|---:|---:|---:|---:|"
+    line $"| {all.Length} | {legacy} | {notes} | {fixedCount report} |"
+
+    if not all.IsEmpty then
+        line ""
+        line "### Regressions"
+        line ""
+
+        for c in all |> List.truncate report.MaxFindings do
+            let place =
+                match c.Finding.Location with
+                | Some l when l.StartLine > 0 -> $" {literal l.Path}, line {l.StartLine}"
+                | Some l -> $" {literal l.Path}"
+                | None -> ""
+
+            line
+                $"- **{severityName c.Finding.Severity} {literal c.Finding.RuleId}**{place}: {literal (messageOf c.Finding)}"
+
+            c.Fix |> Option.iter (fun fix -> line $"  - Fix: {literal fix}")
+
+        if all.Length > report.MaxFindings then
+            line $"- and {all.Length - report.MaxFindings} more"
+
+    if unplaced report > 0 then
+        line ""
+        line $"{unplaced report} of the legacy findings name a place that is not in the repository."
+
+    if withoutPlace report > 0 then
+        line ""
+        line $"{withoutPlace report} of the legacy findings have no place."
+
+    line ""
+    line "### Steps"
+    line ""
+    line "| Step | Time | Result |"
+    line "|---|---:|---|"
+
+    for step in report.Steps do
+        let outcome =
+            match step.Outcome with
+            | Finished -> "done"
+            | Failed(reason, _) -> $"**failed**: {literal reason}"
+            | Skipped reason -> $"skipped: {literal reason}"
+
+        let seconds = sprintf "%.1f s" step.Duration.TotalSeconds
+        line $"| {literal step.Id} | {seconds} | {outcome} |"
+
+    sb.ToString()
+
 /// All findings of all steps as SARIF, each with its class.
 let sarif (report: GateReport) : string =
     let className c =
