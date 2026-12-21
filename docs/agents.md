@@ -76,8 +76,9 @@ The tool manifest has to be in the repository, with `AgentGates.Gate`, and `Agen
 - `dotnet-tools.json` and `.config/dotnet-tools.json`
 - `nuget.config` and `global.json`
 - `Directory.Build.rsp`, `MSBuild.rsp` and `.fantomasignore` in every directory
-- `.github/`
+- `Directory.Build.props`, `Directory.Build.targets` and `Directory.Packages.props`, which are part of every build
+- `.github/`, and `.claude/` for the hooks of the agents
 
 The build itself is code of the change as well: it runs before the gate reads its results. The gate finds mistakes and shortcuts, and does not stop somebody who attacks it. That takes a person who reads the change.
 
-A change of the first four kinds fails the job on purpose ([GATE003](gate-rules/GATE003.md), CG090 and CG091). Put it in a pull request of its own. Before you merge it over the failed check, see that the report has no other regression and no failed step.
+A change of the first four kinds fails the job on purpose ([GATE003](gate-rules/GATE003.md); for `.changeguard.json` CG090, when `gate.json` has a step for change-guard). Put it in a pull request of its own. Before you merge it over the failed check, see that the report has no other regression and no failed step.

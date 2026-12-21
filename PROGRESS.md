@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 05 M5 — Agent features (branch feature/gate-m5-agent-features)
+Milestone: plan 05 M5 — Agent features, and M6 — Docs and dogfooding (branch feature/gate-m6-docs)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -74,12 +74,16 @@ Status: in review
   - [x] T4.2 Remembered results
   - [x] T4.3 Classification with a baseline
   - [ ] T4.4 After the merge: `gate.json` and the fast checks of this repository (branch feature/gate-own-config; CG091 wants a person to look at it)
-- [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
+- [x] M5 — Hints, explain, init, doctor, nuget-audit, markdown
   - [x] T5.1 Hints
   - [x] T5.2 explain, init, doctor
   - [x] T5.3 nuget-audit
   - [x] T5.4 Markdown and the summary of a workflow
 - [ ] M6 — Integration docs, dogfooding, release prep
+  - [x] T6.1 README, docs/gate.md
+  - [x] T6.2 docs/agents.md, with the hooks of Claude Code verified (ADR-022)
+  - [ ] T6.3 The gate on this repository: CI does it when `gate.json` is there (branch feature/gate-own-config, waits for a person)
+  - [ ] T6.4 Tag `gate-v0.1.0`, after T6.3
 
 ## Follow-ups (non-blocking review findings, ideas)
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
