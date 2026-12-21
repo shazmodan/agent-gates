@@ -183,7 +183,7 @@ let private readCapped (stream: Stream) (limit: int) (onExceeded: unit -> unit) 
         return buffer.ToArray(), exceeded
     }
 
-let private killTree (p: Process) =
+let internal killTree (p: Process) =
     try
         if not p.HasExited then
             p.Kill true
@@ -195,147 +195,146 @@ let private killTree (p: Process) =
 
 let private decode (bytes: byte array) = UTF8Encoding(false).GetString bytes
 
+/// Starts the program of a spec with all three streams redirected. The caller stops and disposes of it.
+let internal start (spec: ProcessSpec) : Result<Process, ProcessError> =
+    match resolveExecutable (Environment.GetEnvironmentVariable "PATH") spec.FileName with
+    | None -> Error(StartFailed(spec.FileName, "executable not found on PATH (absolute entries only)"))
+    | Some executable ->
+        let psi =
+            ProcessStartInfo(
+                executable,
+                WorkingDirectory = spec.WorkingDirectory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                CreateNoWindow = true
+            )
+
+        for a in spec.Arguments do
+            psi.ArgumentList.Add a
+
+        applyEnvironment psi.Environment spec.Environment
+        // Windows: children must not search their current directory for programs either.
+        psi.Environment["NoDefaultCurrentDirectoryInExePath"] <- "1"
+
+        try
+            let p = new Process(StartInfo = psi)
+
+            if p.Start() then
+                Ok p
+            else
+                p.Dispose()
+                Error(StartFailed(spec.FileName, "the process did not start"))
+        with
+        | :? ComponentModel.Win32Exception as ex -> Error(StartFailed(spec.FileName, ex.Message))
+        | :? IOException as ex -> Error(StartFailed(spec.FileName, ex.Message))
+        | :? InvalidOperationException as ex -> Error(StartFailed(spec.FileName, ex.Message))
+
 /// Runs a process to completion. Arguments go through `ArgumentList` (never a shell). On timeout,
 /// output overflow or cancellation the whole process tree is killed.
 let run (spec: ProcessSpec) : Async<Result<ProcessResult, ProcessError>> =
     async {
         let! cancel = Async.CancellationToken
 
-        match resolveExecutable (Environment.GetEnvironmentVariable "PATH") spec.FileName with
-        | None -> return Error(StartFailed(spec.FileName, "executable not found on PATH (absolute entries only)"))
-        | Some executable ->
+        match start spec with
+        | Error e -> return Error e
+        | Ok p ->
+            use p = p
+            let stopwatch = Stopwatch.StartNew()
+            let pid = p.Id
+            let overflow = ref false
 
-            let psi =
-                ProcessStartInfo(
-                    executable,
-                    WorkingDirectory = spec.WorkingDirectory,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    RedirectStandardInput = true,
-                    CreateNoWindow = true
-                )
+            let onExceeded () =
+                overflow.Value <- true
+                killTree p
 
-            for a in spec.Arguments do
-                psi.ArgumentList.Add a
+            let stdoutTask =
+                readCapped p.StandardOutput.BaseStream spec.MaxOutputBytes onExceeded
 
-            applyEnvironment psi.Environment spec.Environment
-            // Windows: children must not search their current directory for programs either.
-            psi.Environment["NoDefaultCurrentDirectoryInExePath"] <- "1"
+            let stderrTask =
+                readCapped p.StandardError.BaseStream spec.MaxOutputBytes onExceeded
 
-            let started =
-                try
-                    let p = new Process(StartInfo = psi)
+            use timeout = new CancellationTokenSource(spec.Timeout)
+            use linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancel)
 
-                    if p.Start() then
-                        Ok p
-                    else
-                        p.Dispose()
-                        Error(StartFailed(spec.FileName, "the process did not start"))
-                with
-                | :? ComponentModel.Win32Exception as ex -> Error(StartFailed(spec.FileName, ex.Message))
-                | :? IOException as ex -> Error(StartFailed(spec.FileName, ex.Message))
-                | :? InvalidOperationException as ex -> Error(StartFailed(spec.FileName, ex.Message))
+            // A cancelled async does not go on to the code below that stops the process. Registered last, so
+            // that it is called first, while the process can still be found.
+            use _ = cancel.Register(fun () -> killTree p)
 
-            match started with
-            | Error e -> return Error e
-            | Ok p ->
-                use p = p
-                let stopwatch = Stopwatch.StartNew()
-                let pid = p.Id
-                let overflow = ref false
+            // Writing stdin is bounded by the same timeout and cancellation.
+            try
+                match spec.StandardInput with
+                | Some input ->
+                    do!
+                        p.StandardInput.BaseStream
+                            .WriteAsync(ReadOnlyMemory(UTF8Encoding(false).GetBytes input), linked.Token)
+                            .AsTask()
+                        |> Async.AwaitTask
+                | None -> ()
 
-                let onExceeded () =
-                    overflow.Value <- true
-                    killTree p
+                p.StandardInput.Close()
+            with
+            | :? IOException -> () // the child exited without reading its input
+            | :? OperationCanceledException -> ()
+            | :? AggregateException as ex when
+                (ex.InnerException :? OperationCanceledException
+                 || ex.InnerException :? IOException)
+                ->
+                ()
 
-                let stdoutTask =
-                    readCapped p.StandardOutput.BaseStream spec.MaxOutputBytes onExceeded
+            let! exited =
+                async {
+                    try
+                        do! p.WaitForExitAsync(linked.Token) |> Async.AwaitTask
+                        return true
+                    with
+                    | :? OperationCanceledException -> return false
+                    | :? AggregateException as ex when (ex.InnerException :? OperationCanceledException) -> return false
+                }
 
-                let stderrTask =
-                    readCapped p.StandardError.BaseStream spec.MaxOutputBytes onExceeded
+            if not exited then
+                killTree p
+                p.WaitForExit()
 
-                use timeout = new CancellationTokenSource(spec.Timeout)
-                use linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancel)
+            // Pipes close once the tree is gone. A grandchild that outlives the child can keep them
+            // open, so wait for the output only as long as the timeout still allows.
+            let remaining = max (TimeSpan.FromSeconds 1.0) (spec.Timeout - stopwatch.Elapsed)
 
-                // A cancelled async does not go on to the code below that stops the process. Registered last, so
-                // that it is called first, while the process can still be found.
-                use _ = cancel.Register(fun () -> killTree p)
-
-                // Writing stdin is bounded by the same timeout and cancellation.
-                try
-                    match spec.StandardInput with
-                    | Some input ->
+            let! drained =
+                async {
+                    try
                         do!
-                            p.StandardInput.BaseStream
-                                .WriteAsync(ReadOnlyMemory(UTF8Encoding(false).GetBytes input), linked.Token)
-                                .AsTask()
+                            Task.WhenAll(stdoutTask :> Task, stderrTask :> Task).WaitAsync(remaining)
                             |> Async.AwaitTask
-                    | None -> ()
 
-                    p.StandardInput.Close()
-                with
-                | :? IOException -> () // the child exited without reading its input
-                | :? OperationCanceledException -> ()
-                | :? AggregateException as ex when
-                    (ex.InnerException :? OperationCanceledException
-                     || ex.InnerException :? IOException)
-                    ->
-                    ()
+                        return true
+                    with
+                    | :? TimeoutException -> return false
+                    | :? AggregateException as ex when (ex.InnerException :? TimeoutException) -> return false
+                }
 
-                let! exited =
-                    async {
-                        try
-                            do! p.WaitForExitAsync(linked.Token) |> Async.AwaitTask
-                            return true
-                        with
-                        | :? OperationCanceledException -> return false
-                        | :? AggregateException as ex when (ex.InnerException :? OperationCanceledException) ->
-                            return false
-                    }
+            // If the output did not drain, the child exited but something it started (a grandchild) still
+            // holds its pipes. That grandchild is orphaned: it cannot be found from an exited parent
+            // (needs job objects / process groups; PROGRESS follow-up). The call reports TimedOut.
 
-                if not exited then
-                    killTree p
-                    p.WaitForExit()
+            let stdoutBytes = if drained then fst stdoutTask.Result else [||]
+            let stderrBytes = if drained then fst stderrTask.Result else [||]
 
-                // Pipes close once the tree is gone. A grandchild that outlives the child can keep them
-                // open, so wait for the output only as long as the timeout still allows.
-                let remaining = max (TimeSpan.FromSeconds 1.0) (spec.Timeout - stopwatch.Elapsed)
-
-                let! drained =
-                    async {
-                        try
-                            do!
-                                Task.WhenAll(stdoutTask :> Task, stderrTask :> Task).WaitAsync(remaining)
-                                |> Async.AwaitTask
-
-                            return true
-                        with
-                        | :? TimeoutException -> return false
-                        | :? AggregateException as ex when (ex.InnerException :? TimeoutException) -> return false
-                    }
-
-                // If the output did not drain, the child exited but something it started (a grandchild) still
-                // holds its pipes. That grandchild is orphaned: it cannot be found from an exited parent
-                // (needs job objects / process groups; PROGRESS follow-up). The call reports TimedOut.
-
-                let stdoutBytes = if drained then fst stdoutTask.Result else [||]
-                let stderrBytes = if drained then fst stderrTask.Result else [||]
-
-                if not exited && cancel.IsCancellationRequested then
-                    return Error(Cancelled spec.FileName)
-                elif not exited || not drained then
-                    return Error(TimedOut(spec.FileName, spec.Timeout, pid))
-                elif overflow.Value then
-                    return Error(OutputLimitExceeded(spec.FileName, spec.MaxOutputBytes))
-                else
-                    return
-                        Ok
-                            {
-                                ExitCode = p.ExitCode
-                                StdOut = decode stdoutBytes
-                                StdErr = decode stderrBytes
-                                Duration = stopwatch.Elapsed
-                                ProcessId = pid
-                            }
+            if not exited && cancel.IsCancellationRequested then
+                return Error(Cancelled spec.FileName)
+            elif not exited || not drained then
+                return Error(TimedOut(spec.FileName, spec.Timeout, pid))
+            elif overflow.Value then
+                return Error(OutputLimitExceeded(spec.FileName, spec.MaxOutputBytes))
+            else
+                return
+                    Ok
+                        {
+                            ExitCode = p.ExitCode
+                            StdOut = decode stdoutBytes
+                            StdErr = decode stderrBytes
+                            Duration = stopwatch.Elapsed
+                            ProcessId = pid
+                        }
     }

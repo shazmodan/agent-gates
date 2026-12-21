@@ -101,13 +101,19 @@ let private ofText (text: string) =
     else
         Content text
 
-let private readCommitted (repo: Git.Repo) (sha: string) (path: RepoPath) : Async<Result<Content, CollectError>> =
+/// Where the files of both versions are read from.
+type private Source =
+    {
+        Repo: Git.Repo
+        Blobs: Git.BlobReader
+    }
+
+let private readCommitted (source: Source) (sha: string) (path: RepoPath) : Async<Result<Content, CollectError>> =
     async {
-        match! Git.showFile repo sha path with
-        | Error(Git.GitProcess(Process.OutputLimitExceeded _)) -> return Ok tooLarge
+        match! source.Blobs.Read(sha, path, maxFileSize) with
         | Error e -> return Error(Git e)
-        | Ok text when Encoding.UTF8.GetByteCount text > maxFileSize -> return Ok tooLarge
-        | Ok text -> return Ok(ofText text)
+        | Ok Git.TooLarge -> return Ok tooLarge
+        | Ok(Git.Text text) -> return Ok(ofText text)
     }
 
 let private readWorkingTree (repo: Git.Repo) (path: RepoPath) : Content =
@@ -154,10 +160,10 @@ let private scanContent (timeouts: int ref) (scanner: Scanner) (path: string) (c
 let private repoPath (path: string) : Result<RepoPath, CollectError> =
     Paths.ofGitPath path |> Result.mapError (Git.InvalidPath >> Git)
 
-let private readVersion (repo: Git.Repo) (sha: string option) (path: RepoPath) =
+let private readVersion (source: Source) (sha: string option) (path: RepoPath) =
     match sha with
-    | Some sha -> readCommitted repo sha path
-    | None -> async { return Ok(readWorkingTree repo path) }
+    | Some sha -> readCommitted source sha path
+    | None -> async { return Ok(readWorkingTree source.Repo path) }
 
 /// The part of a removed test's name to look for: the longest one without characters that can be
 /// written in another way, or that stand for something else.
@@ -209,7 +215,7 @@ let private searchUnchanged
     (timeouts: int ref)
     (optionsFor: string -> ScanOptions)
     (scannerFor: ScanOptions -> string -> Scanner option)
-    (repo: Git.Repo)
+    (source: Source)
     (headSha: string option)
     (placeInHead: string list -> Async<string -> Compilation.Membership>)
     (files: ChangedFile list)
@@ -242,7 +248,7 @@ let private searchUnchanged
                     if isLate () then
                         give "it took too long"
                     else
-                        match! Git.filesContaining repo headSha wholeWords some with
+                        match! Git.filesContaining source.Repo headSha wholeWords some with
                         | Ok more -> paths.UnionWith more
                         | Error e -> give (AgentGates.Core.Git.describe e)
 
@@ -292,7 +298,7 @@ let private searchUnchanged
                 if isLate () then
                     return [], Some "it took too long"
                 else
-                    match! readVersion repo headSha repoPath with
+                    match! readVersion source headSha repoPath with
                     | Error e -> return [], Some(describe e)
                     | Ok content ->
                         let scan = scanContent timeouts scanner path content
@@ -419,7 +425,7 @@ let private placeTests
     (timeouts: int ref)
     (options: VersionOptions)
     (scannerFor: ScanOptions -> string -> Scanner option)
-    (repo: Git.Repo)
+    (source: Source)
     (headSha: string option)
     (baseFiles: string list)
     (headFiles: string list)
@@ -486,7 +492,7 @@ let private placeTests
         async {
             match scannerFor (options.Head path) path, Paths.ofGitPath path with
             | Some scanner, Ok repoPath ->
-                match! readVersion repo headSha repoPath with
+                match! readVersion source headSha repoPath with
                 | Ok content -> return scanContent timeouts scanner path content
                 | Error e -> return skipped (describe e)
             | _ -> return emptyScan
@@ -608,7 +614,7 @@ let private placeTests
                         else
                             [ "Exists"; "<Import" ]
 
-                    match! Git.filesContainingAnyCase repo headSha texts with
+                    match! Git.filesContainingAnyCase source.Repo headSha texts with
                     | Ok paths -> return paths |> List.filter MsBuildScan.isMsBuild
                     | Error e ->
                         fail (List.head files).Change.Path $"cannot search the project files: {Git.describe e}"
@@ -932,7 +938,7 @@ let private placeTests
                     with
                     | [] -> return []
                     | places ->
-                        let! found = Git.filesContaining repo headSha false [ "#if" ]
+                        let! found = Git.filesContaining source.Repo headSha false [ "#if" ]
 
                         let mayHave =
                             match found with
@@ -1100,7 +1106,7 @@ let private placeTests
                         then
                             return true
                         else
-                            match! Git.filesContainingAnyCase repo headSha [ nameOf path ] with
+                            match! Git.filesContainingAnyCase source.Repo headSha [ nameOf path ] with
                             | Error _ -> return true
                             | Ok paths ->
                                 return
@@ -1297,7 +1303,7 @@ let private load
     (timeouts: int ref)
     (options: VersionOptions)
     (scannerFor: ScanOptions -> string -> Scanner option)
-    (repo: Git.Repo)
+    (source: Source)
     (baseSha: string)
     (headSha: string option)
     (change: Diff.FileChange, isUntracked: bool)
@@ -1323,7 +1329,7 @@ let private load
             async {
                 match repoPath path with
                 | Error e -> return Error e
-                | Ok p -> return! readVersion repo sha p
+                | Ok p -> return! readVersion source sha p
             }
 
         let! baseContent =
@@ -1359,7 +1365,7 @@ let private load
                 // Not scanned, but its lines count for the size of the change.
                 | Missing when isUntracked ->
                     { change with
-                        AddedLines = Set.ofSeq (seq { 1 .. countLines repo maxLines change.Path })
+                        AddedLines = Set.ofSeq (seq { 1 .. countLines source.Repo maxLines change.Path })
                     }
                 | _ -> change
 
@@ -1472,6 +1478,8 @@ let internal runWith
                 elif tooDeep.IsSome then
                     return Error(PathTooDeep tooDeep.Value)
                 else
+                    use blobs = new Git.BlobReader(repo)
+                    let source = { Repo = repo; Blobs = blobs }
                     let timeouts = ref 0
 
                     let options = prepare settings baseFiles headFiles
@@ -1480,7 +1488,7 @@ let internal runWith
                         Async.Parallel(
                             files
                             |> List.map (
-                                load (settings.MaxChangedLines + 1) timeouts options scannerFor repo baseSha headSha
+                                load (settings.MaxChangedLines + 1) timeouts options scannerFor source baseSha headSha
                             ),
                             parallelism
                         )
@@ -1508,7 +1516,7 @@ let internal runWith
                                 timeouts
                                 options
                                 scannerFor
-                                repo
+                                source
                                 headSha
                                 baseFiles
                                 headFiles
@@ -1520,7 +1528,15 @@ let internal runWith
                             placed.Files @ (placed.Projects.Affected |> List.map (fun a -> a.File))
 
                         let! unchanged =
-                            searchUnchanged limits timeouts options.Head scannerFor repo headSha placed.InHead withTests
+                            searchUnchanged
+                                limits
+                                timeouts
+                                options.Head
+                                scannerFor
+                                source
+                                headSha
+                                placed.InHead
+                                withTests
 
                         let! moves = placed.Moves(TestRules.projectsOfMoves withTests unchanged)
 

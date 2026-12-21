@@ -148,7 +148,6 @@ Status: `gate-v0.1.0` is tagged (2026-12-21); the gate runs on this repository
 - M1 security: callers of `Sarif.read` must map locations through `Paths` and reject failures (plan 05 M1).
 
 - M2 security: about 10 parser threads with 256 MB reserved stacks are untested in memory-limited Linux containers.
-- M6: on Windows a run with 50 changed files takes 6 to 12 s (Linux: under 1 s), because every file costs a git process. `git cat-file --batch` would need one.
 - Plan 05 M0: `gate.json` is reported by CG091, also when it sets a weaker `since` or `threshold`.
 - Plan 05 M1 security: `since` in `gate.json` can be set to HEAD by the change itself. The change-guard step (M2) must use a base that `gate.json` does not choose, so that CG091 reports this.
 - Plan 05 M1 security: `--output` refuses `.git` by its name, not its short name on Windows (`GIT~1`). The person who runs the tool gives this path.
