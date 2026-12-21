@@ -20,6 +20,7 @@
     <Compile Include="TestStepTests.fs" />
     <Compile Include="BaselineTests.fs" />
     <Compile Include="NugetAuditTests.fs" />
+    <Compile Include="FSharpAnalyzersTests.fs" />
     <Compile Include="CommandTests.fs" />
     <Compile Include="DocsTests.fs" />
     <Compile Include="GateFilesTests.fs" />

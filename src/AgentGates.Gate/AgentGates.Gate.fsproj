@@ -32,6 +32,7 @@
     <Compile Include="DiffCoverage.fs" />
     <Compile Include="TestStep.fs" />
     <Compile Include="NugetAuditStep.fs" />
+    <Compile Include="FSharpAnalyzersStep.fs" />
     <Compile Include="Baseline.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Explain.fs" />

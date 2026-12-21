@@ -7,18 +7,34 @@ open AgentGates.Core
 open AgentGates.Core.Process
 
 /// A tool that `dotnet <Command>` runs.
-type Tool = { Command: string; Package: string }
+type Tool =
+    {
+        Command: string
+        Package: string
+        /// The option that only shows something.
+        Probe: string
+    }
 
 let changeGuard =
     {
         Command = "change-guard"
         Package = "AgentGates.ChangeGuard"
+        Probe = "--version"
     }
 
 let fantomas =
     {
         Command = "fantomas"
         Package = "fantomas"
+        Probe = "--version"
+    }
+
+let fsharpAnalyzers =
+    {
+        Command = "fsharp-analyzers"
+        Package = "fsharp-analyzers"
+        // It has no option for its version.
+        Probe = "--help"
     }
 
 /// Whether a tool can be used.
@@ -46,7 +62,7 @@ let find (root: string) (tool: Tool) : Async<State> =
     async {
         let! result =
             Process.run
-                { Process.spec "dotnet" [ tool.Command; "--version" ] root with
+                { Process.spec "dotnet" [ tool.Command; tool.Probe ] root with
                     Timeout = TimeSpan.FromMinutes 1.0
                 }
 
@@ -57,5 +73,5 @@ let find (root: string) (tool: Tool) : Async<State> =
             | Ok result when (result.StdOut + result.StdErr).Contains("dotnet tool restore", StringComparison.Ordinal) ->
                 Missing [ "dotnet tool restore" ]
             | Ok result when Step.isMissingTool tool.Command result -> Missing(installCommands root tool)
-            | Ok result -> Broken $"`dotnet {tool.Command} --version` ended with exit code {result.ExitCode}"
+            | Ok result -> Broken $"`dotnet {tool.Command} {tool.Probe}` ended with exit code {result.ExitCode}"
     }

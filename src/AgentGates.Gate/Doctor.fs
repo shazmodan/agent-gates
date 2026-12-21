@@ -91,6 +91,37 @@ let run
                 else
                     async.Return []
 
+            let analyzers =
+                config.Steps
+                |> List.choose (fun step ->
+                    match step.Work with
+                    | Builtin(FSharpAnalyzers analyzers) -> Some analyzers.Paths
+                    | Builtin _
+                    | Command _ -> None)
+
+            let! analyzers =
+                if analyzers.IsEmpty then
+                    async.Return []
+                else
+                    async {
+                        let! state = find Tools.fsharpAnalyzers
+
+                        let! found =
+                            analyzers
+                            |> List.map (FSharpAnalyzersStep.findAnalyzers root)
+                            |> Async.Sequential
+
+                        return
+                            describe "fsharp-analyzers" state
+                            :: [
+                                for result in found do
+                                    match result with
+                                    | Ok _ -> Good "the analyzers for F# are there"
+                                    | Error reason ->
+                                        Problem(reason, "add the package to a project, and run `dotnet restore`")
+                            ]
+                    }
+
             return
                 general
                 @ [
@@ -102,6 +133,7 @@ let run
                     | state -> describe "change-guard" state
 
                     yield! fantomas
+                    yield! analyzers
 
                     for step in config.Steps do
                         match step.Work with

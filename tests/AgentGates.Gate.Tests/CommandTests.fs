@@ -20,6 +20,7 @@ let private gateWith summary (repo: FixtureRepo) (args: string list) =
         {
             CacheDirectory = Ok cache
             StepSummary = summary
+            Analyzers = FSharpAnalyzersStep.installed
         }
 
     try

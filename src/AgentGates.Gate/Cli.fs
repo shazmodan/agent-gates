@@ -164,6 +164,8 @@ type private Plan =
         RefreshBaseline: bool
         /// What the check of the gate's own files says, from before the steps.
         GateFiles: StepResult option
+        /// The program and first arguments that run the analyzers for F#.
+        Analyzers: string * string list
     }
 
     member plan.Root = Git.repoRoot plan.Repo
@@ -221,6 +223,8 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
     | Builtin Test -> runTests plan coverages step
     | Builtin DiffCoverage -> async.Return(runDiffCoverage plan coverages step)
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Root plan.Config.Solution step
+    | Builtin(FSharpAnalyzers analyzers) ->
+        FSharpAnalyzersStep.run plan.Analyzers plan.Root plan.Root plan.Config.Solution analyzers step
 
 /// Runs a step in the working tree of the base.
 let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
@@ -231,6 +235,8 @@ let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<Ste
     | Builtin Build -> BuildStep.run root plan.Config.Solution step
     | Builtin Builtin.Format -> FormatStep.run tree plan.Config.Solution step
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed root plan.Config.Solution step
+    | Builtin(FSharpAnalyzers analyzers) ->
+        FSharpAnalyzersStep.run plan.Analyzers plan.Root root plan.Config.Solution analyzers step
     | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])
 
 type private Baselines = Map<string, Baseline.StepBaseline>
@@ -291,7 +297,8 @@ let private describeClassification (plan: Plan) (baselines: Baselines option) : 
                 match step.Work with
                 | Command command -> command.Sarif.IsSome
                 | Builtin Build
-                | Builtin Builtin.Format -> true
+                | Builtin Builtin.Format
+                | Builtin(FSharpAnalyzers _) -> true
                 | Builtin _ -> false)
             |> List.map _.Id
             |> List.filter (isCompared >> not)
@@ -310,8 +317,19 @@ let private resolveOutput root path =
     OutputFile.resolve root path
     |> Result.mapError (fun reason -> $"{path} {reason}")
 
+/// What the tool gets from the system that it runs on.
+type Host =
+    {
+        /// The directory for the results of the base.
+        CacheDirectory: Result<string, string>
+        /// The file for the summary of a GitHub workflow.
+        StepSummary: string option
+        /// The program and first arguments that run the analyzers for F#.
+        Analyzers: string * string list
+    }
+
 /// Checks everything before a step runs.
-let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async<Result<Plan, string>> =
+let private makePlan (host: Host) (directory: string) (args: ParseResults<Arguments>) : Async<Result<Plan, string>> =
     async {
         let mode = if args.Contains Full then Mode.Full else Mode.Fast
         let maxFindings = args.GetResult(Max_Findings, 50)
@@ -380,6 +398,7 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
                                 UseBaseline = not (args.Contains No_Baseline)
                                 RefreshBaseline = args.Contains Refresh_Baseline
                                 GateFiles = gateFiles
+                                Analyzers = host.Analyzers
                             })
     }
 
@@ -470,15 +489,6 @@ let private runSteps
                     out.Write rendered
                     Ok())
             |> Result.map (fun () -> if Report.passes report then 0 else 1)
-    }
-
-/// What the tool gets from the system that it runs on.
-type Host =
-    {
-        /// The directory for the results of the base.
-        CacheDirectory: Result<string, string>
-        /// The file for the summary of a GitHub workflow.
-        StepSummary: string option
     }
 
 /// Runs a command that is not the gate itself.
@@ -581,7 +591,7 @@ let runWith
                             return Error "init, explain and doctor take no options of a run"
                     else
 
-                        match! makePlan directory args with
+                        match! makePlan host directory args with
                         | Error message -> return Error message
                         | Ok plan ->
                             match OutputDirectory.lockFor plan.Root with
@@ -612,6 +622,7 @@ let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err
                 | null
                 | "" -> None
                 | path -> Some path
+            Analyzers = FSharpAnalyzersStep.installed
         }
 
     runWith host directory cancel out err argv

@@ -1,5 +1,22 @@
 # Decisions
 
+## ADR-023 — Analyzers for F# in the gate (2026-12-21)
+Context: plan 02 M6. The behaviour of `fsharp-analyzers` 0.43.1 was tried with FSharp.CognitiveComplexity.Analyzers 0.0.0-alpha.0.5, which is not on nuget.org.
+Decision:
+- **One run for all projects**, with one SARIF file, not one for each project as the plan says: starting the tool takes most of the time. A finding in a file that several projects have counts once.
+- **When a result counts.** The SARIF has to say `executionSuccessful: true`. It says `false` when a project does not compile (the tool ends with 0) and when an analyzer crashed (it ends with -4, or with -2 when another analyzer gave an error, which hides the crash). A result that the tool could not write is empty and says `true`, and the tool can end with 0; it logs that as its own error, so a line of its log with `error:` fails the step. Another exit code than 0 needs an error in the result. All of this was tried with an analyzer that crashes and one that gives an error without a place.
+- A message of FCC001 to FCC004 that is not known fails the step: a worse value would not be seen.
+- It reads the `Debug` build of C# projects, which is what the step `build` makes. So the step should depend on it, as `gate init` writes it.
+- `analyzers` in `gate.json` is a list of directories, from the top of the repository or in `{nuget}/`, the global packages directory that `dotnet nuget locals` names. A full path is refused: it is only right on one computer. The base is judged by the same analyzers as the change; the tool itself comes from the manifest of each.
+- Messages of FCC001 to FCC004 give `metric.value`, `metric.direction` and `metric.subject`. The fingerprint has the subject, the name of the function, instead of the message, because the message has the parts that cost most, which change with the value. Findings of other analyzers pass as they are.
+- **Functions with the same name in a file** (in two modules, or values without a name) cannot be told apart, as other equal findings (ADR-020): the worst is compared with the worst. When one gets better and the other gets as bad, nothing is new. The message has only the name, and its format is a contract, so the repair is a longer name there (follow-up). Failing for such files would be wrong for overloads, which are common.
+- What is remembered of the base depends on the content of the analyzers, also for a package: one can be built again with the same version.
+- FCC001 to FCC004 have documents in `docs/gate-rules`, because the tool describes no rules in its SARIF.
+- A project has tests when its file refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`. A change can do that to a project to hide it; a person sees it in the diff.
+- `fcc.json` is one of the files of GATE003: it has the limits.
+- The tests use a program that stands in for the tool, with its exit codes and SARIF. The real one was run by hand on 2026-12-21: a function from 9 to 14 was one regression "was 9 on the base". A test with it needs the package on nuget.org.
+Consequences: a comment `// fsharpanalyzer: ignore-line` silences an analyzer, and nothing reports it yet (follow-up for change-guard). Deviation from plan: yes (one run for all projects; the stand-in).
+
 ## ADR-022 — Agents and the gate on itself (2026-12-21)
 Context: plan 05 M6. The hooks of Claude Code were read at https://code.claude.com/docs/en/hooks on 2026-12-21.
 Decision:

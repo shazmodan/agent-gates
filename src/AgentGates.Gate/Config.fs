@@ -11,6 +11,15 @@ type Mode =
     | Fast
     | Full
 
+/// What the step for analyzers of F# uses.
+type Analyzers =
+    {
+        /// Directories with analyzers, from the top of the repository or with `{nuget}`.
+        Paths: string list
+        /// Whether projects with tests are looked at too.
+        IncludeTests: bool
+    }
+
 /// The steps that the tool knows.
 type Builtin =
     | Build
@@ -19,6 +28,7 @@ type Builtin =
     | DiffCoverage
     | ChangeGuard
     | NugetAudit
+    | FSharpAnalyzers of Analyzers
 
 /// A program that the repository brings along.
 type Command =
@@ -88,7 +98,11 @@ let builtins: (string * Builtin) list =
         "diff-coverage", DiffCoverage
         "change-guard", ChangeGuard
         "nuget-audit", NugetAudit
+        "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
     ]
+
+/// Stands for the directory where NuGet keeps the packages of the user, at the start of a path to analyzers.
+let nugetPlaceholder = "{nuget}"
 
 let private outPlaceholder = "{out}"
 
@@ -113,6 +127,8 @@ module internal Properties =
             "threshold"
             "produces"
             "baseline"
+            "analyzers"
+            "includeTests"
         ]
 
     let policy = [ "failOn"; "newCode"; "legacy" ]
@@ -180,7 +196,8 @@ let private checkBuiltinArgs (reader: Config.Reader) place (builtin: Builtin) (a
     match builtin, args with
     | ChangeGuard, _ -> checkScopes args
     | _, [] -> ()
-    | (Build | Format | Test | DiffCoverage | NugetAudit), _ :: _ -> reader.Fail place "this builtin takes no arguments"
+    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _), _ :: _ ->
+        reader.Fail place "this builtin takes no arguments"
 
 let private readFlag (reader: Config.Reader) place (element: JsonElement) =
     match element.ValueKind with
@@ -230,6 +247,24 @@ let private readProduced (reader: Config.Reader) place element =
 
     if text <> "" && not isInside then
         reader.Fail place $"'{text}' must be a file in {start}, with names that every system accepts"
+
+    text
+
+/// A directory with analyzers. A full path would only be right on one computer.
+let private readAnalyzers (reader: Config.Reader) (place: string, element: JsonElement) =
+    let text = reader.Text place element
+    let start = nugetPlaceholder + "/"
+
+    let names =
+        if text.StartsWith(start, StringComparison.Ordinal) then
+            text.Substring start.Length
+        else
+            text
+
+    if text <> "" && not (names.Split '/' |> Array.forall isPlainName) then
+        reader.Fail
+            place
+            $"'{text}' must be a directory from the top of the repository, or in {start}, with names that every system accepts"
 
     text
 
@@ -287,6 +322,21 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
 
     if work <> Builtin DiffCoverage then
         onlyFor "the builtin 'diff-coverage'" [ "threshold" ]
+
+    let work =
+        match work with
+        | Builtin(FSharpAnalyzers _) ->
+            Builtin(
+                FSharpAnalyzers
+                    {
+                        Paths = list "analyzers" (readAnalyzers reader) |> Option.defaultValue []
+                        IncludeTests = optional "includeTests" (readFlag reader) |> Option.defaultValue false
+                    }
+            )
+        | Builtin _
+        | Command _ ->
+            onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
+            work
 
     let args = list "args" (readArgument reader) |> Option.defaultValue []
 

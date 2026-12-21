@@ -1,5 +1,5 @@
-/// The rules of the gate itself. Their documents, `docs/gate-rules/*.md`, are part of the tool, and the hints in
-/// the reports come from them.
+/// The rules of the gate itself, and those that it measures. Their documents,
+/// `docs/gate-rules/*.md`, are part of the tool, and the hints in the reports come from them.
 module AgentGates.Gate.Hints
 
 open System
@@ -19,6 +19,11 @@ let ids: string list =
         "GATE031"
         "GATE040"
         "GATE041"
+        // Of the analyzers of FSharp.CognitiveComplexity, which describe no rules in their results.
+        "FCC001"
+        "FCC002"
+        "FCC003"
+        "FCC004"
     ]
 
 /// The document of a rule. The case of the ID does not matter.

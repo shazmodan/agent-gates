@@ -14,6 +14,7 @@ type Detected =
     {
         Solution: string
         HasFSharp: bool
+        HasFSharpProject: bool
         HasTests: bool
         /// A test project collects coverage.
         HasCoverage: bool
@@ -87,6 +88,7 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                     {
                         Solution = solution
                         HasFSharp = files |> List.exists (hasExtension [ ".fs"; ".fsi"; ".fsx" ])
+                        HasFSharpProject = files |> List.exists (hasExtension [ ".fsproj" ])
                         HasTests = isUsed tests
                         HasCoverage = isUsed tests && isUsed coverage
                         Since =
@@ -96,8 +98,8 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                     })
     }
 
-/// The text of `gate.json`, with the steps that can run.
-let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) : string =
+/// The text of `gate.json`, with the steps that can run. `analyzers` is the directory of those for F#.
+let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) (analyzers: string option) : string =
     use stream = new MemoryStream()
 
     (use writer =
@@ -111,10 +113,11 @@ let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) : string
          values |> List.iter writer.WriteStringValue
          writer.WriteEndArray()
 
-     let step (id: string) modes dependsOn =
+     let stepWith (id: string) modes dependsOn more =
          writer.WriteStartObject()
          writer.WriteString("id", id)
          writer.WriteString("builtin", id)
+         more ()
          list "modes" modes
 
          if not (List.isEmpty dependsOn) then
@@ -122,6 +125,7 @@ let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) : string
 
          writer.WriteEndObject()
 
+     let step id modes dependsOn = stepWith id modes dependsOn ignore
      let always, whenDone = [ "fast"; "full" ], [ "full" ]
      writer.WriteStartObject()
 
@@ -146,6 +150,9 @@ let write (detected: Detected) (hasChangeGuard: bool) (hasFormat: bool) : string
 
      if detected.HasCoverage then
          step "diff-coverage" whenDone [ "test" ]
+
+     analyzers
+     |> Option.iter (fun path -> stepWith "fsharp-analyzers" whenDone [ "build" ] (fun () -> list "analyzers" [ path ]))
 
      step "nuget-audit" whenDone [ "build" ]
      writer.WriteEndArray()
@@ -195,8 +202,10 @@ let private writeConfig (root: string) (force: bool) (text: string) : Result<uni
         stream.Write(Encoding.UTF8.GetBytes text)
         Ok()
 
-/// Writes the files, and tells what to do next. `find` looks for a tool.
-let run
+/// Writes the files, and tells what to do next. `find` looks for a tool, and `findAnalyzers` for the directory of
+/// analyzers for F#.
+let runWith
+    (findAnalyzers: string -> Async<string option>)
     (find: Tools.Tool -> Async<Tools.State>)
     (repo: Git.Repo)
     (solution: string option)
@@ -220,8 +229,20 @@ let run
                     else
                         async.Return Tools.Available
 
+                let! analyzers =
+                    if detected.HasFSharpProject then
+                        async {
+                            match! find Tools.fsharpAnalyzers with
+                            | Tools.Available ->
+                                let! path = findAnalyzers root
+                                return Tools.Available, path
+                            | state -> return state, None
+                        }
+                    else
+                        async.Return(Tools.Available, None)
+
                 let text =
-                    write detected (changeGuard = Tools.Available) (fantomas = Tools.Available)
+                    write detected (changeGuard = Tools.Available) (fantomas = Tools.Available) (snd analyzers)
 
                 // A path can have something that the configuration does not allow.
                 match parse text with
@@ -258,6 +279,10 @@ let run
 
                                 yield! missing "change-guard" changeGuard
                                 yield! missing "format" fantomas
+                                yield! missing "fsharp-analyzers" (fst analyzers)
+
+                                if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
+                                    $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`."
 
                                 if not detected.HasTests then
                                     "There is no step for tests, because no project refers to Microsoft.NET.Test.Sdk."
@@ -267,3 +292,7 @@ let run
                                 $"Look at {defaultName} and commit it. The gate reports a change of it until it is on the main branch (`dotnet gate explain GATE003`)."
                             ])
     }
+
+/// Writes the files, with the analyzers for F# that are in the packages of the user.
+let run (find: Tools.Tool -> Async<Tools.State>) =
+    runWith FSharpAnalyzersStep.findPackage find
