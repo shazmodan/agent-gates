@@ -98,6 +98,36 @@ let tests =
 
                 Expect.equal (collect [ a; b ]) (Map [ "A.cs", Map [ 1, true; 2, true; 3, false; 4, true ] ]) "lines"
 
+            testCase "the coverage of all test steps counts"
+            <| fun () ->
+                let step: Config.Step =
+                    {
+                        Id = "cover"
+                        Work = Config.Builtin Config.DiffCoverage
+                        Args = []
+                        Modes = Set.empty
+                        DependsOn = []
+                        Timeout = TimeSpan.FromMinutes 1.0
+                        Threshold = None
+                    }
+
+                let run coverages =
+                    TestStep.diffCoverage
+                        (changes [ modified "A.cs" [ 1..3 ]; modified "B.cs" [ 1 ] ])
+                        100
+                        coverages
+                        step
+
+                let a = Map [ "A.cs", Map [ 1, true; 2, false ] ]
+                let b = Map [ "A.cs", Map [ 1, false; 2, true; 3, true ]; "B.cs", Map [ 1, true ] ]
+                Expect.isEmpty (run [ Ok a; Ok b ]).Findings "each line is in one of them"
+                Expect.isNonEmpty (run [ Ok a ]).Findings "not in the first"
+
+                for coverages in [ []; [ Ok b; Error "no" ]; [ Error "no"; Ok b ] ] do
+                    match (run coverages).Outcome with
+                    | Step.Failed _ -> ()
+                    | other -> failtest $"{other}"
+
             testCase "what is no report is an error"
             <| fun () ->
                 for text in

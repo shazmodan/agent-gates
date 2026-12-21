@@ -91,6 +91,29 @@ let tests =
     <| testList
         "Test step"
         [
+            testCase "a report that names too many other directories is an error, not one without the changed file"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "src/A.cs", "a" ]
+
+                let write decoys =
+                    let classes =
+                        [
+                            for i in 1..decoys do
+                                $"/x{i}/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z/B.cs"
+
+                            repo.FullPath "src/A.cs"
+                        ]
+                        |> List.map (fun file ->
+                            $"<class filename=\"{file}\"><lines><line number=\"1\" hits=\"0\" /></lines></class>")
+                        |> String.concat ""
+
+                    repo.Write(".gate/run/test/a/coverage.cobertura.xml", $"<coverage>{classes}</coverage>")
+                    let results = TestStep.readResults repo.Root "test" (fun _ -> true)
+                    (Expect.wantOk results "the results").Coverage
+
+                Expect.equal (write 1) (Ok(Map [ "src/A.cs", Map [ 1, false ] ])) "found"
+                Expect.stringContains (Expect.wantError (write 5000) "refused") "takes too long" "why"
+
             testCase "a test that fails and lines that no test runs"
             <| fun () ->
                 use repo = fixture ()

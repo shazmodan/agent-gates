@@ -18,7 +18,7 @@ let private maxOutput = 20 * 1024 * 1024
 /// Longest message of a test that is kept.
 let private maxMessage = 1000
 
-/// Most bytes of all results and reports of a run.
+/// Most characters of all results and reports of a run.
 let private maxTotal = 500L * 1024L * 1024L
 
 let private rule: Sarif.ReadRule =
@@ -83,13 +83,17 @@ let toFindings (place: string -> string option) (failures: TestResults.Failure l
     |> List.distinct
 
 /// What the files of a run say.
-type private Results =
+type internal Results =
     {
         Runs: TestResults.TestRun list
         Coverage: Result<DiffCoverage.Coverage, string>
     }
 
-let private readResults (root: string) (id: string) (place: string -> string option) isChanged =
+/// Reads what the tests left in the directory of a step. Coverage is kept for files for which `isChanged` is true.
+let internal readResults (root: string) (id: string) (isChanged: string -> bool) : Result<Results, string> =
+    // Not the one for the failed tests: what a report names must not use up what they need.
+    let places = SarifInput.Places root
+
     let isTrx (path: string) =
         path.EndsWith(".trx", StringComparison.OrdinalIgnoreCase)
 
@@ -120,19 +124,33 @@ let private readResults (root: string) (id: string) (place: string -> string opt
     OutputDirectory.listResults root id
     |> Result.bind (fun files ->
         readAll (files |> List.filter isTrx) TestResults.parse
+        |> Result.bind (fun runs ->
+            if (runs |> List.sumBy _.Failures.Length) > SarifInput.maxFindings then
+                Error $"more than {SarifInput.maxFindings} tests failed"
+            else
+                Ok runs)
         |> Result.map (fun runs ->
             {
                 Runs = runs
                 Coverage =
                     let existing path =
-                        place path |> Option.filter (fun file -> File.Exists(Path.Combine(root, file)))
+                        places.Find path
+                        |> Option.filter (fun file -> File.Exists(Path.Combine(root, file)))
 
                     let collector = DiffCoverage.Collector(existing, isChanged)
 
                     match files |> List.filter isReport with
                     | [] ->
                         Error "the tests wrote no coverage; add the package coverlet.collector to the test projects"
-                    | reports -> readAll reports collector.Add |> Result.map (fun _ -> collector.Result)
+                    | reports ->
+                        readAll reports collector.Add
+                        |> Result.bind (fun _ ->
+                            // Changed files that were not found would look like files without data.
+                            if places.Exceeded then
+                                Error
+                                    "looking for the files of the coverage takes too long: it names too many or too deep directories"
+                            else
+                                Ok collector.Result)
             }))
 
 /// Runs the tests of the solution, or of what `dotnet test` finds at the top of the repository. `isBuilt` says that
@@ -196,7 +214,7 @@ let run
             let read =
                 match outcome with
                 | Error e -> Error(Process.describe e)
-                | Ok _ -> readResults root step.Id places.Find (coverageOf |> Option.defaultValue (fun _ -> false))
+                | Ok _ -> readResults root step.Id (coverageOf |> Option.defaultValue (fun _ -> false))
 
             // They are of no use later, and have the name of the user and the computer.
             OutputDirectory.forStep root step.Id |> ignore
@@ -234,20 +252,29 @@ let run
                     results.Coverage
     }
 
-/// The step for the coverage of the changed lines. `coverage` is that of the tests of this run, if they ran.
+/// The step for the coverage of the changed lines. `coverages` has that of each test step of this run on which it
+/// depends.
 let diffCoverage
     (changes: Classify.Changes)
     (threshold: int)
-    (coverage: Result<DiffCoverage.Coverage, string> option)
+    (coverages: Result<DiffCoverage.Coverage, string> list)
     (step: Step)
     : StepResult =
     let redact = Redact.forThisProcess ()
 
+    let coverage =
+        (Ok Map.empty, coverages)
+        ||> List.fold (fun state next ->
+            match state, next with
+            | Error reason, _
+            | _, Error reason -> Error reason
+            | Ok a, Ok b -> Ok(DiffCoverage.merge a b))
+
     match coverage with
-    | None ->
+    | Ok _ when coverages.IsEmpty ->
         failed step.Id "it needs the coverage of a step with the builtin 'test' in its 'dependsOn', in the same run" []
-    | Some(Error reason) -> failed step.Id reason [] |> redactResult redact
-    | Some(Ok coverage) ->
+    | Error reason -> failed step.Id reason [] |> redactResult redact
+    | Ok coverage ->
         {
             Id = step.Id
             Outcome = Finished

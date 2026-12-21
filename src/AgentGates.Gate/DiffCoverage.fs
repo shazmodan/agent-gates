@@ -10,6 +10,18 @@ open AgentGates.Gate.Classify
 /// The lines of files that can be covered, and whether a test ran them.
 type Coverage = Map<string, Map<int, bool>>
 
+/// The coverage of two runs of tests. A line is covered when it is in one of them.
+let merge (a: Coverage) (b: Coverage) : Coverage =
+    let union combine a b =
+        (a, b)
+        ||> Map.fold (fun all key value ->
+            all
+            |> Map.change key (function
+                | Some other -> Some(combine other value)
+                | None -> Some value))
+
+    union (union (||)) a b
+
 /// The places that a file name in a Cobertura report can mean: it is a full path, or starts at one of the sources.
 let candidates (sources: string list) (file: string) : string list =
     let file = file.Replace('\\', '/')

@@ -117,6 +117,10 @@ let commandTests =
                         Path.Combine(Path.GetTempPath(), "A.cs")
                         "../A.cs"
                         "src/../src/A.cs"
+                        // The top of the repository in builds that are the same everywhere.
+                        "/_/src/A.cs"
+                        "/_/src/Missing.cs"
+                        "/_/../A.cs"
                     ]
 
                 repo.Write("result.json", sarifOf (places |> List.mapi (fun i path -> finding path (i + 1))))
@@ -126,10 +130,19 @@ let commandTests =
                 Expect.equal
                     (result.Findings
                      |> List.map (fun f -> f.Location |> Option.map (fun l -> l.Path, l.StartLine)))
-                    [ Some("src/A.cs", 1); Some("src/A.cs", 2); None; None; Some("src/A.cs", 5) ]
+                    [
+                        Some("src/A.cs", 1)
+                        Some("src/A.cs", 2)
+                        None
+                        None
+                        Some("src/A.cs", 5)
+                        Some("src/A.cs", 6)
+                        None
+                        None
+                    ]
                     "places"
 
-                Expect.equal result.Unplaced 2 "those outside are counted"
+                Expect.equal result.Unplaced 4 "those outside are counted"
 
                 Expect.equal (result.Rules |> List.map _.HelpText) [ Some "Move it." ] "hints"
                 let prints = result.Findings |> List.map _.Fingerprint

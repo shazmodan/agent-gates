@@ -5,14 +5,14 @@ Context: spike T3.1, with the SDKs 8.0.112 and 10.0.405, xunit 2.9.3, Expecto 10
 Decision:
 - `dotnet test --no-build` only when a builtin `build` step on which the step depends is part of the run. Otherwise, as with `--only test`, `dotnet test` builds: the tests could be those of an older state.
 - **The exit code decides.** 0 without a test that ran fails the step, as does 1 without a failed test (a crash, or a build that failed) and every other code. Every outcome in a TRX file that is not known to be harmless is a failure.
-- `GATE020` is an error for each failed test, always new. Its place is the first one of the stack trace that is in the repository; `/_/` is the top of the repository in builds that are the same everywhere (`ContinuousIntegrationBuild`).
+- `GATE020` is an error for each failed test, always new. Its place is the first one of the stack trace that is in the repository; `/_/` is the top of the repository in builds that are the same everywhere (`ContinuousIntegrationBuild`). This holds for the results of every tool, when the file exists.
 - Microsoft.Testing.Platform is known by `test.runner` in the `global.json` at the top, and fails the step. Projects that use it in another way write no TRX file; that fails the step too, unless other projects have results.
 - Coverage is only collected when a `diff-coverage` step of the run depends on the test step. The test step reads the reports, and gives them to that step in memory: a report of an earlier run is never used, so `--only diff-coverage` fails. No report at all fails it too.
-- A line is covered when one report says so, for any framework or test project. A file name that can mean two files of the repository fails the step.
+- A line is covered when one report says so, for any framework test project or test step. A file name that can mean two files of the repository fails the step, and so does a report that names more places outside of the repository than are looked at (ADR-016): a changed file that is not found would look like one without data.
 - `GATE030` is one error when fewer than `threshold` percent (or `policy.newCode.diffCoverage`) of the added lines in the reports are covered. It is counted with whole numbers and shown rounded down, so 79.96 % is not shown as 80 %. No added line in a report is enough.
 - `GATE031` is a note for each changed source file that is in no report. Coverlet leaves out test projects, so changed tests are always among them.
 - Results are deleted after reading; they name the user and the computer. They may have 100 MB each, 500 MB together, 20,000 files and 100 elements in each other: reading 100,000 took two minutes.
-Consequences: what is excluded from coverage (`[ExcludeFromCodeCoverage]`, run settings, a test project without the collector) lowers what is checked, and only the last one leaves a note. Deviation from plan: no.
+Consequences: what is excluded from coverage (`[ExcludeFromCodeCoverage]`, run settings, a test project without the collector) lowers what is checked, and only the last one leaves a note. The results are as honest as the tests: these can write what they want into the directory with the results. Deviation from plan: no.
 
 ## ADR-018 — How the format and change-guard steps work (2026-12-20)
 Context: plan 05 M2 names the tools. Their behaviour was tried with SDK 10.0.405 and Fantomas 8.1.3.

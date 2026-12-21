@@ -164,9 +164,10 @@ let private runTests (plan: Plan) (coverages: Coverages) (step: Step) : Async<St
     }
 
 let private runDiffCoverage (plan: Plan) (coverages: Coverages) (step: Step) : StepResult =
-    let coverage =
+    let found =
         step.DependsOn
-        |> List.tryPick (fun id ->
+        |> List.distinct
+        |> List.choose (fun id ->
             match coverages.TryGetValue id with
             | true, coverage -> Some coverage
             | _ -> None)
@@ -174,7 +175,7 @@ let private runDiffCoverage (plan: Plan) (coverages: Coverages) (step: Step) : S
     let threshold =
         step.Threshold |> Option.defaultValue plan.Config.Policy.DiffCoverage
 
-    TestStep.diffCoverage plan.Changes threshold coverage step
+    TestStep.diffCoverage plan.Changes threshold found step
 
 let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<StepResult> =
     match step.Work with
