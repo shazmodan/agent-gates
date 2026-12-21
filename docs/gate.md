@@ -125,6 +125,7 @@ dotnet tool install Floorplan --source <that directory>
 - What breaks a rule of `floorplan.json` (FP010, FP013) fails the gate, unless the base breaks it too. The rules are those of the change, for both, from the directory of the solution or else from the top of the repository.
 - Other changes of the architecture, such as a module that got an effect (FP001), are warnings. They only fail the gate with `policy.failOn` set to `warning`.
 - A module that breaks the rule for pure modules already fails again when it gets a new kind of effect. That is decided by the file, so another module in the same file counts too. More of the same kind of effect is not reported.
+- A model has at most 100 MB. The step fails when that of the solution is larger.
 - Without the base (`--no-baseline`, or a base that cannot be built), only broken rules (FP010, FP013) in changed files are reported, by the first file of a module. The other rules need two models and find nothing.
 - Floorplan builds the solution itself. The step fails when that build fails, because the tool would go on with the output of an earlier one.
 - A change of `floorplan.json` is [GATE003](gate-rules/GATE003.md). So is a change of the files with effect rules that it names (`catalogs`), and a link to one.

@@ -183,7 +183,8 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
 
                 // A change of what the link leads to would not be seen.
                 let linked =
-                    catalogs
+                    (known |> List.filter isGuarded) @ catalogs
+                    |> List.distinct
                     |> List.filter (fun path ->
                         let full = Path.GetFullPath(Path.Combine(root, path))
                         File.Exists full && not (comparison.Equals(Paths.canonicalRoot full, full)))
@@ -195,7 +196,8 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
                        |> List.map (findingFor "git ignores this file, which decides what the gate runs"))
                     @ (linked
                        |> List.map (
-                           findingFor "a link leads to these rules of Floorplan, so changes of them are not seen"
+                           findingFor
+                               "this file, which decides what the gate runs, is a link, so changes of its text are not seen"
                        ))
 
                 if findings.IsEmpty then

@@ -189,6 +189,16 @@ let tests =
                 repo.Write("app/hidden.json", "{}")
                 Expect.equal (touched repo |> List.sort) [ "app/hidden.json"; "app/rules/ours.json" ] "ignored by git"
 
+            testCase "a file of the gate that is a link"
+            <| fun () ->
+                // Windows needs a right for it that not everybody has.
+                if not (System.OperatingSystem.IsWindows()) then
+                    use repo = FixtureRepo.CreateFrom [ "rules.json", "{}" ]
+                    File.CreateSymbolicLink(repo.FullPath "floorplan.json", "rules.json") |> ignore
+                    git repo [ "add"; "-A" ]
+                    git repo [ "commit"; "-q"; "-m"; "link" ]
+                    Expect.equal (touched repo) [ "floorplan.json" ] "its text is in another file"
+
             testCase "an ignored file that differs in case from a tracked one"
             <| fun () ->
                 // Where that is one file, there is nothing to report.

@@ -384,7 +384,12 @@ let private worktreeTests =
                         new FileStream(file "*.model.json", FileMode.Open, FileAccess.ReadWrite, FileShare.None)
 
                     let result, model, _ = runWith (Some "[6]") true
-                    Expect.equal (result, model) (Ok [], Some "[6]") "this run has it")
+                    Expect.equal (result, model) (Ok [], Some "[6]") "this run has it"
+
+                    Expect.equal
+                        (Directory.GetFiles(Path.Combine(directory, "baselines"))).Length
+                        2
+                        "nothing unfinished is left")
 
             testCase "a run that is cancelled leaves no working tree"
             <| fun () ->

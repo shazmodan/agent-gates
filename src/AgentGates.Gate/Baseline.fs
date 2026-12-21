@@ -201,8 +201,13 @@ let private writeText (file: string) (text: string) =
         if int64 (Encoding.UTF8.GetByteCount text) <= SarifInput.maxSize then
             // Another run can read it at any time.
             let unfinished = $"{file}.{Guid.NewGuid():N}"
-            File.WriteAllText(unfinished, text)
-            File.Move(unfinished, file, true)
+
+            try
+                File.WriteAllText(unfinished, text)
+                File.Move(unfinished, file, true)
+            finally
+                // Nothing when it was moved.
+                File.Delete unfinished
     with
     | :? IOException
     | :? UnauthorizedAccessException -> ()
