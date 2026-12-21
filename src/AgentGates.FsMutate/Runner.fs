@@ -108,7 +108,7 @@ let private reachedBy kind (directory: string) (project: Projects.TestProject) :
                     for line in File.ReadAllLines file do
                         match Int32.TryParse line with
                         | true, id -> id
-                        | _ -> ()
+                        | false, _ -> ()
             ]
             |> Set.ofList
     }
