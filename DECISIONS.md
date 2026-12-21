@@ -4,13 +4,14 @@
 Context: plan 04 M6. A score below the threshold is a regression, with the survivors listed as regressions too.
 Decision:
 - Survivors fail the gate only together with the score. If each one failed it, the threshold would mean nothing, and some mutants cannot be noticed by any test. With a good score they are notes, which the report counts.
-- There is no baseline: the tool gets the merge-base of the gate with `--since`, so all that it finds is new. FSM003 has no line, so the step says itself that its findings are new, as that of change-guard does.
+- There is no baseline: the tool gets the merge-base of the gate with `--since`, so all that it finds is new. FSM003 has no line, so the step marks its findings as new (`FailOn`), as that of change-guard does.
 - `modes` may only be `full`, which is the default of this builtin. `args` are refused, because `--exclude` and `--mutators` decide what is checked.
 - `threshold` of the step comes before `policy.newCode.mutationScore`, as for `diff-coverage`.
 - A result that does not fit the exit code (1 only with FSM003) fails the step.
 - The hints are documents of the gate (`docs/gate-rules/FSM00x.md`), so that `--explain` works without the tool.
 - `gate init` does not write the step: which tests belong to which project is not known.
-Deviation from plan: no.
+- Accepted: a process that a test leaves behind could write another result, as in every step that runs code of the repository. A threshold of 0 is allowed, as for `diff-coverage`; setting it is GATE003.
+Deviation from plan: a clarification. The plan does not say what survivors are when the score is good enough.
 
 ## ADR-029 — Score and reports (2026-12-21)
 Context: plan 04 M4.

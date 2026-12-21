@@ -119,6 +119,7 @@ let private stepTests =
                             "crash", "fsmutate ended with exit code 2"
                             "nothing", "fsmutate gave no result"
                             "wrong-code", "does not fit its result"
+                            "wrong-result", "does not fit its result"
                         ] do
                         let code, output, _ = gate mode
                         Expect.equal (code, regressions output) (1, []) output

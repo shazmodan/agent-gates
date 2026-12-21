@@ -204,7 +204,7 @@ let main (args: string list) : int =
                 $"{{ \"version\": \"2.1.0\", \"runs\": [ {{ \"tool\": {{ \"driver\": {{ \"name\": \"fsmutate\" }} }}, \"results\": [ {results} ] }} ] }}"
             )
 
-            if mode = "low" then 1 else 0
+            if mode = "low" || mode = "wrong-result" then 1 else 0
     | [ "sleep" ] ->
         Thread.Sleep(TimeSpan.FromMinutes 2.0)
         0

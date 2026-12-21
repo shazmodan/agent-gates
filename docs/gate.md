@@ -152,7 +152,9 @@ The step `fsmutate` makes small changes in the added lines of an F# project, and
 
 - It takes minutes, so it only runs in the mode `full`. Set `timeoutSeconds` for a large change. Let it depend on the step with `test`: it needs tests that pass.
 - Below the threshold, the score ([FSM003](gate-rules/FSM003.md)) and every change that no test noticed ([FSM001](gate-rules/FSM001.md), [FSM002](gate-rules/FSM002.md)) are regressions. `--max-findings` limits how many are listed. With a score that is good enough, they are only counted as notes.
-- A change without anything that fsmutate can change has no score, and passes.
+- A change without anything that fsmutate can change has no score, and passes. Expressions on several lines are not changed, so a reviewer has to look at the tests of those.
+- It runs the tests with your environment, as the step `test` does.
+- The messages have the code that was changed. A secret in the code would be in the report too, unless it is also in a variable of the environment.
 - Use a step for each project, each with its own `id`.
 
 ## What counts as new
