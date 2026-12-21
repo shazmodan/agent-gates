@@ -959,7 +959,9 @@ let disguiseTests =
 
 [<Tests>]
 let sharedFileTests =
-    testList
+    // Alone, because it measures the memory of the whole process, which other tests use too.
+    testSequenced
+    <| testList
         "Still run: large shared files"
         [
             testCase "a large props file for many projects is bounded, and the answer is not certain"
