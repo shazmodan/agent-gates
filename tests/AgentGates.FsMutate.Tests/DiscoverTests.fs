@@ -286,13 +286,12 @@ let private general =
 
             // Alone, because the memory is that of the whole program.
             testSequenced
-            <| testCase "a line with very many operators takes little memory"
-            <| fun () ->
+            <| testCase "a line with very many operators takes little memory" (fun () ->
                 let sum = String.concat "+" (List.replicate 20_000 "1")
                 let before = System.GC.GetTotalAllocatedBytes()
                 Expect.equal (find Mutators.all [] $"module A\nlet a = {sum}\n").Length 19_999 "all of them"
                 // The texts of all expressions would be 800 MB.
-                Expect.isLessThan (System.GC.GetTotalAllocatedBytes() - before) 600_000_000L "bytes"
+                Expect.isLessThan (System.GC.GetTotalAllocatedBytes() - before) 600_000_000L "bytes")
 
             testCase "a run that is cancelled stops"
             <| fun () ->
