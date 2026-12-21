@@ -3,10 +3,11 @@
 ## ADR-022 — Agents and the gate on itself (2026-12-21)
 Context: plan 05 M6. The hooks of Claude Code were read at https://code.claude.com/docs/en/hooks on 2026-12-21.
 Decision:
-- The event is `Stop`. Exit code 2 keeps Claude going and gives it the standard error; every other code but 0 is an error that does not. So the hook turns 1 of the gate into 2, and 2 of the gate into 1: when the gate itself cannot run, Claude can rarely repair that. `Stop` has no `matcher`, and `timeout` is in seconds.
+- The event is `Stop`. Exit code 2 keeps Claude going and gives it the standard error; every other code but 0 is an error that does not. So the hook turns 1 of the gate (something got worse, or a step could not do its work) into 2, and 2 of the gate into 1: when the gate itself cannot run, Claude can rarely repair that. `Stop` has no `matcher`, and `timeout` is in seconds.
 - Claude Code ends a row of eight continuations itself, so the hook does not look at `stop_hook_active`.
+- The hook lets Claude stop when the gate could not run. It is help for the agent; the documents say that only CI together with a review counts, and which files need the review. The gate in CI comes from the manifest of the change, so it cannot guard that itself.
 - Tests take the snippets out of the documents: JSON is parsed, configurations are read by the gate, commands are parsed with its options, and the shell part of the hook runs with every exit code. The YAML is not parsed.
-- CI runs the gate on this repository as soon as `gate.json` is there. The file comes in a change of its own (branch `feature/gate-own-config`), which fails on purpose until a person has looked at it. A configuration with another name, given with `--config`, would get around that.
+- CI runs the gate on this repository as soon as `gate.json` is there. It has no step for change-guard, which CI runs from its own build before it. The file comes in a change of its own (branch `feature/gate-own-config`), which fails on purpose until a person has looked at it. A configuration with another name, given with `--config`, would get around that.
 Consequences: the acceptance "CI on the branch runs the gate on itself and passes", and the tag, wait for that change. Deviation from plan: no.
 
 ## ADR-021 — Hints, init, explain, doctor, package audit and markdown (2026-12-21)

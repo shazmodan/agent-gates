@@ -107,7 +107,7 @@ let tests =
                 Expect.equal args [ "--fast"; "--format"; "agent" ] "the command"
                 Expect.stringContains hookCommand.Value ">&2" "Claude gets the standard error"
 
-            testCase "the hook only keeps the agent going for regressions"
+            testCase "the hook only keeps the agent going when the gate fails"
             <| fun () ->
                 // Not on every Windows system.
                 match Process.resolveExecutable (Environment.GetEnvironmentVariable "PATH") "sh" with
@@ -119,6 +119,9 @@ let tests =
                                 "dotnet gate --fast --format agent",
                                 $"(echo report; exit {gate})"
                             )
+
+                        // Not the real one, which would build this repository.
+                        Expect.isFalse (command.Contains "dotnet gate") "replaced"
 
                         let result =
                             Process.run (Process.spec shell [ "-c"; command ] root)

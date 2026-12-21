@@ -75,6 +75,7 @@ let private withInstalled
     let feed = Path.Combine(temp, "feed")
     let work = Path.Combine(temp, "work")
     Directory.CreateDirectory work |> ignore
+    File.WriteAllText(Path.Combine(temp, "gitconfig"), "")
     // Isolate the package cache and the CLI home (which holds the tool resolver cache)
     // so a re-packed version is never served stale.
     let env =
@@ -88,6 +89,11 @@ let private withInstalled
             // On Windows the first command in a new CLI home adds that home's tools folder
             // to the PATH of the user's account, where it would stay after this test.
             "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false"
+            // Not the settings of the user, such as hooks and signing.
+            "GIT_CONFIG_NOSYSTEM", "1"
+            "GIT_CONFIG_GLOBAL", Path.Combine(temp, "gitconfig")
+            // Not the page of the workflow that runs this test. Empty is none.
+            "GITHUB_STEP_SUMMARY", ""
         ]
 
     try
