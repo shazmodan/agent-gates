@@ -126,6 +126,24 @@ let tests =
                 use json = JsonDocument.Parse(agent report)
                 Expect.equal (json.RootElement.GetProperty("result").GetString()) "fail" "result"
 
+            testCase "findings are only gone when the step could do its work"
+            <| fun () ->
+                let gone = finding "A1" Severity.Error "src/A.cs" 1 "gone"
+
+                let classesOf outcome =
+                    [
+                        { steps[0] with
+                            Findings = []
+                            Outcome = outcome
+                        }
+                    ]
+                    |> classifyAll (fun _ _ -> [ gone, Fixed ])
+                    |> List.map _.Class
+
+                Expect.equal (classesOf Finished) [ Fixed ] "it did"
+                Expect.isEmpty (classesOf (Failed("broken", []))) "it failed"
+                Expect.isEmpty (classesOf (Skipped "x")) "it was skipped"
+
             testCase "a hint has at most 300 characters, and no half of one"
             <| fun () ->
                 let withHint (help: string) =

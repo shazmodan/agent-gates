@@ -251,9 +251,27 @@ let private worktreeTests =
                     runIn otherSetting |> ignore
                     Expect.equal runs.Value 4 "another repository"
 
+                    // Its messages have other paths.
+                    let second = Path.Combine(directory, "second")
+
+                    Expect.isOk
+                        (Git.addWorktree setting.Repo second setting.BaseSha |> Async.RunSynchronously)
+                        "a tree"
+
+                    let tree =
+                        Expect.wantOk (Git.openRepo second |> Async.RunSynchronously) "the second tree"
+
+                    let place = Path.Combine(Git.repoRoot tree, "x")
+
+                    Expect.equal
+                        (runIn { setting with Repo = tree })
+                        (Ok [ { found with Message = $"see {place}" } ])
+                        "another working tree"
+
+                    Expect.equal runs.Value 5 "it ran"
                     repo.Git [ "remote"; "add"; "origin"; "https://example.invalid/x" ] |> ignore
                     runIn setting |> ignore
-                    Expect.equal runs.Value 5 "another remote")
+                    Expect.equal runs.Value 6 "another remote")
 
             testCase "a step that fails is tried again, and says why"
             <| fun () ->
@@ -358,6 +376,57 @@ let private worktreeTests =
                         "those of others"
 
                     Expect.isFalse (Directory.Exists killed) "no files")
+
+            testCase "cleaning up does not follow links"
+            <| fun () ->
+                withDirectory (fun directory ->
+                    use repo = FixtureRepo.CreateFrom [ "a.txt", "a" ]
+                    let tree = ref ""
+
+                    let runStep (repo: Git.Repo) _ =
+                        tree.Value <- Git.repoRoot repo
+                        async.Return(finished [])
+
+                    let setting = settingOf directory repo runStep
+                    runIn setting |> ignore
+                    let outside = tempDirectory "agent-gates-outside"
+
+                    try
+                        let keep = Path.Combine(outside, "keep", "file")
+                        Directory.CreateDirectory(Path.GetDirectoryName keep) |> ignore
+                        File.WriteAllText(keep, "x")
+                        let link = tree.Value + "1"
+                        createDirectoryLink link outside
+                        runIn setting |> ignore
+                        Expect.isTrue (File.Exists keep) "not touched"
+                        Expect.isFalse (Directory.Exists link) "the link is gone"
+
+                        // The directory of all of them is a link.
+                        let worktrees = Path.Combine(directory, "worktrees")
+                        Directory.Delete worktrees
+                        createDirectoryLink worktrees outside
+
+                        Directory.CreateDirectory(Path.Combine(outside, Path.GetFileName link))
+                        |> ignore
+
+                        let result = Baseline.run setting [ step ] |> Async.RunSynchronously
+                        Expect.stringContains (Expect.wantError result "refused") "is a link" "why"
+                        Expect.equal (Directory.GetDirectories outside).Length 2 "not touched"
+                        deleteLink worktrees
+                    finally
+                        deleteTree outside)
+
+            testCase "a directory that others can write to is refused"
+            <| fun () ->
+                if not (OperatingSystem.IsWindows()) then
+                    withDirectory (fun directory ->
+                        use repo = FixtureRepo.CreateFrom [ "a.txt", "a" ]
+                        let setting = settingOf directory repo (fun _ _ -> async.Return(finished []))
+                        runIn setting |> ignore
+                        let shared = Path.Combine(directory, "baselines")
+                        File.SetUnixFileMode(shared, File.GetUnixFileMode shared ||| UnixFileMode.OtherWrite)
+                        let result = Baseline.run setting [ step ] |> Async.RunSynchronously
+                        Expect.stringContains (Expect.wantError result "refused") "other users" "why")
 
             testCase "only steps with a baseline run on the base"
             <| fun () ->

@@ -68,6 +68,21 @@ let private createPrivate (directory: string) =
         )
         |> ignore
 
+/// Why a directory of this tool must not be used, if so. Another user could have put results or links there.
+let private refusal (directory: string) : string option =
+    let info = DirectoryInfo directory
+
+    if not (isNull info.LinkTarget) then
+        Some $"{directory} is a link"
+    elif
+        not (OperatingSystem.IsWindows())
+        && info.UnixFileMode &&& (UnixFileMode.GroupWrite ||| UnixFileMode.OtherWrite)
+           <> UnixFileMode.None
+    then
+        Some $"other users can write to {directory}"
+    else
+        None
+
 /// What a run needs.
 type Setting =
     {
@@ -120,6 +135,8 @@ let private cacheFiles (setting: Setting) (steps: Step list) : Async<Result<(Ste
                 let shared =
                     [
                         yield! identity
+                        // Messages can have it in them.
+                        Git.repoRoot setting.Repo
                         setting.BaseSha
                         setting.ConfigText
                         AgentGates.Core.Version.informationalVersion typeof<Setting>.Assembly
@@ -162,20 +179,28 @@ let private write (file: string) (findings: Finding list) =
             })
 
     try
-        createPrivate (Path.GetDirectoryName file)
         // Another run can read it at any time.
         let unfinished = $"{file}.{Guid.NewGuid():N}"
-        File.WriteAllText(unfinished, Sarif.write runs)
-        File.Move(unfinished, file, true)
+        let text = Sarif.write runs
+
+        // Larger ones would not be read.
+        if int64 (Encoding.UTF8.GetByteCount text) <= SarifInput.maxSize then
+            File.WriteAllText(unfinished, text)
+            File.Move(unfinished, file, true)
     with
     | :? IOException
     | :? UnauthorizedAccessException -> ()
 
+/// Most results that are kept.
+let private maxFiles = 1000
+
 let private removeOld (directory: string) =
     try
-        for file in DirectoryInfo(Path.Combine(directory, "baselines")).GetFiles() do
-            if DateTime.UtcNow - file.LastWriteTimeUtc > maxAge then
-                file.Delete()
+        DirectoryInfo(Path.Combine(directory, "baselines")).GetFiles()
+        |> Array.sortByDescending _.LastWriteTimeUtc
+        |> Array.iteri (fun i file ->
+            if i >= maxFiles || DateTime.UtcNow - file.LastWriteTimeUtc > maxAge then
+                file.Delete())
     with
     | :? IOException
     | :? UnauthorizedAccessException -> ()
@@ -188,9 +213,17 @@ let private removeWorktree (repo: Git.Repo) (path: string) : Async<unit> =
             async {
                 let isGone =
                     try
-                        if Directory.Exists path then
+                        let info = DirectoryInfo path
+
+                        // Only the link: what it leads to belongs to somebody else.
+                        if not (isNull info.LinkTarget) then
+                            if OperatingSystem.IsWindows() then
+                                info.Delete()
+                            else
+                                File.Delete path
+                        elif info.Exists then
                             OutputDirectory.clear path
-                            Directory.Delete path
+                            info.Delete()
 
                         true
                     with
@@ -223,7 +256,10 @@ let private removeLeftovers (setting: Setting) : Async<unit> =
             registered
             |> Result.defaultValue []
             |> List.map Path.GetFullPath
-            |> List.filter (fun path -> path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            |> List.filter (fun path ->
+                path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                // Directly there, and not below a link.
+                && path.IndexOf(Path.DirectorySeparatorChar, prefix.Length) < 0)
 
         let onDisk =
             let parent = Path.GetDirectoryName prefix
@@ -249,8 +285,6 @@ let private runOnBase (setting: Setting) (steps: Step list) : Async<Result<(Step
         let path = worktreePrefix setting + Guid.NewGuid().ToString("N").Substring(0, 8)
 
         try
-            createPrivate (Path.GetDirectoryName path)
-
             match! Git.addWorktree setting.Repo path setting.BaseSha with
             | Error e -> return Error $"cannot make a working tree of the base: {Git.describe e}"
             | Ok() ->
@@ -278,7 +312,6 @@ let private runOnBase (setting: Setting) (steps: Step list) : Async<Result<(Step
 
 let private runOrRemember (setting: Setting) (steps: Step list) : Async<Result<Map<string, StepBaseline>, string>> =
     async {
-        createPrivate setting.Directory
         removeOld setting.Directory
         do! removeLeftovers setting
 
@@ -318,7 +351,17 @@ let run (setting: Setting) (steps: Step list) : Async<Result<Map<string, StepBas
         | [] -> return Ok Map.empty
         | steps ->
             try
-                return! runOrRemember setting steps
+                // The one of the tool can be a link that the user made; the others are only made here.
+                let top = Paths.canonicalRoot setting.Directory
+
+                let directories =
+                    [ top; Path.Combine(top, "baselines"); Path.Combine(top, "worktrees") ]
+
+                directories |> List.iter createPrivate
+
+                match directories |> List.tryPick refusal with
+                | Some reason -> return Error reason
+                | None -> return! runOrRemember { setting with Directory = top } steps
             with
             | :? IOException
             | :? UnauthorizedAccessException as ex -> return Error $"cannot use {setting.Directory}: {ex.Message}"

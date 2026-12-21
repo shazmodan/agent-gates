@@ -61,7 +61,10 @@ let classifyAll
 
         let classified =
             match step.FailOn with
-            | None -> classOf step.Id step.Findings
+            | None ->
+                classOf step.Id step.Findings
+                // What a step did not find because it could not do its work is not gone.
+                |> List.filter (fun (_, findingClass) -> findingClass <> Fixed || step.Outcome = Finished)
             | Some _ -> step.Findings |> List.map (fun finding -> finding, New)
 
         classified
