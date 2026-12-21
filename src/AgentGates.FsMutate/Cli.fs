@@ -100,7 +100,20 @@ let private listMutants (out: TextWriter) (mutants: Mutant list) =
     let ignored = mutants |> List.filter (fun m -> m.Status <> Pending)
     printLine out $"{mutants.Length} mutants, {ignored.Length} of them ignored"
 
-let private execute (directory: string) (out: TextWriter) (err: TextWriter) (args: ParseResults<Arguments>) =
+/// What the tool needs of the machine.
+type Host =
+    {
+        /// The directory for the copies, or why there is none.
+        Directory: Result<string, string>
+    }
+
+let private execute
+    (host: Host)
+    (directory: string)
+    (out: TextWriter)
+    (err: TextWriter)
+    (args: ParseResults<Arguments>)
+    =
     async {
         match! Git.openRepo directory with
         | Error e -> return Error(Git.describe e)
@@ -110,28 +123,30 @@ let private execute (directory: string) (out: TextWriter) (err: TextWriter) (arg
                 | None -> Error "--project is needed"
                 | Some path -> findProject (Git.repoRoot repo) directory "--project" path
 
-            match project, chooseMutators (args.TryGetResult Mutators), readGlobs (args.GetResults Exclude) with
-            | Error reason, _, _
-            | _, Error reason, _
-            | _, _, Error reason -> return Error reason
-            | Ok _, Ok _, Ok _ when not (args.Contains Dry_Run) ->
+            let mutators = chooseMutators (args.TryGetResult Mutators)
+            let exclude = readGlobs (args.GetResults Exclude)
+
+            match project, mutators, exclude, host.Directory with
+            | Error reason, _, _, _
+            | _, Error reason, _, _
+            | _, _, Error reason, _
+            | _, _, _, Error reason -> return Error reason
+            | Ok _, Ok _, Ok _, Ok _ when not (args.Contains Dry_Run) ->
                 return Error "this version can only list the mutants, with --dry-run"
-            | Ok project, Ok mutators, Ok exclude ->
-                let keep = args.Contains Keep_Temp
+            | Ok project, Ok mutators, Ok exclude, Ok parent ->
+                let! cancel = Async.CancellationToken
+                let warn text = printLine err $"fsmutate: {text}"
 
                 return!
-                    Workspace.withCopy repo keep (fun copy ->
+                    Workspace.withCopy parent warn (args.Contains Keep_Temp) repo (fun copy ->
                         async {
-                            if keep then
-                                printLine err $"fsmutate: the copy is {copy}"
-
                             let! project = Projects.read (Path.Combine(copy, project))
 
                             return
                                 project
                                 |> Result.bind (fun project ->
                                     readSources copy exclude project
-                                    |> Result.bind (Discover.run mutators project.Defines))
+                                    |> Result.bind (Discover.run cancel mutators project.Defines))
                                 |> Result.map (fun mutants ->
                                     listMutants out mutants
                                     0)
@@ -139,7 +154,14 @@ let private execute (directory: string) (out: TextWriter) (err: TextWriter) (arg
     }
 
 /// Runs the tool in a directory until it is cancelled, writing to `out` and `err`, and returns the exit code.
-let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err: TextWriter) (argv: string array) =
+let runIn
+    (host: Host)
+    (directory: string)
+    (cancel: CancellationToken)
+    (out: TextWriter)
+    (err: TextWriter)
+    (argv: string array)
+    =
     let parser = ArgumentParser.Create<Arguments>(programName = "dotnet fsmutate")
 
     try
@@ -152,7 +174,7 @@ let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err
             out.WriteLine(AgentGates.Core.Version.informationalVersion typeof<Arguments>.Assembly)
             0
         else
-            match Async.RunSynchronously(execute directory out err args, cancellationToken = cancel) with
+            match Async.RunSynchronously(execute host directory out err args, cancellationToken = cancel) with
             | Ok code -> code
             | Error message ->
                 printLine err $"fsmutate: {message}"
@@ -168,13 +190,16 @@ let main argv =
     let out, err = OutputFile.standardStreams ()
     use cancellation = new CancellationTokenSource()
 
-    // The copy is removed before this program ends.
+    // The copy is removed before this program ends. The second time does not wait for the work to stop.
     Console.CancelKeyPress.Add(fun e ->
+        if cancellation.IsCancellationRequested then
+            exit 2
+
         e.Cancel <- true
         cancellation.Cancel())
 
     try
-        runIn (Directory.GetCurrentDirectory()) cancellation.Token out err argv
+        runIn { Directory = UserDirectory.find () } (Directory.GetCurrentDirectory()) cancellation.Token out err argv
     with
     | :? OperationCanceledException ->
         printLine err "fsmutate: cancelled"

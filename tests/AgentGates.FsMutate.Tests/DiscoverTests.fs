@@ -1,12 +1,13 @@
 /// Which mutants are found, and where nothing is changed.
 module AgentGates.FsMutate.Tests.DiscoverTests
 
+open System.Threading
 open Expecto
 open AgentGates.FsMutate
 open AgentGates.FsMutate.Model
 
 let private find mutators defines (text: string) =
-    Expect.wantOk (Discover.run mutators defines [ "A.fs", text ]) "it can be parsed"
+    Expect.wantOk (Discover.run CancellationToken.None mutators defines [ "A.fs", text ]) "it can be parsed"
 
 /// The mutants of one line of code in a function, as the mutator, the original and the replacement.
 let private inLine (code: string) =
@@ -74,7 +75,16 @@ let private positive =
             finds "a (* < *) < b" [ "compare", "a (* < *) < b", "a (* < *) <= b" ]
             finds "a<b" [ "compare", "a<b", "a<=b" ]
 
+            finds "Option.Some a" [ "option", "Option.Some a", "None" ]
+            finds "Result.Ok a" [ "result", "Result.Ok a", "Error Unchecked.defaultof<_>" ]
+            finds "Seq.isEmpty a" [ "isEmpty", "Seq.isEmpty a", "not (Seq.isEmpty a)" ]
+            finds "Array.isEmpty a" [ "isEmpty", "Array.isEmpty a", "not (Array.isEmpty a)" ]
+            finds "kfprintf a b \"%s\" \"text\"" [ "string", "\"text\"", "\"\"" ]
+
             // Not a named argument.
+            finds "g x (a = b)" [ "compare", "a = b", "a <> b" ]
+            finds "Expect.equal x y (a = b)" [ "compare", "a = b", "a <> b" ]
+            finds "List.head (a = b)" [ "compare", "a = b", "a <> b" ]
             finds "not (a = b)" [ "not", "not (a = b)", "(a = b)"; "compare", "a = b", "a <> b" ]
             finds "a && (x = y)" [ "logic", "a && (x = y)", "a || (x = y)"; "compare", "x = y", "x <> y" ]
 
@@ -94,6 +104,25 @@ let private positive =
                     "both"
 
                 Expect.isFalse (found |> List.exists (fun m -> m.Mutator = "guard" && m.Span.Line = 5)) "already true"
+
+            testCase "the conditions of function and of try"
+            <| fun () ->
+                let text =
+                    "namespace N\nmodule A =\n    let f = function n when g n -> 1 | _ -> 2\n"
+                    + "    let h x = try x with e when k e -> 3\n"
+
+                Expect.equal
+                    (find Mutators.all [] text |> List.map (fun m -> m.Mutator, m.Original))
+                    [ "guard", "g n"; "guard", "k e" ]
+                    "both"
+
+            testCase "in object expressions, interfaces and properties"
+            <| fun () ->
+                let text =
+                    "module A\nlet a = { new I with member _.M x = x > 1 }\ntype T() =\n    member val P = b > 2\n"
+                    + "    interface I with\n        member _.M x = x > 3\n"
+
+                Expect.equal (find Mutators.all [] text |> List.map _.Original) [ "x > 1"; "b > 2"; "x > 3" ] "all"
 
             testCase "in members, loops, conditions, lambdas and computation expressions"
             <| fun () ->
@@ -130,12 +159,14 @@ let private negative =
             nothingIn "record fields" "module A\nlet f r = { r with A = 1; B = 2 }\nlet g = {| C = 3 |}\n"
             nothingIn
                 "named arguments"
-                "module A\nlet a = Person(Name = x)\nlet b = new Person(Name = x, Age = 3)\nlet c = p.Move(left = 1)\nlet d = Circle (radius = 1)\n"
+                "module A\nlet a = Person(Name = x)\nlet b = new Person(Name = x, Age = 3)\nlet c = p.Move(left = 1)\nlet d = Circle (radius = 1)\nlet e = p.move (left = x)\nlet g = f(a = b)\nlet h = P(?left = x)\n"
             nothingIn
                 "attributes"
                 "module A\n[<Obsolete(\"text\", true)>]\nlet f x = x\n[<A(1 + 2)>]\ntype T() = class end\n"
             nothingIn "literals" "module A\n[<Literal>]\nlet Name = \"text\"\n[<LiteralAttribute>]\nlet Sum = 1 + 2\n"
-            nothingIn "quotations" "module A\nlet a = <@ 1 + 2 = 3 @>\nlet b = <@@ not true @@>\n"
+            nothingIn
+                "quotations"
+                "module A\nlet a = <@ 1 + 2 = 3 @>\nlet b = <@@ not true @@>\nlet c = <@ match x with y when y > 1 -> 1 | _ -> 2 @>\n"
             nothingIn "queries" "module A\nlet a = query { for x in xs do where (x > 1 && true) }\n"
             nothingIn
                 "patterns"
@@ -147,6 +178,16 @@ let private negative =
             nothingIn
                 "inline functions with members of types"
                 "module A\nlet inline f (x: ^T) = (^T: (member Name: string) x) = \"text\"\nlet inline g<'T when 'T: (member Name: string)> (x: 'T) = x.Name = \"text\"\n"
+            nothingIn
+                "arithmetic of inline functions, whose types can depend on it"
+                "module A\nlet inline add a b = a + b\n"
+
+            nothingIn
+                "inline functions with much space, which takes no time"
+                ("module A\nlet inline f (x: ^T) = (x :"
+                 + System.String(' ', 200_000)
+                 + "int) > 1\n")
+
             nothingIn "empty strings" "module A\nlet a = \"\"\n"
             nothingIn "types" "module A\ntype T = Provided<\"text\", true>\n"
             nothingIn
@@ -202,7 +243,8 @@ let private general =
                         "A.fs", "module A\nlet a = 1 < 2\n"
                     ]
 
-                let found = Expect.wantOk (Discover.run Mutators.all [] files) "parsed"
+                let found =
+                    Expect.wantOk (Discover.run CancellationToken.None Mutators.all [] files) "parsed"
 
                 Expect.equal
                     (found
@@ -218,9 +260,37 @@ let private general =
             testCase "a file that cannot be parsed is an error"
             <| fun () ->
                 let reason =
-                    Expect.wantError (Discover.run Mutators.all [] [ "src/A.fs", "module A\nlet = (\n" ]) "no tree"
+                    Expect.wantError
+                        (Discover.run CancellationToken.None Mutators.all [] [ "src/A.fs", "module A\nlet = (\n" ])
+                        "no tree"
 
                 Expect.stringStarts reason "src/A.fs:2: " "where"
+
+            testCase "what follows a place where nothing is changed"
+            <| fun () ->
+                let text =
+                    "module A\nlet a = <@ 1 + (2 * 3) @> , 4 + 5\nlet inline f x = x > 1 && g (x + 2)\nlet b = 6 + 7\n"
+
+                Expect.equal
+                    (find Mutators.all [] text |> List.map _.Original)
+                    [ "4 + 5"; "x > 1 && g (x + 2)"; "x > 1"; "6 + 7" ]
+                    "only that"
+
+            testCase "expressions that are too long are ignored"
+            <| fun () ->
+                let sum = String.concat " + " (List.replicate 1000 "1")
+                let found = find Mutators.all [] $"module A\nlet a = {sum}\n"
+                let ignored = found |> List.filter (fun m -> m.Status = Ignored "too long")
+                Expect.equal (found.Length, ignored.Length) (999, 500) "those with more than 500 numbers"
+                Expect.all ignored (fun m -> m.Original.Length = 201 && m.Original.EndsWith '…') "a part is shown"
+
+            testCase "a run that is cancelled stops"
+            <| fun () ->
+                Expect.throwsT<System.OperationCanceledException>
+                    (fun () ->
+                        Discover.run (CancellationToken true) Mutators.all [] [ "A.fs", "module A" ]
+                        |> ignore)
+                    "stopped"
 
             testCase "expressions that are nested deeply"
             <| fun () ->

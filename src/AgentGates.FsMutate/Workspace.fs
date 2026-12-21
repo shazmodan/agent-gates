@@ -21,7 +21,12 @@ let private copyFiles (root: string) (files: string list) (target: string) (canc
         | Ok full when File.Exists full && not (isGits root (Paths.canonicalRoot full)) ->
             let copy = Path.Combine(target, file)
             Directory.CreateDirectory(Path.GetDirectoryName copy) |> ignore
-            File.Copy(full, copy)
+
+            // Also the length of what is no ordinary file, such as a pipe, which would wait for ever when it is read.
+            if FileInfo(full).Length = 0L then
+                File.WriteAllBytes(copy, [||])
+            else
+                File.Copy(full, copy)
 
             // One that is read-only could not be changed or removed.
             if OperatingSystem.IsWindows() then
@@ -31,12 +36,34 @@ let private copyFiles (root: string) (files: string list) (target: string) (canc
         | Ok _
         | Error _ -> ()
 
-/// Removes a copy. Programs can use its files for a moment after they ended.
-let private remove (directory: string) =
+/// Copies that are removed after the run. Those that the user keeps have another name.
+let private copyPrefix = "run-"
+
+/// How often it is tried to remove a copy.
+let private attempts = 25
+
+/// Lets files that are read-only be removed. Links are left alone.
+let private makeWritable (directory: string) =
+    if OperatingSystem.IsWindows() then
+        let options =
+            EnumerationOptions(
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = true
+            )
+
+        for file in Directory.EnumerateFiles(directory, "*", options) do
+            File.SetAttributes(file, FileAttributes.Normal)
+
+/// Removes a copy, and says whether it is gone. Programs can use its files for a moment after they ended.
+let private remove (directory: string) : bool =
     let rec attempt left =
         let isGone =
             try
                 if Directory.Exists directory then
+                    if left < attempts then
+                        makeWritable directory
+
                     Directory.Delete(directory, true)
 
                 true
@@ -44,15 +71,52 @@ let private remove (directory: string) =
             | :? IOException
             | :? UnauthorizedAccessException -> false
 
-        if not isGone && left > 0 then
+        if isGone || left = 0 then
+            isGone
+        else
             Thread.Sleep 200
             attempt (left - 1)
 
-    attempt 25
+    attempt attempts
 
-/// Calls `work` with the directory of a copy of what git knows or would add. The copy is removed afterwards, also when
-/// the run is cancelled or this program has to end. With `keep` it stays.
-let withCopy (repo: Git.Repo) (keep: bool) (work: string -> Async<Result<'a, string>>) : Async<Result<'a, string>> =
+let private lockSuffix = ".lock"
+
+/// Holds the lock of a copy: as long as the file is open, a run uses the copy. None when another one does.
+let private tryLock (directory: string) : FileStream option =
+    try
+        Some(
+            new FileStream(
+                directory + lockSuffix,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                1,
+                FileOptions.DeleteOnClose
+            )
+        )
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException -> None
+
+/// Removes the copies of runs that ended without doing it, such as one that was killed.
+let private removeLeftovers (parent: string) =
+    for directory in Directory.GetDirectories(parent, copyPrefix + "*") do
+        match tryLock directory with
+        | None -> ()
+        | Some held ->
+            use _ = held
+            remove directory |> ignore
+
+/// Calls `work` with the directory of a copy of what git knows or would add, in a directory of the user. The copy is
+/// removed afterwards, also when the run is cancelled or this program has to end. With `keep` it stays. `warn` gets
+/// what the user should know.
+let withCopy
+    (parent: string)
+    (warn: string -> unit)
+    (keep: bool)
+    (repo: Git.Repo)
+    (work: string -> Async<Result<'a, string>>)
+    : Async<Result<'a, string>> =
     async {
         let! cancel = Async.CancellationToken
         let! tracked = Git.listFiles repo None
@@ -62,24 +126,49 @@ let withCopy (repo: Git.Repo) (keep: bool) (work: string -> Async<Result<'a, str
         | Error e, _
         | _, Error e -> return Error(Git.describe e)
         | Ok tracked, Ok untracked ->
-            let files = tracked @ (untracked |> List.map _.Value) |> List.distinct
-            // Only this user can look into it.
-            let directory = Directory.CreateTempSubdirectory("fsmutate-").FullName
+            // The one of the tool can be a link that the user made; the other is only made here.
+            let top = Paths.canonicalRoot parent
+            let copies = Path.Combine(top, "mutants")
 
-            let atExit =
-                EventHandler(fun _ _ ->
-                    if not keep then
-                        remove directory)
+            match UserDirectory.create [ top; copies ] with
+            | Error reason -> return Error reason
+            | Ok() ->
+                removeLeftovers copies
 
-            AppDomain.CurrentDomain.ProcessExit.AddHandler atExit
+                let name =
+                    (if keep then "kept-" else copyPrefix)
+                    + Guid.NewGuid().ToString("N").Substring(0, 8)
 
-            try
-                copyFiles (Git.repoRoot repo) files directory cancel
-                // The real path: that is the one in the messages of the compiler.
-                return! work (Paths.canonicalRoot directory)
-            finally
-                AppDomain.CurrentDomain.ProcessExit.RemoveHandler atExit
+                let directory = Path.Combine(copies, name)
 
-                if not keep then
-                    remove directory
+                match tryLock directory with
+                | None -> return Error $"cannot write to {copies}"
+                | Some held ->
+                    use _ = held
+
+                    let atExit =
+                        EventHandler(fun _ _ ->
+                            if not keep then
+                                remove directory |> ignore)
+
+                    AppDomain.CurrentDomain.ProcessExit.AddHandler atExit
+
+                    try
+                        match UserDirectory.create [ directory ] with
+                        | Error reason -> return Error reason
+                        | Ok() ->
+                            copyFiles
+                                (Git.repoRoot repo)
+                                (tracked @ (untracked |> List.map _.Value) |> List.distinct)
+                                directory
+                                cancel
+
+                            return! work directory
+                    finally
+                        AppDomain.CurrentDomain.ProcessExit.RemoveHandler atExit
+
+                        if keep then
+                            warn $"the copy is {directory}"
+                        elif not (remove directory) then
+                            warn $"the copy could not be removed: {directory}"
     }

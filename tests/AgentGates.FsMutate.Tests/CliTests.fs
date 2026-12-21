@@ -6,12 +6,15 @@ open Expecto
 open AgentGates.FsMutate
 open AgentGates.TestSupport.FixtureRepo
 
+/// Nothing here gets as far as a copy.
+let private host: Cli.Host = { Directory = Error "no directory" }
+
 let private run (args: string list) =
     use out = new StringWriter()
     use err = new StringWriter()
 
     let code =
-        Cli.runIn (Directory.GetCurrentDirectory()) CancellationToken.None out err (Array.ofList args)
+        Cli.runIn host (Directory.GetCurrentDirectory()) CancellationToken.None out err (Array.ofList args)
 
     code, out.ToString(), err.ToString()
 
@@ -43,7 +46,10 @@ let tests =
                 let run args =
                     use out = new StringWriter()
                     use err = new StringWriter()
-                    let code = Cli.runIn repo.Root CancellationToken.None out err (Array.ofList args)
+
+                    let code =
+                        Cli.runIn host repo.Root CancellationToken.None out err (Array.ofList args)
+
                     code, out.ToString(), err.ToString()
 
                 let project = [ "--project"; "src/A.fsproj"; "--dry-run" ]
@@ -58,7 +64,7 @@ let tests =
                         "there is no 'nothing'; the mutators are bool, not"
                         project @ [ "--mutators"; "," ], "--mutators needs at least one"
                         project @ [ "--exclude"; "/src" ], "--exclude: '/src' must be relative"
-                        [ "--project"; "src/A.fsproj" ], "only list the mutants, with --dry-run"
+                        project, "no directory"
                     ] do
                     let code, out, err = run args
                     Expect.equal (code, out) (2, "") reason

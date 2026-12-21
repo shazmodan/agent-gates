@@ -34,27 +34,10 @@ let hasBaseline (step: Step) : bool =
 /// How long the result of a step is kept.
 let private maxAge = TimeSpan.FromDays 30.0
 
-/// The directory of this tool for the user. Not the one for temporary files: on many systems every user can write
-/// there, and programs such as MSBuild read files from the directories above the one that they work in.
+/// The directory of this tool for the user.
 let defaultDirectory () : Result<string, string> =
-    let parent =
-        if OperatingSystem.IsWindows() then
-            Environment.GetFolderPath Environment.SpecialFolder.LocalApplicationData
-        else
-            let chosen = Environment.GetEnvironmentVariable "XDG_CACHE_HOME"
-
-            if not (String.IsNullOrEmpty chosen) && Path.IsPathFullyQualified chosen then
-                chosen
-            else
-                match Environment.GetEnvironmentVariable "HOME" with
-                | null
-                | "" -> ""
-                | home -> Path.Combine(home, ".cache")
-
-    if Path.IsPathFullyQualified parent then
-        Ok(Path.Combine(parent, "agent-gates"))
-    else
-        Error "the user has no directory for the results of the base; use --no-baseline"
+    UserDirectory.find ()
+    |> Result.mapError (fun _ -> "the user has no directory for the results of the base; use --no-baseline")
 
 let private hash (parts: string list) : string =
     // With the lengths, so that no other parts give the same text.
@@ -62,31 +45,6 @@ let private hash (parts: string list) : string =
         parts |> List.map (fun part -> $"{part.Length}:{part}") |> String.concat "|"
 
     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes text)).ToLowerInvariant()
-
-let private createPrivate (directory: string) =
-    if OperatingSystem.IsWindows() then
-        Directory.CreateDirectory directory |> ignore
-    else
-        Directory.CreateDirectory(
-            directory,
-            UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
-        )
-        |> ignore
-
-/// Why a directory of this tool must not be used, if so. Another user could have put results or links there.
-let private refusal (directory: string) : string option =
-    let info = DirectoryInfo directory
-
-    if not (isNull info.LinkTarget) then
-        Some $"{directory} is a link"
-    elif
-        not (OperatingSystem.IsWindows())
-        && info.UnixFileMode &&& (UnixFileMode.GroupWrite ||| UnixFileMode.OtherWrite)
-           <> UnixFileMode.None
-    then
-        Some $"other users can write to {directory}"
-    else
-        None
 
 /// What a run needs.
 type Setting =
@@ -457,11 +415,9 @@ let run (setting: Setting) (steps: Step list) : Async<Result<Map<string, StepBas
                 let directories =
                     [ top; Path.Combine(top, "baselines"); Path.Combine(top, "worktrees") ]
 
-                directories |> List.iter createPrivate
-
-                match directories |> List.tryPick refusal with
-                | Some reason -> return Error reason
-                | None -> return! runOrRemember { setting with Directory = top } steps
+                match UserDirectory.create directories with
+                | Error reason -> return Error reason
+                | Ok() -> return! runOrRemember { setting with Directory = top } steps
             with
             | :? IOException
             | :? UnauthorizedAccessException as ex -> return Error $"cannot use {setting.Directory}: {ex.Message}"

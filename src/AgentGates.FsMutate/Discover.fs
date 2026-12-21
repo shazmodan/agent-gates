@@ -4,6 +4,7 @@ module AgentGates.FsMutate.Discover
 open System
 open System.Text.RegularExpressions
 open System.Threading
+open System.Threading.Tasks
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Diagnostics
 open FSharp.Compiler.Syntax
@@ -13,6 +14,18 @@ open AgentGates.FsMutate.Mutators
 
 /// An `if` around an expression on several lines would move its first line, which the offside rule can refuse.
 let multiLine = Ignored "multi-line"
+
+/// Longest expression that is changed, in characters. Each mutant has its text twice, so that thousands of operators
+/// on one line would need far too much.
+let private maxLength = 2_000
+
+/// Most of an expression that is shown when it is not changed.
+let private maxShown = 200
+
+let private tooLong = Ignored "too long"
+
+/// How long a file can take. Only one that was made for it needs more than a few seconds.
+let private timeLimit = TimeSpan.FromMinutes 1.0
 
 let private spanOf (range: range) : Span =
     {
@@ -71,9 +84,13 @@ let private isNamedArgument (source: Source) (path: SyntaxNode list) (expr: SynE
         match path with
         | SyntaxNode.SynExpr(SynExpr.App(flag = flag; isInfix = false; funcExpr = f)) :: _ ->
             match f, nameOf f with
-            // The second side of an operator.
-            | SynExpr.App(isInfix = true), _ -> false
-            | _, Some(_, name) -> flag = ExprAtomicFlag.Atomic || Char.IsUpper(name, 0)
+            // The second side of an operator, or not the first argument, which a method does not have.
+            | SynExpr.App _, _ -> false
+            | _, Some(qualifier, name) ->
+                flag = ExprAtomicFlag.Atomic
+                || Char.IsUpper(name, 0)
+                // A method of a value, such as `list.exists (item = x)`.
+                || (qualifier <> "" && not (Char.IsUpper(qualifier, 0)))
             | _, None -> true
         | SyntaxNode.SynExpr(SynExpr.New _) :: _
         | SyntaxNode.SynExpr(SynExpr.ObjExpr _) :: _
@@ -81,7 +98,7 @@ let private isNamedArgument (source: Source) (path: SyntaxNode list) (expr: SynE
         | _ -> false
 
     match expr with
-    | Infix(operator, SynExpr.Ident _) when source operator.Range = "=" ->
+    | Infix(operator, (SynExpr.Ident _ | SynExpr.LongIdent(isOptional = true))) when source operator.Range = "=" ->
         match path with
         | SyntaxNode.SynExpr(SynExpr.Tuple _) :: SyntaxNode.SynExpr(SynExpr.Paren _) :: rest
         | SyntaxNode.SynExpr(SynExpr.Paren _) :: rest -> isCall rest
@@ -90,16 +107,28 @@ let private isNamedArgument (source: Source) (path: SyntaxNode list) (expr: SynE
 
 /// Types that are worked out where the function is used, as in `^T` or `'T: (member Name: string)`.
 let private resolvedByCaller =
-    Regex(@"\^[A-Za-z_]|:\s*\(?\s*(static\s+)?member\b", RegexOptions.CultureInvariant)
+    Regex(
+        @"\^[A-Za-z_]|:\s*(\(\s*)?(static\s+)?member\b",
+        RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking
+    )
 
-/// Whether nothing can be changed anywhere in a node.
-let private isClosed (source: Source) (node: SyntaxNode) : bool =
+/// Where changes are left out.
+type private Closed =
+    | ForAll
+    /// The compiler can work out which operators the types of an inline function need, so that another operator would
+    /// break the code that calls it.
+    | ForArith
+
+/// What is left out in a node and everything in it.
+let private closedBy (source: Source) (node: SyntaxNode) : Closed option =
     match node with
     | SyntaxNode.SynExpr(SynExpr.Quote _)
     // Quotes are not always allowed in its parts.
-    | SyntaxNode.SynExpr(SynExpr.InterpolatedString _) -> true
+    | SyntaxNode.SynExpr(SynExpr.InterpolatedString _) -> Some ForAll
     | SyntaxNode.SynExpr(SynExpr.App(funcExpr = f; argExpr = SynExpr.ComputationExpr _)) ->
-        nameOf f |> Option.exists (fun (_, name) -> name = "query")
+        nameOf f
+        |> Option.filter (fun (_, name) -> name = "query")
+        |> Option.map (fun _ -> ForAll)
     | SyntaxNode.SynBinding(SynBinding(isInline = isInline; attributes = attributes) as binding) ->
         let isLiteral =
             attributes
@@ -111,9 +140,39 @@ let private isClosed (source: Source) (node: SyntaxNode) : bool =
                 | Some name -> name.idText = "Literal" || name.idText = "LiteralAttribute"
                 | None -> false)
 
-        isLiteral
-        || (isInline && resolvedByCaller.IsMatch(source binding.RangeOfBindingWithRhs))
-    | _ -> false
+        if
+            isLiteral
+            || (isInline && resolvedByCaller.IsMatch(source binding.RangeOfBindingWithRhs))
+        then
+            Some ForAll
+        elif isInline then
+            Some ForArith
+        else
+            None
+    | _ -> None
+
+/// Removes what is inside of others. Parts of a tree are either in each other or apart, so with both in the order of
+/// their beginnings, only the end that is furthest away counts.
+let private outside (closed: range list) (rangeOf: 'a -> range) (items: 'a list) : 'a list =
+    let start (range: range) = range.StartLine, range.StartColumn
+    let finish (range: range) = range.EndLine, range.EndColumn
+
+    let rec go (closed: range list) furthest items kept =
+        match closed, items with
+        | _, [] -> List.rev kept
+        | first :: rest, item :: _ when start first <= start (rangeOf item) ->
+            go rest (max furthest (finish first)) items kept
+        | _, item :: more ->
+            go
+                closed
+                furthest
+                more
+                (if finish (rangeOf item) <= furthest then
+                     kept
+                 else
+                     item :: kept)
+
+    go (List.sortBy start closed) (0, 0) (List.sortBy (rangeOf >> start) items) []
 
 let private checker = lazy (FSharpChecker.Create())
 
@@ -138,31 +197,25 @@ let private parse (defines: string list) (path: string) (text: string) : Result<
     else
         Ok result.ParseTree
 
-/// The changes that are possible at a node, as its range, the mutator and the new text.
+/// The changes of a node, as its range, the mutator and the new text.
 let private changesAt (mutators: Mutator list) (source: Source) (path: SyntaxNode list) (node: SyntaxNode) =
-    let found =
-        match node with
-        | SyntaxNode.SynExpr expr ->
-            [
-                for mutator in mutators do
-                    match mutator.Mutate source expr with
-                    | Some _ when mutator.Id = "string" && isFormat path -> ()
-                    | Some _ when mutator.Id = "compare" && isNamedArgument source path expr -> ()
-                    | Some replacement -> expr.Range, mutator.Id, replacement
-                    | None -> ()
-            ]
-        | SyntaxNode.SynMatchClause(SynMatchClause(whenExpr = Some condition)) when
-            mutators |> List.exists (fun mutator -> mutator.Id = guard)
-            ->
-            match condition with
-            | SynExpr.Const(SynConst.Bool true, _) -> []
-            | _ -> [ condition.Range, guard, "true" ]
-        | _ -> []
-
-    if found.IsEmpty || node :: path |> List.exists (isClosed source) then
-        []
-    else
-        found
+    match node with
+    | SyntaxNode.SynExpr expr ->
+        [
+            for mutator in mutators do
+                match mutator.Mutate source expr with
+                | Some _ when mutator.Id = text && isFormat path -> ()
+                | Some _ when mutator.Id = compare && isNamedArgument source path expr -> ()
+                | Some replacement -> expr.Range, mutator.Id, replacement
+                | None -> ()
+        ]
+    | SyntaxNode.SynMatchClause(SynMatchClause(whenExpr = Some condition)) when
+        mutators |> List.exists (fun mutator -> mutator.Id = guard)
+        ->
+        match condition with
+        | SynExpr.Const(SynConst.Bool true, _) -> []
+        | _ -> [ condition.Range, guard, "true" ]
+    | _ -> []
 
 let private ofFile (mutators: Mutator list) (defines: string list) (path: string, text: string) =
     parse defines path text
@@ -170,21 +223,46 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
         let starts = lineStarts text
         let source (range: range) = textOf text starts (spanOf range)
 
-        ([], tree)
-        ||> ParsedInput.fold (fun found path node -> changesAt mutators source path node @ found)
+        let found, closed =
+            (([], []), tree)
+            ||> ParsedInput.fold (fun (found, closed) path node ->
+                let closed =
+                    match closedBy source node with
+                    | Some what -> (what, node.Range) :: closed
+                    | None -> closed
+
+                changesAt mutators source path node @ found, closed)
+
+        let rangesOf what =
+            closed |> List.filter (fst >> (=) what) |> List.map snd
+
+        let rangeOf (range: range, _, _) = range
+
+        let arithmetic, others =
+            found |> List.partition (fun (_, mutator, _) -> mutator = arith)
+
+        (outside (rangesOf ForArith) rangeOf arithmetic) @ others
+        |> outside (rangesOf ForAll) rangeOf
         |> List.map (fun (range, mutator, replacement) ->
+            let original = source range
+
+            let status =
+                if range.StartLine <> range.EndLine then multiLine
+                elif original.Length > maxLength then tooLong
+                else Pending
+
             {
                 Id = 0
                 File = path
                 Span = spanOf range
                 Mutator = mutator
-                Original = source range
-                Replacement = replacement
-                Status =
-                    if range.StartLine = range.EndLine then
-                        Pending
+                Original =
+                    if status = Pending || original.Length <= maxShown then
+                        original
                     else
-                        multiLine
+                        original.Substring(0, maxShown) + "…"
+                Replacement = if status = Pending then replacement else ""
+                Status = status
             })
         // The outer one first.
         |> List.sortBy (fun m -> m.Span.Line, m.Span.Column, -m.Span.EndLine, -m.Span.EndColumn, m.Mutator))
@@ -192,35 +270,41 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
 /// Enough for expressions that are nested deeply.
 let private stackSize = 256 * 1024 * 1024
 
-let private onLargeStack (work: unit -> 'a) : 'a =
-    let mutable result = Error(InvalidOperationException "no result" :> exn)
+/// Runs work that cannot be stopped itself. Its thread does not keep the program from ending.
+let private onLargeStack (cancel: CancellationToken) (work: unit -> 'a) : 'a option =
+    let finished = TaskCompletionSource<'a>()
 
-    let thread =
-        Thread(
-            (fun () ->
-                result <-
-                    try
-                        Ok(work ())
-                    with e ->
-                        Error e),
-            stackSize
-        )
+    let body () =
+        try
+            finished.SetResult(work ())
+        with e ->
+            finished.SetException e
 
-    thread.Start()
-    thread.Join()
+    Thread(body, stackSize, IsBackground = true).Start()
 
-    match result with
-    | Ok value -> value
-    | Error e -> raise e
+    if finished.Task.Wait(int timeLimit.TotalMilliseconds, cancel) then
+        Some(finished.Task.GetAwaiter().GetResult())
+    else
+        None
 
 /// The mutants of files, given with their paths and texts, in the order of the files and of the places in them. The
 /// same input always gives the same mutants with the same numbers.
-let run (mutators: Mutator list) (defines: string list) (files: (string * string) list) : Result<Mutant list, string> =
-    onLargeStack (fun () ->
-        (Ok [], files)
-        ||> List.fold (fun found file ->
-            found
-            |> Result.bind (fun found -> ofFile mutators defines file |> Result.map (fun more -> more :: found))))
+let run
+    (cancel: CancellationToken)
+    (mutators: Mutator list)
+    (defines: string list)
+    (files: (string * string) list)
+    : Result<Mutant list, string> =
+    let ofFile (path, text) =
+        cancel.ThrowIfCancellationRequested()
+
+        onLargeStack cancel (fun () -> ofFile mutators defines (path, text))
+        |> Option.defaultValue (Error $"{path} takes longer than {timeLimit.TotalSeconds} seconds")
+
+    (Ok [], files)
+    ||> List.fold (fun found file ->
+        found
+        |> Result.bind (fun found -> ofFile file |> Result.map (fun more -> more :: found)))
     |> Result.map (fun found ->
         found
         |> List.rev

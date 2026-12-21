@@ -99,6 +99,13 @@ let private emptyString _ (expr: SynExpr) =
     | SynExpr.Const(SynConst.String(text = text), _) when text <> "" -> Some "\"\""
     | _ -> None
 
+/// The mutators that `Discover` has rules for.
+let compare = "compare"
+
+let arith = "arith"
+
+let text = "string"
+
 /// The mutator for `when` in a `match`. `Discover` makes its mutants, because the condition can be any expression.
 let guard = "guard"
 
@@ -114,13 +121,13 @@ let all: Mutator list =
     [
         mutator "bool" true invertBool
         mutator "not" true dropNot
-        mutator "compare" true (swapOperator [ "<", "<="; ">", ">="; "=", "<>" ])
+        mutator compare true (swapOperator [ "<", "<="; ">", ">="; "=", "<>" ])
         mutator "logic" true (swapOperator [ "&&", "||" ])
-        mutator "arith" true (swapOperator [ "+", "-"; "*", "/" ])
+        mutator arith true (swapOperator [ "+", "-"; "*", "/" ])
         mutator "option" true dropSome
         mutator "result" false failResult
         mutator guard true (fun _ _ -> None)
         mutator "filter" true invertFilter
         mutator "isEmpty" true invertIsEmpty
-        mutator "string" true emptyString
+        mutator text true emptyString
     ]

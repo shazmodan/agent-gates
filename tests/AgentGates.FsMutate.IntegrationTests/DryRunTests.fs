@@ -13,18 +13,21 @@ let private run (repo: FixtureRepo) (args: string list) =
     use out = new StringWriter()
     use err = new StringWriter()
 
-    let code =
-        Cli.runIn
-            repo.Root
-            CancellationToken.None
-            out
-            err
-            (Array.ofList ([ "--project"; "Calc/Calc.fsproj"; "--dry-run" ] @ args))
+    let copies = tempDirectory "fsmutate-copies"
 
-    code,
-    out.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
-    |> List.ofArray,
-    err.ToString()
+    try
+        let args = [ "--project"; "Calc/Calc.fsproj"; "--dry-run" ] @ args
+
+        let code =
+            Cli.runIn { Directory = Ok copies } repo.Root CancellationToken.None out err (Array.ofList args)
+
+        let lines =
+            out.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            |> List.ofArray
+
+        code, lines, err.ToString()
+    finally
+        deleteTreeWithRetry copies
 
 [<Tests>]
 let tests =
