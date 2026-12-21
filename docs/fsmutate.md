@@ -6,7 +6,9 @@ Coverage says which lines the tests run. Mutation testing says whether the tests
 
 > **Trust: fsmutate builds the repository and runs its tests, and so runs its code.** That is the same as running `dotnet test`. The code gets the variables of your environment, with any secrets in them. Do not run it on a repository, or a change, whose code you would not run.
 >
-> Your files are not changed. Everything happens in a copy in a directory that only you can write to (`%LOCALAPPDATA%\agent-gates` on Windows, `~/.cache/agent-gates` elsewhere), which is removed afterwards.
+> fsmutate itself does not change your files. It works in a copy in your own directory for caches (`%LOCALAPPDATA%\agent-gates` on Windows, `$XDG_CACHE_HOME/agent-gates` or `~/.cache/agent-gates` elsewhere). The copy is no sandbox: tests can still write everywhere that you can.
+>
+> The copy has all files that git does not ignore, also those that are not committed. It is removed at the end, or by the next run when this one was killed. With `--keep-temp` it stays until you delete it.
 
 ## Use
 
@@ -39,7 +41,7 @@ It needs git, the .NET SDK (8.0.100 or later) that builds the repository, and te
 | `--format text\|json\|sarif` | The report (default `text`). JSON is [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements), which the viewers of Stryker can show. |
 | `--output <path>` | Write the report to a file; the summary goes to the standard error. |
 | `--dry-run` | List the mutants, and build and run nothing. MSBuild still reads the project. |
-| `--keep-temp` | Keep the copy, and print where it is. |
+| `--keep-temp` | Keep the copy, and print where it is. Nothing removes it later. |
 | `--version` | Print the version. |
 
 Exit codes: 0 done, 1 the score is below `--threshold`, 2 error of the tool, also when the tests do not pass without a mutant.
@@ -60,7 +62,7 @@ Exit codes: 0 done, 1 the score is below `--threshold`, 2 error of the tool, als
 | `isEmpty` | on | `List.isEmpty x` → `not (List.isEmpty x)`, also of `Seq` and `Array`, and `String.IsNullOrEmpty` |
 | `string` | on | a text → `""`, but not a format such as that of `printf` |
 
-Attributes, literals, quotations, `query { }` and patterns are left alone, as is `arith` in `inline` functions.
+Attributes, literals, quotations, `query { }`, patterns and all of an interpolated text (`$"…"`), also the expressions in it, are left alone, as is `arith` in `inline` functions.
 
 ## The score
 
@@ -85,6 +87,8 @@ With `--since`, only the change is tested, so it takes minutes and not hours. Wh
 - **A failure is a failure.** A mutant is killed when the tests end in another way than with success. Tests that sometimes fail make the score look better than it is. So do tests that disturb each other, as mutants that are tested at the same time use the same files of the build: use `--concurrency 1` when tests write there.
 - On a busy machine a run can take longer than its timeout, which counts as noticed. Use a higher `--timeout-factor` or a lower `--concurrency`.
 - "Do not compile" also has some that would compile alone: `let a = None` is generic, and with its switch it is not. All mutants are in one build, each behind a switch.
+- Tests that write more than 50 MB of output are stopped, which counts as noticed too.
+- Tests do not get variables that start with `FSMUTATE_`.
 - Code that only runs in a program that a test starts and then kills counts as not reached.
 - The switch moves the rest of its line. When code below is aligned with that, the changed file can mean something else. The tests run first without a mutant, so this ends the run with an error; leave the file out with `--exclude`.
 - Code for another operating system than the one that fsmutate runs on counts as not reached.

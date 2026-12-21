@@ -57,7 +57,7 @@ Configuration, options and output are in [docs/gate.md](docs/gate.md). How to co
 
 Mutation testing for F#: makes small changes in the code, such as `<` to `<=`, and reports those that no test notices. Coverage says which lines the tests run; this says whether the tests would notice if those lines were wrong.
 
-> **Trust: fsmutate builds the repository and runs its tests, and so runs its code**, as `dotnet test` does. It works in a copy and does not change your files.
+> **Trust: fsmutate builds the repository and runs its tests, and so runs its code**, as `dotnet test` does. fsmutate itself works in a copy and does not change your files, but the tests can.
 
 The package is not on nuget.org yet. Build it and install it from the directory:
 
@@ -79,7 +79,9 @@ src/Lib/Rules.fs:8:8 survived (compare): No test fails when `total >= 100` becom
 mutation score 73.6 % (13 killed, 1 timeout, 4 survived, 1 no coverage, 1 do not compile)
 ```
 
-Options, mutators, limits and how to use it with coding agents are in [docs/fsmutate.md](docs/fsmutate.md).
+Know the limits: only expressions on one line are changed, and all tests of a project run for each mutant that the project reaches. Mutants that were ignored or do not compile are not in the score. Tests that write to the build output need `--concurrency 1`.
+
+Options, mutators, all limits and how to use it with coding agents are in [docs/fsmutate.md](docs/fsmutate.md).
 
 ## Change guard
 

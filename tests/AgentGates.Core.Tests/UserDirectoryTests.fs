@@ -30,9 +30,8 @@ let tests =
                         Environment.GetFolderPath Environment.SpecialFolder.LocalApplicationData
                     else
                         match Environment.GetEnvironmentVariable "XDG_CACHE_HOME" with
-                        | null
-                        | "" -> Path.Combine(Environment.GetEnvironmentVariable "HOME", ".cache")
-                        | chosen -> chosen
+                        | chosen when not (String.IsNullOrEmpty chosen) && Path.IsPathFullyQualified chosen -> chosen
+                        | _ -> Path.Combine(Environment.GetEnvironmentVariable "HOME", ".cache")
 
                 Expect.equal (Path.GetDirectoryName found) parent "where the system keeps such things"
 

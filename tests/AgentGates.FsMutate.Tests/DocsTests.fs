@@ -35,7 +35,9 @@ let private options =
          |> ignore
 
          let usage = out.ToString()
-         optionsIn (usage.Substring(0, usage.IndexOf "OPTIONS:")) - set [ "--help" ])
+         let start = usage.IndexOf "OPTIONS:"
+         Expect.isGreaterThan start 0 "the first part of the help lists the options"
+         optionsIn (usage.Substring(0, start)) - set [ "--help" ])
 
 /// The first columns of the table with a heading.
 let private table (heading: string) =
