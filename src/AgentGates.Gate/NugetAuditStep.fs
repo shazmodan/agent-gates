@@ -180,7 +180,7 @@ let run
                 return
                     failed
                         "dotnet list package could not look at every project"
-                        (report.Errors |> List.truncate 20 |> List.map (redact >> shorten 300))
+                        (report.Errors |> List.truncate 20 |> List.map (redact >> Text.shorten 300))
             | _ when result.ExitCode <> 0 ->
                 return failed $"dotnet list package ended with exit code {result.ExitCode}" (lastLines redact result)
             | Ok report when report.Projects = 0 -> return failed "dotnet list package found no project" []

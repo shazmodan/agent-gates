@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M1 — Discovery and mutators (branch feature/fsmutate-m1-discovery)
+Milestone: plan 04 M2 — Schemata, workspace and build (branch feature/fsmutate-m2-schemata)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -107,6 +107,9 @@ Status: in review
   - [x] T1.2 Mutators
   - [x] T1.3 `--dry-run`, with the temporary copy (part of T2.2)
 - [ ] M2 — Schemata, workspace and build
+  - [x] T2.1 `Schemata` (ADR-027)
+  - [x] T2.2 Control module and project changes (the copy is from T1.3)
+  - [x] T2.3 `Build` with rollback
 - [ ] M3 — Test execution
 - [ ] M4 — `--since`, scoring, outputs, threshold
 - [ ] M5 — Docs, dogfooding, release prep

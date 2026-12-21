@@ -1,5 +1,19 @@
 # Decisions
 
+## ADR-027 — Mutants in the build (2026-12-21)
+Context: plan 04 M2.
+Decision:
+- **Mutants in each other are written in each other.** `a + b` has mutants of its own and of `a`. Those of `a` are in the `else` part of the outer one, so that each is there once.
+- **Of the errors of a build, those in the new text of a mutant decide.** Only that mutant can cause them, and they cause others next to it (ADR-025). When there are none, it is the innermost mutant around an error; then all on the line of one, such as for a value whose type became too general, which is an error at its name; then all of the file. The plan has no step for the line: one such value would leave out a whole file.
+- A mutant with an error that is inside of another one is tried again without that one. In `name + ".exe"` the compiler also reports `".exe"` → `""`, only because of the `-` around it. After five builds this stops, so that others are left to get a build that works. Such a mutant then counts as `CompileError`.
+- An error in a file without mutants cannot be of one that is known. The run ends with that error, as it does after ten builds.
+- The module with the switches is a `CompileBefore` item, which F# compiles before all files of the project. It has a name of its own next to the project file; a project that has such a file is refused.
+- `TreatWarningsAsErrors=false` and an empty `WarningsAsErrors` are given to `dotnet build`, and are not written in the projects: so they win over what a project says itself.
+- The reader of the binlog is one source file, `src/Shared/BuildLog.fs`, in both the gate and fsmutate, and not in `AgentGates.Core`: its library would come with the change guard, which builds nothing.
+- The module refuses a coverage file outside of the directory for temporary files by writing nothing. fsmutate reports a run without that file (M3).
+Consequences: at least two builds for a run. On `AgentGates.Core` 712 mutants take a minute.
+Deviation from plan: yes (04, section 7: the step for the line, and the second try).
+
 ## ADR-026 — Finding mutants (2026-12-21)
 Context: plan 04 M1.
 Decision:

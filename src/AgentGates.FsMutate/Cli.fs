@@ -10,6 +10,7 @@ open AgentGates.FsMutate.Model
 
 type private Arguments =
     | [<Unique>] Project of path: string
+    | Tests of path: string
     | [<Unique>] Mutators of ids: string
     | Exclude of glob: string
     | [<Unique>] Dry_Run
@@ -20,6 +21,7 @@ type private Arguments =
         member this.Usage =
             match this with
             | Project _ -> "the project with the code to change (.fsproj)."
+            | Tests _ -> "a project with tests of that code (.fsproj). Repeatable."
             | Mutators _ ->
                 let ids =
                     Mutators.all
@@ -58,6 +60,14 @@ let private findProject (root: string) (directory: string) (option: string) (pat
     | Some found when not (File.Exists(Path.Combine(root, found.Value))) -> Error $"{option}: there is no '{path}'"
     | Some found -> Ok found.Value
 
+let private allOrFirstError (results: Result<'a, string> list) : Result<'a list, string> =
+    (results, Ok [])
+    ||> List.foldBack (fun result all ->
+        match result, all with
+        | Error reason, _ -> Error reason
+        | Ok _, Error reason -> Error reason
+        | Ok value, Ok values -> Ok(value :: values))
+
 let private readGlobs (patterns: string list) : Result<Globs.Globs, string> =
     patterns
     |> List.tryPick (fun pattern ->
@@ -88,6 +98,7 @@ let private describe (mutant: Mutant) : string =
 
     match mutant.Status with
     | Ignored reason -> $"{place} {mutant.Mutator}: {original} (ignored: {reason})"
+    | CompileError -> $"{place} {mutant.Mutator}: {original} → {mutant.Replacement} (does not compile)"
     | _ -> $"{place} {mutant.Mutator}: {original} → {mutant.Replacement}"
 
 let private printLine (writer: TextWriter) (text: string) =
@@ -97,8 +108,17 @@ let private listMutants (out: TextWriter) (mutants: Mutant list) =
     for mutant in mutants do
         printLine out (describe mutant)
 
-    let ignored = mutants |> List.filter (fun m -> m.Status <> Pending)
-    printLine out $"{mutants.Length} mutants, {ignored.Length} of them ignored"
+    let count status = (List.filter status mutants).Length
+    let errors = count (fun m -> m.Status = CompileError)
+
+    let ignored =
+        count (fun m ->
+            match m.Status with
+            | Ignored _ -> true
+            | _ -> false)
+
+    let compiled = if errors = 0 then "" else $", {errors} that do not compile"
+    printLine out $"{mutants.Length} mutants, {ignored} of them ignored{compiled}"
 
 /// What the tool needs of the machine.
 type Host =
@@ -123,30 +143,53 @@ let private execute
                 | None -> Error "--project is needed"
                 | Some path -> findProject (Git.repoRoot repo) directory "--project" path
 
+            let tests =
+                args.GetResults Tests
+                |> List.map (findProject (Git.repoRoot repo) directory "--tests")
+                |> allOrFirstError
+                |> Result.bind (fun tests ->
+                    if tests.IsEmpty && not (args.Contains Dry_Run) then
+                        Error "--tests is needed, or --dry-run"
+                    else
+                        Ok tests)
+
             let mutators = chooseMutators (args.TryGetResult Mutators)
             let exclude = readGlobs (args.GetResults Exclude)
 
-            match project, mutators, exclude, host.Directory with
-            | Error reason, _, _, _
-            | _, Error reason, _, _
-            | _, _, Error reason, _
-            | _, _, _, Error reason -> return Error reason
-            | Ok _, Ok _, Ok _, Ok _ when not (args.Contains Dry_Run) ->
-                return Error "this version can only list the mutants, with --dry-run"
-            | Ok project, Ok mutators, Ok exclude, Ok parent ->
+            match project, tests, mutators, exclude, host.Directory with
+            | Error reason, _, _, _, _
+            | _, Error reason, _, _, _
+            | _, _, Error reason, _, _
+            | _, _, _, Error reason, _
+            | _, _, _, _, Error reason -> return Error reason
+            | Ok project, Ok tests, Ok mutators, Ok exclude, Ok parent ->
                 let! cancel = Async.CancellationToken
                 let warn text = printLine err $"fsmutate: {text}"
 
                 return!
                     Workspace.withCopy parent warn (args.Contains Keep_Temp) repo (fun copy ->
                         async {
-                            let! project = Projects.read (Path.Combine(copy, project))
+                            let path = Path.Combine(copy, project)
+                            let! project = Projects.read path
 
-                            return
+                            let found =
                                 project
                                 |> Result.bind (fun project ->
                                     readSources copy exclude project
-                                    |> Result.bind (Discover.run cancel mutators project.Defines))
+                                    |> Result.bind (fun sources ->
+                                        Discover.run cancel mutators project.Defines sources
+                                        |> Result.map (fun mutants -> sources, mutants)))
+
+                            let! mutants =
+                                match found with
+                                | Error reason -> async.Return(Error reason)
+                                | Ok(_, mutants) when args.Contains Dry_Run -> async.Return(Ok mutants)
+                                | Ok(sources, mutants) ->
+                                    let tests = tests |> List.map (fun test -> Path.Combine(copy, test))
+                                    Build.run copy path tests sources mutants
+
+                            return
+                                mutants
                                 |> Result.map (fun mutants ->
                                     listMutants out mutants
                                     0)
