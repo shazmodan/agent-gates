@@ -445,7 +445,12 @@ let gateTests =
                     |> List.ofSeq
 
                 Expect.equal (stepsIn "failedSteps") [ "missing" ] "failed"
-                Expect.equal (stepsIn "skippedSteps") [ "(gate)"; "after" ] "skipped, and nothing to compare with on main"
+
+                Expect.equal
+                    (stepsIn "skippedSteps")
+                    [ "(gate)"; "after" ]
+                    "skipped, and nothing to compare with on main"
+
                 Expect.equal (stepsIn "regressions") [ "arch" ] "still ran"
 
             testCase "--only runs a step without what it depends on"

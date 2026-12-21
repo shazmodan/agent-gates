@@ -21,7 +21,8 @@ type Changes =
     private
         {
             IgnoreCase: bool
-            Files: Map<string, AddedLines>
+            /// By the name for comparing, with the name that git has.
+            Files: Map<string, string * AddedLines>
         }
 
 let private keyOf (ignoreCase: bool) (path: string) =
@@ -50,9 +51,23 @@ let changesOf (ignoreCase: bool) (diff: Diff.FileChange list) (untracked: string
         Files =
             tracked @ (untracked |> List.map (fun path -> path, All))
             |> List.groupBy (fst >> keyOf ignoreCase)
-            |> List.map (fun (key, files) -> key, files |> List.map snd |> List.reduce union)
+            |> List.map (fun (key, files) -> key, (fst files.Head, files |> List.map snd |> List.reduce union))
             |> Map.ofList
     }
+
+/// The names of the changed files that still exist.
+let changedFiles (changes: Changes) : string list =
+    changes.Files |> Map.toList |> List.map (snd >> fst)
+
+/// The added lines of a file, when it changed.
+let addedLines (changes: Changes) (path: string) : AddedLines option =
+    changes.Files.TryFind(keyOf changes.IgnoreCase path) |> Option.map snd
+
+/// The names that git has for changed files, from names that another tool gave.
+let changedNames (changes: Changes) (paths: string list) : Set<string> =
+    paths
+    |> List.choose (fun path -> changes.Files.TryFind(keyOf changes.IgnoreCase path) |> Option.map fst)
+    |> set
 
 /// Without a baseline: new is what starts on an added line. A finding about a file as a whole is new when the
 /// change touches the file. One without a place cannot be told apart, and counts as old.
@@ -60,7 +75,7 @@ let byLines (changes: Changes) (finding: Finding) : FindingClass =
     match finding.Location with
     | None -> Legacy
     | Some location ->
-        match changes.Files.TryFind(keyOf changes.IgnoreCase location.Path) with
+        match addedLines changes location.Path with
         | None -> Legacy
         | Some All -> New
         | Some(Lines _) when location.StartLine = 0 -> New

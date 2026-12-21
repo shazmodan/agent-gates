@@ -25,6 +25,10 @@
     <Compile Include="ChangeGuardStep.fs" />
     <Compile Include="GateFiles.fs" />
     <Compile Include="Classify.fs" />
+    <Compile Include="XmlInput.fs" />
+    <Compile Include="TestResults.fs" />
+    <Compile Include="DiffCoverage.fs" />
+    <Compile Include="TestStep.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Cli.fs" />
   </ItemGroup>

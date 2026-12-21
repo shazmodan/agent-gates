@@ -2,6 +2,7 @@
 module AgentGates.Gate.Cli
 
 open System
+open System.Collections.Generic
 open System.IO
 open System.Threading
 open Argu
@@ -139,7 +140,43 @@ type private Plan =
 
     member plan.Root = Git.repoRoot plan.Repo
 
-let private runStep (plan: Plan) (step: Step) : Async<StepResult> =
+/// The coverage that each test step of this run read. A report of an earlier run is never used.
+type private Coverages = Dictionary<string, Result<DiffCoverage.Coverage, string>>
+
+let private runTests (plan: Plan) (coverages: Coverages) (step: Step) : Async<StepResult> =
+    async {
+        let isBuilt =
+            plan.Steps
+            |> List.exists (fun other -> other.Work = Builtin Build && List.contains other.Id step.DependsOn)
+
+        let needsCoverage =
+            plan.Steps
+            |> List.exists (fun other -> other.Work = Builtin DiffCoverage && List.contains step.Id other.DependsOn)
+
+        let isChanged path =
+            (Classify.addedLines plan.Changes path).IsSome
+
+        let! result, coverage =
+            TestStep.run plan.Root plan.Config.Solution isBuilt (if needsCoverage then Some isChanged else None) step
+
+        coverages[step.Id] <- coverage
+        return result
+    }
+
+let private runDiffCoverage (plan: Plan) (coverages: Coverages) (step: Step) : StepResult =
+    let coverage =
+        step.DependsOn
+        |> List.tryPick (fun id ->
+            match coverages.TryGetValue id with
+            | true, coverage -> Some coverage
+            | _ -> None)
+
+    let threshold =
+        step.Threshold |> Option.defaultValue plan.Config.Policy.DiffCoverage
+
+    TestStep.diffCoverage plan.Changes threshold coverage step
+
+let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<StepResult> =
     match step.Work with
     | Command command -> CommandStep.run plan.Root step command
     | Builtin Build -> BuildStep.run plan.Root plan.Config.Solution step
@@ -152,6 +189,8 @@ let private runStep (plan: Plan) (step: Step) : Async<StepResult> =
             plan.Config.Policy.FailOn
             plan.AcceptGateChange
             step
+    | Builtin Test -> runTests plan coverages step
+    | Builtin DiffCoverage -> async.Return(runDiffCoverage plan coverages step)
     | Builtin builtin ->
         let name = builtins |> List.find (fun (_, b) -> b = builtin) |> fst
         async.Return(failed step.Id $"this version cannot run the builtin '{name}' yet" [])
@@ -231,7 +270,7 @@ let private makePlan (directory: string) (args: ParseResults<Arguments>) : Async
 /// Runs the steps and writes the reports; gives the exit code.
 let private runPlan (out: TextWriter) (format: OutputFormat) (plan: Plan) : Async<Result<int, string>> =
     async {
-        let! results = plan.Steps |> Runner.run (runStep plan)
+        let! results = plan.Steps |> Runner.run (runStep plan (Coverages()))
         let results = Option.toList plan.GateFiles @ results
         let redact = Redact.forThisProcess ()
 

@@ -65,6 +65,10 @@ Status: implementing
   - [x] T2.3 Format step (ADR-018)
   - [x] T2.4 Change-guard step (ADR-018)
 - [ ] M3 — Tests and diff coverage
+  - [x] Three security follow-ups of M2
+  - [x] T3.1 Spike: `dotnet test`, TRX, coverage (ADR-019)
+  - [x] T3.2 Test step
+  - [x] T3.3 Diff-coverage step
 - [ ] M4 — Baseline and ratchet
 - [ ] M5 — Hints, explain, init, doctor, nuget-audit, markdown
 - [ ] M6 — Integration docs, dogfooding, release prep
@@ -90,6 +94,7 @@ Status: implementing
 - Plan 05 M1: CG030 reports the test "a valid configuration is still a tool error, because no step can run yet". Steps can run now, so a test for exit code 1 replaced it. The owner let the recommended option be taken (2026-12-20): merge with this one known error, without an exception.
 - Plan 05 M2 security: response files (`Directory.Build.rsp`) change how `dotnet build` runs; GATE003 and change-guard report a change of them, and the build step does not pass `-noAutoResponse`, because repositories need them.
 - Plan 05 M2, for the README (M6): `--accept-gate-change` is for a person only, and CI has to give `--since` itself.
+- Plan 05 M3: `[ExcludeFromCodeCoverage]` and coverage settings in run settings take lines out of the diff coverage without a word. change-guard could report new ones.
 - Plan 05 M2 security: a program that a step leaves running can still write under `.gate` while later steps run (needs job objects or process groups, as in ADR-006).
 - Plan 05 M1 security (extra round): the limit for finding paths counts the parts of a directory, not those of the links that it leads through (at most 40). A step can make long chains of links outside of the repository, which then take longer than the limit says.
 - Plan 05 M1 security (extra round): `realPath` builds the path again for every part. The worst case within the limit is estimated at 30 s; building it once would avoid that.
