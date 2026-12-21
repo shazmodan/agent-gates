@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M4 — `--since`, score, reports (branch feature/fsmutate-m4-reports)
+Milestone: plan 04 M5 — Docs, dogfooding, release prep (branch feature/fsmutate-m5-docs)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -114,11 +114,15 @@ Status: in review
   - [x] T3.1 Runners
   - [x] T3.2 Run without a mutant, and reachability
   - [x] T3.3 Runs for each mutant
-- [ ] M4 — `--since`, scoring, outputs, threshold
+- [x] M4 — `--since`, scoring, outputs, threshold (merged 2026-12-21; both approved in round 1)
   - [x] T4.1 `--since`
   - [x] T4.2 Score and `--threshold`
   - [x] T4.3 Text, JSON and SARIF (ADR-029)
 - [ ] M5 — Docs, dogfooding, release prep
+  - [x] T5.1 README and docs/fsmutate.md
+  - [x] T5.2 CI job `mutants`. A first run by hand on what M1 to M4 changed in the library found that `Text.shorten` and `UserDirectory` had no tests there; they have now.
+  - [ ] T5.3 Performance check
+  - [ ] T5.4 Tag `fsmutate-v0.1.0` (after M6)
 - [ ] M6 — Gate runner integration
 
 ## Follow-ups (non-blocking review findings, ideas)
