@@ -294,10 +294,10 @@ let private readResult (root: string) (step: Step) (result: ProcessResult) : Res
         let unknown = found.Findings |> List.tryFind isNotUnderstood
 
         match ownError result, unknown with
-        | Some line, _ -> Error $"it could not do all of its work: {shorten 300 line}"
+        | Some line, _ -> Error $"it could not do all of its work: {Text.shorten 300 line}"
         | None, Some finding ->
             Error
-                $"this version of the gate does not understand a message of {finding.RuleId}: {shorten 300 finding.Message}"
+                $"this version of the gate does not understand a message of {finding.RuleId}: {Text.shorten 300 finding.Message}"
         // It ends with another code when an analyzer gives an error.
         | None, None when
             result.ExitCode = 0

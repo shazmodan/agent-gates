@@ -1,5 +1,22 @@
 # Decisions
 
+## ADR-027 — Mutants in the build (2026-12-21)
+Context: plan 04 M2.
+Decision:
+- **Mutants in each other are written in each other.** `a + b` has mutants of its own and of `a`. Those of `a` are in the `else` part of the outer one, so that each is there once.
+- **Of the errors of a build, those in the new text of a mutant decide.** Only that mutant can cause them, and they cause others next to it (ADR-025). When there are none, it is the innermost mutant around an error; then all on the line of one, such as for a value whose type became too general, which is an error at its name; then all of the file. The plan has no step for the line: one such value would leave out a whole file.
+- A mutant with an error that is inside of another one is tried again without that one. In `name + ".exe"` the compiler also reports `".exe"` → `""`, only because of the `-` around it. After five builds this stops, so that others are left to get a build that works. Such a mutant then counts as `CompileError`.
+- An error in a file without mutants cannot be of one that is known, although a mutant can have caused it. The run ends with that error, as it does after ten builds.
+- The module with the switches is a `CompileBefore` item, which F# compiles before all files of the project. It has a name of its own next to the project file; a project that has such a file is refused.
+- `TreatWarningsAsErrors=false` and an empty `WarningsAsErrors` are given to `dotnet build`, and are not written in the projects: so they win over what a project says itself.
+- The reader of the binlog is one source file, `src/Shared/BuildLog.fs`, in both the gate and fsmutate, and not in `AgentGates.Core`: its library would come with the change guard, which builds nothing.
+- `CompileError` says that a mutant cannot be written with its switch. Alone it could compile: `let a = None` is generic, and `let a = (if … then None else Some [])` is not. A mutant around the place of an error that another one caused can also be left out. Both are no result, and not a wrong one; the README has to say so (M5).
+- At most 100 mutants on a line; the others are `Ignored`.
+- The module writes only in directories of fsmutate, with names that start with `fsmutate-`, in the one for temporary files. Each program makes a new file next to the name that it gets, as tests can start other programs. Everything else is refused by writing nothing, and fsmutate reports a run without such a file (M3).
+- Before fsmutate writes a file of the copy, it checks that no link leads out of the copy: the build can have made one.
+Consequences: at least two builds for a run. On `AgentGates.Core` 712 mutants take a minute.
+Deviation from plan: yes (04, section 7: the step for the line, and the second try).
+
 ## ADR-026 — Finding mutants (2026-12-21)
 Context: plan 04 M1.
 Decision:

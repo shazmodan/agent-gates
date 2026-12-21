@@ -61,7 +61,7 @@ let toFindings (place: string -> string option) (failures: TestResults.Failure l
             Tool = tool
             RuleId = rule.Id
             Severity = Severity.Error
-            Message = $"{failure.Name}: {message}" |> shorten maxMessage
+            Message = $"{failure.Name}: {message}" |> Text.shorten maxMessage
             Location =
                 failure.Frames
                 |> List.tryPick (fun (file, line) ->

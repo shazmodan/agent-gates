@@ -64,6 +64,7 @@ let tests =
                         "there is no 'nothing'; the mutators are bool, not"
                         project @ [ "--mutators"; "," ], "--mutators needs at least one"
                         project @ [ "--exclude"; "/src" ], "--exclude: '/src' must be relative"
+                        project @ [ "--tests"; "src/B.fsproj" ], "--tests: there is no 'src/B.fsproj'"
                         project, "no directory"
                     ] do
                     let code, out, err = run args
@@ -73,12 +74,12 @@ let tests =
                 use out = new StringWriter()
                 use err = new StringWriter()
 
-                // The directory is not used.
+                // Said before the copy is made.
                 let host: Cli.Host = { Directory = Ok repo.Root }
 
                 let code =
                     Cli.runIn host repo.Root CancellationToken.None out err [| "--project"; "src/A.fsproj" |]
 
                 Expect.equal code 2 "nothing to do"
-                Expect.stringContains (err.ToString()) "only list the mutants, with --dry-run" "why"
+                Expect.stringContains (err.ToString()) "--tests is needed, or --dry-run" "why"
         ]

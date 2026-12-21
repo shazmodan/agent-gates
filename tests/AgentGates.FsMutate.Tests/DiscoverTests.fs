@@ -282,6 +282,11 @@ let private general =
                 let found = find Mutators.all [] $"module A\nlet a = {sum}\n"
                 let ignored = found |> List.filter (fun m -> m.Status = Ignored "too long")
                 Expect.equal (found.Length, ignored.Length) (999, 500) "those with more than 500 numbers"
+
+                let isTooMany m =
+                    m.Status = Ignored "too many on the line"
+
+                Expect.equal (found |> List.filter isTooMany).Length 499 "and none after the first hundred of a line"
                 Expect.all ignored (fun m -> m.Original.Length = 201 && m.Original.EndsWith '…') "a part is shown"
 
             // Alone, because the memory is that of the whole program.

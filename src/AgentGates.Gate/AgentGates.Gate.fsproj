@@ -22,6 +22,7 @@
     <Compile Include="OutputDirectory.fs" />
     <Compile Include="SarifInput.fs" />
     <Compile Include="CommandStep.fs" />
+    <Compile Include="../Shared/BuildLog.fs" Link="BuildLog.fs" />
     <Compile Include="BuildStep.fs" />
     <Compile Include="FormatStep.fs" />
     <Compile Include="ChangeGuardStep.fs" />

@@ -40,15 +40,6 @@ let failed (id: string) (reason: string) (output: string list) : StepResult =
         Duration = TimeSpan.Zero
     }
 
-/// At most so many characters, with a sign that something is missing. Never half of a surrogate pair.
-let shorten (length: int) (text: string) : string =
-    if text.Length <= length then
-        text
-    else
-        let cut = length - 1
-        let cut = if Char.IsHighSurrogate text[cut - 1] then cut - 1 else cut
-        text.Substring(0, cut) + "…"
-
 let private maxOutputLines = 20
 let private maxOutputLineLength = 300
 
@@ -61,7 +52,7 @@ let lastLines (redact: string -> string) (result: Process.ProcessResult) : strin
     |> Seq.map (redact >> Text.sanitizeForTerminal >> _.TrimEnd())
     |> Seq.filter ((<>) "")
     |> Seq.truncate maxOutputLines
-    |> Seq.map (shorten maxOutputLineLength)
+    |> Seq.map (Text.shorten maxOutputLineLength)
     |> List.ofSeq
     |> List.rev
 

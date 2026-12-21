@@ -69,3 +69,18 @@ let section (heading: string) (document: string) : string =
     match document.ReplaceLineEndings("\n").Split($"\n## {heading}\n", 2) with
     | [| _; rest |] -> (rest.Split("\n## ", 2)[0]).Trim()
     | _ -> ""
+
+/// At most so many characters, with a sign that something is missing. Never half of a surrogate pair.
+let shorten (length: int) (text: string) : string =
+    if text.Length <= length then
+        text
+    else
+        let cut = length - 1
+
+        let cut =
+            if cut > 0 && Char.IsHighSurrogate text[cut - 1] then
+                cut - 1
+            else
+                cut
+
+        text.Substring(0, cut) + "…"

@@ -44,7 +44,7 @@ let private maxMessageLength = 2000
 
 /// The message as it is listed. SARIF has all of it.
 let private messageOf (finding: Finding) =
-    finding.Message |> clean |> shorten maxMessageLength
+    finding.Message |> clean |> Text.shorten maxMessageLength
 
 /// Classifies the findings of all steps. `classOf` gets the id of a step and its findings.
 let classifyAll
@@ -83,7 +83,7 @@ let classifyAll
                 Finding = finding
                 Fix =
                     helpOf.TryFind finding.RuleId
-                    |> Option.map (Text.normalizeWhitespace >> shorten maxFixLength)
+                    |> Option.map (Text.normalizeWhitespace >> Text.shorten maxFixLength)
             }))
 
 /// Classifies each finding on its own.
@@ -202,7 +202,7 @@ let withBaseline (byLines: string list) (failures: (string * string) list) : str
         "compared with the base"
 
         for step, reason in failures do
-            $"'{step}' could not run on the base ({shorten maxFixLength reason})"
+            $"'{step}' could not run on the base ({Text.shorten maxFixLength reason})"
 
         if not byLines.IsEmpty then
             let steps = String.concat ", " byLines

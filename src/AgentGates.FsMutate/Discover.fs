@@ -24,6 +24,11 @@ let private maxShown = 200
 
 let private tooLong = Ignored "too long"
 
+/// Most mutants on one line. They are in each other, and the compiler has a limit for that.
+let private maxOnLine = 100
+
+let private tooMany = Ignored "too many on the line"
+
 /// How long a file can take. Only one that was made for it needs more than a few seconds.
 let private timeLimit = TimeSpan.FromMinutes 1.0
 
@@ -273,7 +278,18 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
                 Status = status
             })
         // The outer one first.
-        |> List.sortBy (fun m -> m.Span.Line, m.Span.Column, -m.Span.EndLine, -m.Span.EndColumn, m.Mutator))
+        |> List.sortBy (fun m -> m.Span.Line, m.Span.Column, -m.Span.EndLine, -m.Span.EndColumn, m.Mutator)
+        |> List.groupBy _.Span.Line
+        |> List.collect (fun (_, mutants) ->
+            mutants
+            |> List.mapi (fun i m ->
+                if i >= maxOnLine && m.Status = Pending then
+                    { m with
+                        Status = tooMany
+                        Replacement = ""
+                    }
+                else
+                    m)))
 
 /// Enough for expressions that are nested deeply.
 let private stackSize = 256 * 1024 * 1024
