@@ -1,7 +1,7 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M0 — Scaffolding and spikes (branch feature/fsmutate-m0-scaffolding)
+Milestone: plan 04 M1 — Discovery and mutators (branch feature/fsmutate-m1-discovery)
 Status: in review
 
 ## Milestones (plan 01 — change guard)
@@ -98,11 +98,14 @@ Status: in review
   - [x] T7.2 `gate init`, `gate doctor`, hints
 
 ## Plan 04 — fsmutate
-- [ ] M0 — Scaffolding and spikes
+- [x] M0 — Scaffolding and spikes (merged 2026-12-21; reviewer approved in round 2, security in round 1)
   - [x] T0.1 Projects, packaging, `--help`, `--version`, plan in docs/plan.md
   - [x] T0.2 Fixture Calc with Expecto and xUnit tests
   - [x] T0.3 Spikes (ADR-025)
 - [ ] M1 — Discovery and mutators
+  - [x] T1.1 `Discover` (ADR-026)
+  - [x] T1.2 Mutators
+  - [x] T1.3 `--dry-run`, with the temporary copy (part of T2.2)
 - [ ] M2 — Schemata, workspace and build
 - [ ] M3 — Test execution
 - [ ] M4 — `--since`, scoring, outputs, threshold

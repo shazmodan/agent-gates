@@ -5,16 +5,20 @@
     <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="DiscoverTests.fs" />
+    <Compile Include="WorkspaceTests.fs" />
     <Compile Include="CliTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Expecto" />
+    <PackageReference Include="Expecto.FsCheck" />
     <PackageReference Include="YoloDev.Expecto.TestSdk" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgentGates.FsMutate\AgentGates.FsMutate.fsproj" />
+    <ProjectReference Include="..\AgentGates.TestSupport\AgentGates.TestSupport.fsproj" />
   </ItemGroup>
 </Project>

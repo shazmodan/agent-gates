@@ -1,5 +1,18 @@
 # Decisions
 
+## ADR-026 — Finding mutants (2026-12-21)
+Context: plan 04 M1.
+Decision:
+- `Discover` uses `ParsedInput.fold` of FCS, which gives every expression with everything around it. A place that nothing can be changed in (section 6) is found by looking at what is around, so there is no walk of our own to keep up to date. Syntax that `fold` does not visit gives no mutants, which is safe.
+- All mutators are in one file, `Mutators.fs`, because each is a few lines.
+- **`a = b` as the argument of something that looks like a method or a case is left out** (`Person(Name = x)`, `Circle (radius = 1)`): the untyped tree has no difference between a named argument and a comparison, and an `if` around a named argument could change what the code means without a compile error. So a comparison directly in such a call, such as `Assert.True(a = b)` or `Some(a = b)`, has no `compare` mutant. In calls of functions with a small first letter it has one.
+- An `inline` function is left out when its source has `^T` or a constraint with `member`. That is decided by its text.
+- Nothing is changed in an interpolated string, also not in its expressions, because quotes are not always allowed there.
+- The symbols for `#if` come from MSBuild after its targets for the framework ran, so `NET8_0_OR_GREATER` counts. Of several frameworks the first is used.
+- A mutant that cannot be made is listed with `Ignored` and its reason. A file that cannot be parsed is an error of the tool: its project does not compile.
+- The temporary copy is part of this milestone already, because `--dry-run` reads the project (ADR-025). It has what `git ls-files` gives, tracked and untracked. Links are followed only to files of the repository that are not git's own. The directory can only be read by the user.
+Consequences: the copy has no `.git`, so packages that read it during the build (such as MinVer) find nothing there. Deviation from plan: the files of the mutators (section 7), the time of the copy (M2).
+
 ## ADR-025 — Spikes for fsmutate (2026-12-21)
 Context: plan 04 M0. Tried on Windows with the fixture Calc; `RuntimeTests` repeats the parts about the test runners on both systems.
 Decision:

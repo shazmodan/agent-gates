@@ -40,23 +40,33 @@ let dotnet (directory: string) (variables: (string * string) list) (args: string
     | Ok result -> result.ExitCode, result.StdOut + result.StdErr
     | Error e -> failtest (Process.describe e)
 
+/// The files of the fixture, with their paths from its top.
+let files: (string * string) list =
+    let source = Path.Combine(repository, "tests", "fixtures", "Calc")
+
+    [
+        for file in Directory.GetFiles(source, "*", SearchOption.AllDirectories) do
+            let path = Path.GetRelativePath(source, file).Replace('\\', '/')
+            let parts = path.Split '/'
+
+            if not (Array.contains "bin" parts || Array.contains "obj" parts) then
+                path, File.ReadAllText file
+
+        // The same SDK as here.
+        "global.json", File.ReadAllText(Path.Combine(repository, "global.json"))
+        ".gitignore", "bin/\nobj/\n"
+    ]
+
 /// Calls `work` with the directory of a copy, which is removed afterwards.
 let withCalc (work: string -> 'a) : 'a =
     let directory = tempDirectory "agent-gates-calc"
-    let source = Path.Combine(repository, "tests", "fixtures", "Calc")
 
     try
-        for file in Directory.GetFiles(source, "*", SearchOption.AllDirectories) do
-            let path = Path.GetRelativePath(source, file)
-            let parts = path.Split Path.DirectorySeparatorChar
+        for path, text in files do
+            let target = Path.Combine(directory, path)
+            Directory.CreateDirectory(Path.GetDirectoryName target) |> ignore
+            File.WriteAllText(target, text)
 
-            if not (Array.contains "bin" parts || Array.contains "obj" parts) then
-                let target = Path.Combine(directory, path)
-                Directory.CreateDirectory(Path.GetDirectoryName target) |> ignore
-                File.Copy(file, target)
-
-        // The same SDK as here.
-        File.Copy(Path.Combine(repository, "global.json"), Path.Combine(directory, "global.json"))
         work directory
     finally
         deleteTreeWithRetry directory
