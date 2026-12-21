@@ -1,0 +1,341 @@
+/// Runs analyzers of FSharp.Analyzers.SDK on the F# projects of the solution (ADR-023).
+module AgentGates.Gate.FSharpAnalyzersStep
+
+open System
+open System.IO
+open System.Text.Json
+open System.Text.RegularExpressions
+open System.Xml
+open AgentGates.Core
+open AgentGates.Core.Findings
+open AgentGates.Core.Process
+open AgentGates.Gate.Config
+open AgentGates.Gate.Step
+
+/// Largest output that is kept, in bytes.
+let private maxOutput = 20 * 1024 * 1024
+
+let private resultFile = "analyzers.sarif"
+
+/// The program and first arguments of the installed tool.
+let installed: string * string list = "dotnet", [ Tools.fsharpAnalyzers.Command ]
+
+/// The analyzers that `gate init` looks for.
+let package = "FSharp.CognitiveComplexity.Analyzers"
+
+/// The messages with a measured value: the name of the function, then the value. They are a contract with the
+/// analyzers (plan 02 §8).
+let private measured =
+    [
+        "FCC001", @"^Cognitive complexity of '(.+)' is ([0-9]+) \(limit [0-9]+\)"
+        "FCC002", "^Match nesting depth in '(.+)' is ([0-9]+)"
+        "FCC003", "^'(.+)' has ([0-9]+) parameters"
+        "FCC004", "^'(.+)' is ([0-9]+) lines long"
+    ]
+    |> List.map (fun (rule, pattern) -> rule, Regex(pattern, RegexOptions.CultureInvariant))
+
+/// Adds the measured value to a finding that has one, so that a worse one is seen. The name of the function is what
+/// makes it the same finding: the rest of the message changes with the value.
+let withMetric (finding: Finding) : Finding =
+    measured
+    |> List.tryFind (fun (rule, _) -> rule = finding.RuleId)
+    |> Option.map (fun (_, pattern) -> pattern.Match finding.Message)
+    |> Option.filter _.Success
+    |> Option.map (fun found ->
+        let name = found.Groups[1].Value
+
+        // The name of a value without one has its line in it.
+        let subject =
+            if name.StartsWith("<anonymous", StringComparison.Ordinal) then
+                "<anonymous>"
+            else
+                name
+
+        { finding with
+            Fingerprint = ""
+            Properties =
+                finding.Properties
+                |> Map.add "metric.value" found.Groups[2].Value
+                |> Map.add "metric.direction" "higher-is-worse"
+                |> Map.add SarifInput.subjectProperty subject
+        })
+    |> Option.defaultValue finding
+
+/// Whether the tool says that it looked at everything. It ends with 0 also when a project does not compile.
+let isComplete (sarif: string) : bool =
+    try
+        use document = JsonDocument.Parse sarif
+
+        let invocations =
+            [
+                for run in document.RootElement.GetProperty("runs").EnumerateArray() do
+                    match run.TryGetProperty "invocations" with
+                    | true, invocations -> yield! invocations.EnumerateArray()
+                    | false, _ -> ()
+            ]
+
+        not invocations.IsEmpty
+        && invocations
+           |> List.forall (fun invocation ->
+               match invocation.TryGetProperty "executionSuccessful" with
+               | true, value -> value.ValueKind = JsonValueKind.True
+               | _ -> false)
+    with
+    | :? JsonException
+    | :? InvalidOperationException
+    | :? Collections.Generic.KeyNotFoundException -> false
+
+/// Whether the text of a project says that it has tests. One that cannot be read has none, so that it is analyzed.
+let isTestProject (text: string) : bool =
+    let mutable found = false
+
+    let visit (reader: XmlReader) =
+        match reader.LocalName with
+        | "PackageReference" ->
+            if "Microsoft.NET.Test.Sdk".Equals(reader.GetAttribute "Include", StringComparison.OrdinalIgnoreCase) then
+                found <- true
+
+            false
+        | "IsTestProject" ->
+            if reader.ReadElementContentAsString().Trim().Equals("true", StringComparison.OrdinalIgnoreCase) then
+                found <- true
+
+            true
+        | _ -> false
+
+    match XmlInput.read text visit with
+    | Ok() -> found
+    | Error _ -> false
+
+let private hasExtension (extension: string) (path: string) =
+    path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+
+let private runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) =
+    let spec = Process.spec executable args root
+
+    Process.run
+        { spec with
+            Timeout = timeout
+            MaxOutputBytes = maxOutput
+            Environment =
+                { spec.Environment with
+                    Set = ("MSBUILDDISABLENODEREUSE", "1") :: spec.Environment.Set
+                }
+        }
+
+/// The F# projects of the solution, as full paths. Without a solution, what `dotnet build` would find.
+let private findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
+    let list (args: string list) (directory: string) =
+        async {
+            match! runDotnet root (TimeSpan.FromMinutes 2.0) "dotnet" ([ "sln" ] @ args @ [ "list" ]) with
+            | Error e -> return Error(Process.describe e)
+            | Ok result when result.ExitCode <> 0 ->
+                return Error $"dotnet sln list ended with exit code {result.ExitCode}"
+            | Ok result ->
+                return
+                    Text.splitLines result.StdOut
+                    |> List.map _.Trim()
+                    |> List.filter (hasExtension ".fsproj")
+                    |> List.map (fun path -> Path.GetFullPath(Path.Combine(directory, path.Replace('\\', '/'))))
+                    |> Ok
+        }
+
+    match solution with
+    | Some path when hasExtension ".fsproj" path -> async.Return(Ok [ Path.Combine(root, path) ])
+    | Some path when hasExtension ".csproj" path -> async.Return(Ok [])
+    | Some path when hasExtension ".slnf" path ->
+        async.Return(Error "this step cannot read a solution filter; use a solution or a project")
+    | Some path -> list [ path ] (Path.GetDirectoryName(Path.Combine(root, path)))
+    | None ->
+        let files = Directory.GetFiles root |> List.ofArray
+
+        if files |> List.exists (fun f -> hasExtension ".sln" f || hasExtension ".slnx" f) then
+            list [] root
+        else
+            async.Return(Ok(files |> List.filter (hasExtension ".fsproj")))
+
+/// The directory where NuGet keeps the packages of the user.
+let private globalPackages (root: string) : Async<Result<string, string>> =
+    async {
+        match!
+            runDotnet root (TimeSpan.FromMinutes 1.0) "dotnet" [ "nuget"; "locals"; "global-packages"; "--list" ]
+        with
+        | Error e -> return Error(Process.describe e)
+        | Ok result ->
+            let start = "global-packages: "
+
+            return
+                Text.splitLines result.StdOut
+                |> List.tryFind _.StartsWith(start, StringComparison.Ordinal)
+                |> Option.map (fun line -> line.Substring(start.Length).Trim())
+                |> Option.filter Path.IsPathFullyQualified
+                |> Option.map Ok
+                |> Option.defaultValue (Error "dotnet does not say where NuGet keeps its packages")
+    }
+
+/// Where the analyzers are, or why they cannot be used. `top` is the working tree of the change, also for the base:
+/// both are judged by the same analyzers.
+let findAnalyzers (top: string) (paths: string list) : Async<Result<string list, string>> =
+    async {
+        let! packages =
+            if paths |> List.exists _.StartsWith(nugetPlaceholder, StringComparison.Ordinal) then
+                globalPackages top
+            else
+                async.Return(Ok "")
+
+        return
+            packages
+            |> Result.bind (fun packages ->
+                let directories =
+                    paths
+                    |> List.map (fun path ->
+                        if path.StartsWith(nugetPlaceholder, StringComparison.Ordinal) then
+                            path, Path.Combine(packages, path.Substring(nugetPlaceholder.Length + 1))
+                        else
+                            path, Path.Combine(top, path))
+
+                let hasAnalyzers directory =
+                    Directory.Exists directory
+                    && not (Seq.isEmpty (Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories)))
+
+                match directories |> List.filter (snd >> hasAnalyzers >> not) with
+                | [] when paths.IsEmpty ->
+                    Error
+                        $"GATE002: gate.json names no analyzers; set 'analyzers' of the step, for example to those of {package}"
+                | [] -> Ok(directories |> List.map snd)
+                | missing ->
+                    let missing = missing |> List.map fst |> String.concat ", "
+
+                    Error
+                        $"GATE002: there are no analyzers in {missing}; a project gets them with a PackageReference and `dotnet restore`")
+    }
+
+/// Numbers in a version are compared as numbers, and a version comes after its previews.
+let private versionKey (version: string) =
+    let parts = version.Split('-', 2)
+
+    let key (text: string) =
+        text.Split '.'
+        |> List.ofArray
+        |> List.map (fun part ->
+            match Int32.TryParse part with
+            | true, number -> 0, number, ""
+            | _ -> 1, 0, part)
+
+    key parts[0], parts.Length = 1, (if parts.Length = 1 then [] else key parts[1])
+
+/// The newest version of the package in a directory of packages, as it is written in `gate.json`.
+let newestIn (packages: string) : string option =
+    let name = package.ToLowerInvariant()
+    let directory = Path.Combine(packages, name)
+
+    if Directory.Exists directory then
+        Directory.GetDirectories directory
+        |> List.ofArray
+        |> List.filter (fun version -> Directory.Exists(Path.Combine(version, "analyzers/dotnet/fs")))
+        |> List.map Path.GetFileName
+        |> List.sortByDescending versionKey
+        |> List.tryHead
+        |> Option.map (fun version -> $"{nugetPlaceholder}/{name}/{version}/analyzers/dotnet/fs")
+    else
+        None
+
+/// The analyzers that are there to use, for `gate init`.
+let findPackage (root: string) : Async<string option> =
+    async {
+        let! packages = globalPackages root
+        return packages |> Result.toOption |> Option.bind newestIn
+    }
+
+let private readResult (root: string) (step: Step) (exitCode: int) : Result<SarifInput.SarifResult, string> =
+    SarifInput.readText root step.Id resultFile
+    |> Result.mapError (fun reason -> $"fsharp-analyzers gave no result: {reason}")
+    |> Result.bind (fun text ->
+        if isComplete text then
+            SarifInput.readWith withMetric root step.Id resultFile
+        else
+            Error
+                "the analyzers did not see everything, because a project does not compile; does the step depend on the one with 'build'?")
+    |> Result.bind (fun found ->
+        // The tool ends with another code than 0 when an analyzer gives an error, and also when one crashes.
+        if
+            exitCode = 0
+            || found.Findings |> List.exists (fun f -> f.Severity = Severity.Error)
+        then
+            // A file can be in several projects.
+            Ok
+                { found with
+                    Findings = found.Findings |> List.distinctBy (fun f -> f.RuleId, f.Location, f.Message)
+                }
+        else
+            Error $"fsharp-analyzers ended with exit code {exitCode}, but gave no error")
+
+/// Runs the analyzers on every F# project, except those with tests. `top` is the working tree of the change.
+let run
+    (executable: string, firstArgs: string list)
+    (top: string)
+    (root: string)
+    (solution: string option)
+    (analyzers: Analyzers)
+    (step: Step)
+    : Async<StepResult> =
+    async {
+        let redact = Redact.forThisProcess ()
+
+        let failed reason output =
+            failed step.Id reason output |> redactResult redact
+
+        let! directories = findAnalyzers top analyzers.Paths
+
+        let! projects =
+            match directories with
+            | Error reason -> async.Return(Error reason)
+            | Ok _ -> findProjects root solution
+
+        let isAnalyzed (project: string) =
+            analyzers.IncludeTests
+            || not (
+                File.Exists project
+                && SarifInput.readOrdinary project |> Result.exists isTestProject
+            )
+
+        match directories, projects |> Result.map (List.filter isAnalyzed), OutputDirectory.forStep root step.Id with
+        | Error reason, _, _
+        | _, Error reason, _
+        | _, _, Error reason -> return failed reason []
+        | _, Ok [], _ -> return failed "the solution has no F# project to look at" []
+        | Ok directories, Ok projects, Ok _ ->
+            let args =
+                firstArgs
+                @ [ "--project" ]
+                @ projects
+                @ [ "--analyzers-path" ]
+                @ directories
+                @ [ "--code-root"; root; "--report"; $".gate/run/{step.Id}/{resultFile}" ]
+
+            match! runDotnet root step.Timeout executable args with
+            | Error e -> return failed (Process.describe e) []
+            | Ok result when isMissingTool Tools.fsharpAnalyzers.Command result ->
+                return
+                    failed
+                        ("GATE002: fsharp-analyzers is not installed; use `dotnet tool restore` or "
+                         + "`dotnet tool install fsharp-analyzers`")
+                        (lastLines redact result)
+            | Ok result ->
+                match readResult root step result.ExitCode with
+                | Error reason ->
+                    return
+                        failed
+                            $"{reason} (fsharp-analyzers ended with exit code {result.ExitCode})"
+                            (lastLines redact result)
+                | Ok found ->
+                    return
+                        { failed "" [] with
+                            Outcome = Finished
+                            Findings = found.Findings
+                            Rules = found.Rules @ (measured |> List.map (fst >> Hints.rule))
+                            Unplaced = found.Unplaced
+                            Duration = result.Duration
+                        }
+                        |> redactResult redact
+    }

@@ -75,7 +75,7 @@ The tool manifest has to be in the repository, with `AgentGates.Gate`, and `Agen
 - `gate.json` and `.changeguard.json`
 - `dotnet-tools.json` and `.config/dotnet-tools.json`
 - `nuget.config` and `global.json`
-- `Directory.Build.rsp`, `MSBuild.rsp` and `.fantomasignore` in every directory
+- `Directory.Build.rsp`, `MSBuild.rsp`, `.fantomasignore` and `fcc.json` in every directory
 - `Directory.Build.props`, `Directory.Build.targets` and `Directory.Packages.props`, which are part of every build
 - `.github/`, and `.claude/` for the hooks of the agents
 

@@ -1,0 +1,399 @@
+/// The analyzers for F#. A small program stands in for the tool: the analyzers are not on nuget.org yet, and no test
+/// needs the network. It reports the comments that start with `// FCC` in the files next to a project.
+module AgentGates.Gate.Tests.FSharpAnalyzersTests
+
+open System
+open System.IO
+open System.Text.Json
+open System.Threading
+open Expecto
+open AgentGates.Core
+open AgentGates.Core.Findings
+open AgentGates.Gate
+open AgentGates.Gate.Config
+open AgentGates.Gate.Step
+open AgentGates.TestSupport.FixtureRepo
+
+let private finding rule message : Finding =
+    {
+        Tool = "Ionide.Analyzers.Cli"
+        RuleId = rule
+        Severity = Severity.Warning
+        Message = message
+        Location =
+            Some
+                { fileLocation "src/A.fs" with
+                    StartLine = 3
+                }
+        Fingerprint = ""
+        Properties = Map.empty
+    }
+
+let private complexity name value =
+    finding "FCC001" $"Cognitive complexity of '{name}' is {value} (limit 6). Top contributors: +3 if at line {value}"
+
+let private pureTests =
+    testList
+        "Analyzers for F#, pure"
+        [
+            testCase "measured values"
+            <| fun () ->
+                let metric rule message =
+                    let properties = (FSharpAnalyzersStep.withMetric (finding rule message)).Properties
+
+                    properties.TryFind "metric.subject",
+                    properties.TryFind "metric.value",
+                    properties.TryFind "metric.direction"
+
+                let expected name value =
+                    Some name, Some value, Some "higher-is-worse"
+
+                for rule, message, name, value in
+                    [
+                        "FCC001",
+                        "Cognitive complexity of 'T.Validate' is 19 (limit 6). Top contributors: +4 if at line 31",
+                        "T.Validate",
+                        "19"
+                        "FCC002", "Match nesting depth in 'parse' is 3 (limit 2) at line 42", "parse", "3"
+                        "FCC003",
+                        "'create' has 7 parameters (limit 5); consider grouping them in a record",
+                        "create",
+                        "7"
+                        "FCC004", "'render' is 57 lines long (limit 40)", "render", "57"
+                        "FCC004", "'<anonymous at line 5>' is 57 lines long (limit 40)", "<anonymous>", "57"
+                    ] do
+                    Expect.equal (metric rule message) (expected name value) message
+
+                let without = None, None, None
+                Expect.equal (metric "FCC004" "another message") without "not understood"
+                Expect.equal (metric "IONIDE-001" "'a' has 7 parameters") without "another analyzer"
+
+            testCase "the finding of a function stays the same one when its value changes"
+            <| fun () ->
+                let print finding =
+                    SarifInput.ownFingerprint "/r" (FSharpAnalyzersStep.withMetric finding)
+
+                Expect.equal (print (complexity "f" 12)) (print (complexity "f" 23)) "the same function"
+                Expect.notEqual (print (complexity "f1" 12)) (print (complexity "f2" 12)) "another function"
+
+            testCase "whether the tool saw everything"
+            <| fun () ->
+                let sarif invocations =
+                    $"{{ \"version\": \"2.1.0\", \"runs\": [ {{ {invocations} \"results\": [] }} ] }}"
+
+                let said value =
+                    sarif $"\"invocations\": [ {{ \"executionSuccessful\": {value} }} ],"
+
+                Expect.isTrue (FSharpAnalyzersStep.isComplete (said "true")) "it did"
+
+                for text in
+                    [
+                        said "false"
+                        said "1"
+                        sarif ""
+                        sarif "\"invocations\": [ {} ],"
+                        "{}"
+                        "[]"
+                        ""
+                    ] do
+                    Expect.isFalse (FSharpAnalyzersStep.isComplete text) text
+
+            testCase "projects with tests"
+            <| fun () ->
+                let project content = $"<Project>{content}</Project>"
+
+                for content in
+                    [
+                        "<ItemGroup><PackageReference Include=\"microsoft.net.test.sdk\" /></ItemGroup>"
+                        "<PropertyGroup><IsTestProject> True </IsTestProject></PropertyGroup>"
+                    ] do
+                    Expect.isTrue (FSharpAnalyzersStep.isTestProject (project content)) content
+
+                for content in
+                    [
+                        "<!-- <PackageReference Include=\"Microsoft.NET.Test.Sdk\" /> -->"
+                        "<PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup>"
+                        "<PropertyGroup><Description>Microsoft.NET.Test.Sdk</Description></PropertyGroup>"
+                        "<IsTestProject>true</IsTestProject><Broken>"
+                    ] do
+                    Expect.isFalse (FSharpAnalyzersStep.isTestProject (project content)) content
+
+            testCase "the newest version of the package"
+            <| fun () ->
+                let packages = tempDirectory "agent-gates-packages"
+                let name = "fsharp.cognitivecomplexity.analyzers"
+
+                let add version =
+                    Directory.CreateDirectory(Path.Combine(packages, name, version, "analyzers/dotnet/fs"))
+                    |> ignore
+
+                try
+                    Expect.equal (FSharpAnalyzersStep.newestIn packages) None "none"
+                    [ "0.9.0"; "0.10.0-alpha.2"; "0.10.0-alpha.10" ] |> List.iter add
+                    Directory.CreateDirectory(Path.Combine(packages, name, "9.0.0")) |> ignore
+
+                    let path version =
+                        Some $"{{nuget}}/{name}/{version}/analyzers/dotnet/fs"
+
+                    Expect.equal (FSharpAnalyzersStep.newestIn packages) (path "0.10.0-alpha.10") "a preview"
+                    add "0.10.0"
+                    Expect.equal (FSharpAnalyzersStep.newestIn packages) (path "0.10.0") "after its previews"
+                finally
+                    deleteTreeWithRetry packages
+        ]
+
+let private framework = $"net{Environment.Version.Major}.0"
+
+let private project extra =
+    $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{framework}</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"A.fs\" />{extra}</ItemGroup></Project>"
+
+let private solution =
+    let entry index (path: string) =
+        $"Project(\"{{F2A71F9B-5D33-465A-A702-920D77279786}}\") = \"P{index}\", \"{path}\", \"{{00000000-0000-0000-0000-00000000000{index}}}\"\nEndProject\n"
+
+    "Microsoft Visual Studio Solution File, Format Version 12.00\n"
+    + entry 1 "src\\A.fsproj"
+    + entry 2 "tests\\T.fsproj"
+    + "Global\nEndGlobal\n"
+
+let private config =
+    "{ \"solution\": \"All.sln\", \"steps\": [ { \"id\": \"fcc\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [ \"analyzers\" ] } ] }"
+
+let private files =
+    [
+        "All.sln", solution
+        "gate.json", config
+        "analyzers/x.dll", "x"
+        "src/A.fsproj", project ""
+        "src/A.fs", "module A\n// FCC001 f 12\nlet f = 1\n"
+        "tests/T.fsproj", project "<PackageReference Include=\"Microsoft.NET.Test.Sdk\" />"
+        "tests/A.fs", "module T\n// FCC001 inTests 40\nlet f = 1\n"
+    ]
+
+/// The tool with a mode, see `Helper.main`.
+let private tool mode = Helper.command [ "analyze"; mode ]
+
+let private gate mode (repo: FixtureRepo) args =
+    let cache = tempDirectory "agent-gates-cache"
+    use out = new StringWriter()
+    use err = new StringWriter()
+
+    let host: Cli.Host =
+        {
+            CacheDirectory = Ok cache
+            StepSummary = None
+            Analyzers = tool mode
+        }
+
+    try
+        let args = [ "--since"; "HEAD"; "--format"; "agent" ] @ args
+
+        let code =
+            Cli.runWith host repo.Root CancellationToken.None out err (Array.ofList args)
+
+        Expect.equal (err.ToString()) "" "no tool error"
+        code, out.ToString()
+    finally
+        deleteTreeWithRetry cache
+
+let private regressions (output: string) =
+    use report = JsonDocument.Parse output
+
+    [
+        for item in report.RootElement.GetProperty("regressions").EnumerateArray() ->
+            let text (name: string) = item.GetProperty(name).GetString()
+            text "rule", text "file", text "message"
+    ]
+
+let private runStep mode analyzers (repo: FixtureRepo) : StepResult =
+    let step: Step =
+        {
+            Id = "fcc"
+            Work = Builtin(FSharpAnalyzers analyzers)
+            Args = []
+            Modes = set [ Full ]
+            DependsOn = []
+            Timeout = TimeSpan.FromMinutes 2.0
+            Threshold = None
+        }
+
+    FSharpAnalyzersStep.run (tool mode) repo.Root repo.Root (Some "All.sln") analyzers step
+    |> Async.RunSynchronously
+
+let private inRepository =
+    {
+        Paths = [ "analyzers" ]
+        IncludeTests = false
+    }
+
+let private reasonOf (result: StepResult) =
+    match result.Outcome with
+    | Failed(reason, _) -> reason
+    | other -> failtest $"it did not fail: {other}"
+
+let private stepTests =
+    testList
+        "Analyzers for F#"
+        [
+            testCase "a function that got worse is a regression, and an old one is not"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+                repo.Write("src/B.txt", "unrelated")
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+                Expect.stringContains output "\"legacy\":1" "counted, without the one in the tests"
+
+                // Moved to other lines, and worse.
+                repo.Write("src/A.fs", "module A\n\n\n// FCC001 f 23\nlet f = 1\n")
+                let code, output = gate "ok" repo []
+                Expect.equal code 1 output
+
+                match regressions output with
+                | [ "FCC001", "src/A.fs", message ] ->
+                    Expect.stringContains message "'f' is 23 " "the value"
+                    Expect.stringContains message "(was 12 on the base)" "and the old one"
+                | other -> failtest $"{other}"
+
+                Expect.stringContains output "Simplify the parts that the message names" "the hint"
+
+                // In a file with another name, and better.
+                repo.Git [ "mv"; "src/A.fs"; "src/C.fs" ] |> ignore
+                repo.Write("src/C.fs", "module A\n// FCC001 f 11\nlet f = 1\n")
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+
+            testCase "looser limits have to be accepted by a person"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+                repo.Write("src/fcc.json", "{}")
+                let code, output = gate "ok" repo []
+                Expect.equal code 1 output
+
+                Expect.equal
+                    (regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    [ "GATE003", "src/fcc.json" ]
+                    "reported"
+
+            testCase "projects with tests, when they are wanted"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+
+                let namesOf analyzers =
+                    (runStep "ok" analyzers repo).Findings
+                    |> List.map (fun f -> f.Properties["metric.subject"])
+                    |> List.sort
+
+                Expect.equal (namesOf inRepository) [ "f" ] "without"
+
+                Expect.equal
+                    (namesOf
+                        { inRepository with
+                            IncludeTests = true
+                        })
+                    [ "f"; "inTests" ]
+                    "with"
+
+            testCase "errors of an analyzer are findings"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+                let result = runStep "error" inRepository repo
+                Expect.equal result.Outcome Finished "it did its work"
+                Expect.equal (result.Findings |> List.map _.Severity) [ Severity.Error ] "an error"
+
+            testCase "a result that is not complete fails the step"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+
+                for mode, expected in
+                    [
+                        "incomplete", "did not see everything"
+                        "crash", "gave no error"
+                        "nothing", "gave no result"
+                        "missing", "GATE002: fsharp-analyzers is not installed"
+                    ] do
+                    let result = runStep mode inRepository repo
+                    Expect.stringContains (reasonOf result) expected mode
+                    Expect.isEmpty result.Findings mode
+
+            testCase "analyzers that are not there"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom(("empty/a.txt", "x") :: files)
+
+                for paths in
+                    [
+                        []
+                        [ "nowhere" ]
+                        [ "empty" ]
+                        [ "analyzers"; "{nuget}/no.such.package/1.0" ]
+                    ] do
+                    let reason = reasonOf (runStep "ok" { Paths = paths; IncludeTests = false } repo)
+
+                    Expect.stringStarts reason "GATE002: " $"{paths}"
+
+            testCase "a solution without F#"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom(
+                        files |> List.map (fun (path, text) -> path, text.Replace("fsproj", "csproj"))
+                    )
+
+                Expect.stringContains (reasonOf (runStep "ok" inRepository repo)) "no F# project" "said"
+        ]
+
+let private initTests =
+    testCase "gate init adds the analyzers when they are there"
+    <| fun () ->
+        let path = "{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.0/analyzers/dotnet/fs"
+
+        let init (found: string option) state =
+            use repo = FixtureRepo.CreateFrom [ "A.fsproj", project ""; "A.fs", "module A" ]
+
+            let result =
+                Init.runWith
+                    (fun _ -> async.Return found)
+                    (fun tool -> async.Return(state tool))
+                    (repo.Open())
+                    None
+                    false
+
+            let lines =
+                Expect.wantOk (Async.RunSynchronously result) "written" |> String.concat "\n"
+
+            let config =
+                Expect.wantOk (parse (File.ReadAllText(repo.FullPath "gate.json"))) "valid"
+
+            config.Steps |> List.tryFind (fun s -> s.Id = "fsharp-analyzers"), lines
+
+        let step, _ = init (Some path) (fun _ -> Tools.Available)
+
+        Expect.equal
+            (step |> Option.map (fun s -> s.Work, s.DependsOn))
+            (Some(
+                Builtin(
+                    FSharpAnalyzers
+                        {
+                            Paths = [ path ]
+                            IncludeTests = false
+                        }
+                ),
+                [ "build" ]
+            ))
+            "the step"
+
+        let step, lines = init None (fun _ -> Tools.Available)
+        Expect.isNone step "no analyzers"
+        Expect.stringContains lines "Add FSharp.CognitiveComplexity.Analyzers to a project" "what to do"
+
+        let step, lines =
+            init (Some path) (fun tool ->
+                if tool = Tools.fsharpAnalyzers then
+                    Tools.Missing [ "dotnet tool install fsharp-analyzers" ]
+                else
+                    Tools.Available)
+
+        Expect.isNone step "no tool"
+        Expect.stringContains lines "  dotnet tool install fsharp-analyzers" "what to do"
+
+[<Tests>]
+let tests =
+    testSequenced (testList "FSharpAnalyzers" [ pureTests; stepTests; initTests ])

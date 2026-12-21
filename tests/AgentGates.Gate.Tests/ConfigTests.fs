@@ -89,10 +89,23 @@ let private refusedByBoth =
         "an unknown severity", withTop "\"policy\": { \"failOn\": \"note\" }", [ "note"; "policy.failOn" ]
         "an unknown way for old findings", withTop "\"policy\": { \"legacy\": \"fail\" }", [ "policy.legacy" ]
         "a score above 100", withTop "\"policy\": { \"newCode\": { \"mutationScore\": 101 } }", [ "mutationScore" ]
+        "analyzers for another builtin",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"analyzers\": [\"a\"] }",
+        [ "steps[0].analyzers"; "fsharp-analyzers" ]
+        "tests to include for a command", command ", \"includeTests\": true", [ "includeTests" ]
+        "analyzers that are no list",
+        steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": \"a\" }",
+        [ "steps[0].analyzers" ]
+        "arguments for the analyzers",
+        steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"args\": [\"--exclude-files\"] }",
+        [ "steps[0].args" ]
     ]
 
 let private guard (args: string) =
     steps $"{{ \"id\": \"a\", \"builtin\": \"change-guard\", \"args\": [{args}] }}"
+
+let private analyzers (path: string) =
+    steps $"{{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [\"{path}\"] }}"
 
 /// What the schema accepts, because it cannot say it or would be hard to read.
 let private refusedByTool =
@@ -131,6 +144,11 @@ let private refusedByTool =
         "a solution like an option", withTop "\"solution\": \"-a.sln\"", [ "solution" ]
         "a base like an option", withTop "\"since\": \"--output=x\"", [ "since" ]
         "a property that is there twice", withTop "\"since\": \"a\", \"since\": \"b\"", [ "'since'" ]
+        "analyzers outside of the repository", analyzers "../x", [ "../x"; "steps[0].analyzers[0]" ]
+        "analyzers with a full path", analyzers "C:/x", [ "C:/x" ]
+        "analyzers from the top of the disk", analyzers "/x", [ "/x" ]
+        "analyzers that leave the packages", analyzers "{nuget}/../x", [ "../x" ]
+        "analyzers in another placeholder", analyzers "{out}/x", [ "{out}/x" ]
         "a NUL in an argument", command ", \"args\": [\"a\\u0000\"]", [ "NUL" ]
     ]
 
@@ -197,6 +215,25 @@ let tests =
                             Baseline = true
                         })
                     "a command"
+
+            testCase "the analyzers for F#"
+            <| fun () ->
+                let text =
+                    steps
+                        "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [\"{nuget}/a.b/1.0.0-x.1/fs\", \"tools/x\"], \"includeTests\": true }"
+
+                Expect.isTrue (isValid text) "the schema"
+
+                Expect.equal
+                    (accepted "analyzers" text).Steps[0].Work
+                    (Builtin(
+                        FSharpAnalyzers
+                            {
+                                Paths = [ "{nuget}/a.b/1.0.0-x.1/fs"; "tools/x" ]
+                                IncludeTests = true
+                            }
+                    ))
+                    "read"
 
             testCase "a comment is not JSON"
             <| fun () -> Expect.isError (parse (steps build + " // x")) "accepted"

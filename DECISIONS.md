@@ -1,5 +1,19 @@
 # Decisions
 
+## ADR-023 — Analyzers for F# in the gate (2026-12-21)
+Context: plan 02 M6. The behaviour of `fsharp-analyzers` 0.43.1 was tried with FSharp.CognitiveComplexity.Analyzers 0.0.0-alpha.0.5, which is not on nuget.org.
+Decision:
+- **One run for all projects**, with one SARIF file, not one for each project as the plan says: starting the tool takes most of the time. A finding in a file that several projects have counts once.
+- The tool ends with 0 when a project does not compile, and its SARIF then says `executionSuccessful: false`. The step fails on that, and on a file that does not say it, because analyzers did not see everything. It ends with 127 for errors of an analyzer and for a crash; without an error in the result the step fails.
+- It reads the `Debug` build of C# projects, which is what the step `build` makes. So the step should depend on it, as `gate init` writes it.
+- `analyzers` in `gate.json` is a list of directories, from the top of the repository or in `{nuget}/`, the global packages directory that `dotnet nuget locals` names. A full path is refused: it is only right on one computer. The base is judged by the same analyzers as the change; the tool itself comes from the manifest of each.
+- Messages of FCC001 to FCC004 give `metric.value`, `metric.direction` and `metric.subject`. The fingerprint has the subject, the name of the function, instead of the message, because the message has the parts that cost most, which change with the value. Findings of other analyzers pass as they are.
+- FCC001 to FCC004 have documents in `docs/gate-rules`, because the tool describes no rules in its SARIF.
+- A project has tests when its file refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`. A change can do that to a project to hide it; a person sees it in the diff.
+- `fcc.json` is one of the files of GATE003: it has the limits.
+- The tests use a program that stands in for the tool, with its exit codes and SARIF. The real one was run by hand on 2026-12-21: a function from 9 to 14 was one regression "was 9 on the base". A test with it needs the package on nuget.org.
+Consequences: a comment `// fsharpanalyzer: ignore-line` silences an analyzer, and nothing reports it yet (follow-up for change-guard). Deviation from plan: yes (one run for all projects; the stand-in).
+
 ## ADR-022 — Agents and the gate on itself (2026-12-21)
 Context: plan 05 M6. The hooks of Claude Code were read at https://code.claude.com/docs/en/hooks on 2026-12-21.
 Decision:

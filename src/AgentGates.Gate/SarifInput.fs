@@ -70,15 +70,22 @@ type Places(root: string) =
             known[path] <- file
             file
 
+/// The property with what a measured value is about, such as the name of a function.
+let subjectProperty = "metric.subject"
+
 /// A fingerprint for a tool that gives none. Without the numbers in the message, so that a line number in it
 /// does not make an old finding a new one, and without the directory of the repository, which is another one for
 /// the base. Two findings with the same message in a file have the same one.
+/// For a measured value, the name of what it is about is used instead of the message.
 let ownFingerprint (root: string) (finding: Finding) : string =
     let path = finding.Location |> Option.map _.Path |> Option.defaultValue ""
 
-    let message = finding.Message.Replace(root, "").Replace(root.Replace('\\', '/'), "")
-
-    fingerprint finding.Tool finding.RuleId path "" (Regex.Replace(message, "[0-9]", ""))
+    match finding.Properties.TryFind subjectProperty with
+    // The message changes with the value.
+    | Some subject -> fingerprint finding.Tool finding.RuleId path "" $"subject {subject}"
+    | None ->
+        let message = finding.Message.Replace(root, "").Replace(root.Replace('\\', '/'), "")
+        fingerprint finding.Tool finding.RuleId path "" (Regex.Replace(message, "[0-9]", ""))
 
 let private withFingerprint (root: string) (finding: Finding) : Finding =
     if finding.Fingerprint <> "" then
@@ -167,8 +174,13 @@ let readText (root: string) (id: string) (relativePath: string) : Result<string,
     | :? IOException
     | :? UnauthorizedAccessException as ex -> Error ex.Message
 
-/// Reads a file in the directory of a step.
-let read (root: string) (id: string) (relativePath: string) : Result<SarifResult, string> =
+/// Reads a file in the directory of a step, and changes each finding before it is placed.
+let readWith
+    (change: Finding -> Finding)
+    (root: string)
+    (id: string)
+    (relativePath: string)
+    : Result<SarifResult, string> =
     let result =
         try
             readText root id relativePath
@@ -177,7 +189,12 @@ let read (root: string) (id: string) (relativePath: string) : Result<SarifResult
                 if (runs |> List.sumBy _.Findings.Length) > maxFindings then
                     Error $"more than {maxFindings} findings"
                 else
-                    toResult root runs)
+                    runs
+                    |> List.map (fun run ->
+                        { run with
+                            Findings = run.Findings |> List.map change
+                        })
+                    |> toResult root)
         with
         | :? IOException
         | :? UnauthorizedAccessException as ex -> Error ex.Message
@@ -191,3 +208,7 @@ let read (root: string) (id: string) (relativePath: string) : Result<SarifResult
             reason
         else
             $"{prefix} '{relativePath}': {reason}")
+
+/// Reads a file in the directory of a step.
+let read (root: string) (id: string) (relativePath: string) : Result<SarifResult, string> =
+    readWith (fun finding -> finding) root id relativePath

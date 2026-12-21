@@ -85,7 +85,16 @@ Status: in review
   - [ ] T6.3 The gate on this repository: CI does it when `gate.json` is there (branch feature/gate-own-config, waits for a person)
   - [ ] T6.4 Tag `gate-v0.1.0`, after T6.3
 
+## Plan 02 — F# complexity analyzers (repository fsharp-cognitive-complexity)
+- [ ] M6 — Step `fsharp-analyzers` (branch feature/gate-fsharp-analyzers)
+  - [x] T6.1 The step (ADR-023)
+  - [x] T6.2 Measured values
+  - [x] T6.3 Baseline, `gate init`, `gate doctor`
+  - [x] T6.4 Hints
+
 ## Follow-ups (non-blocking review findings, ideas)
+- change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).
+- A test of the step with the real analyzers, when they are on nuget.org (ADR-023).
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
 - M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.

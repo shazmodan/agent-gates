@@ -35,6 +35,49 @@ let main (args: string list) : int =
             File.Copy(source, output[1])
 
         int exitCode
+    // Stands in for fsharp-analyzers, with the arguments that it gets.
+    | "analyze" :: mode :: rest ->
+        let valuesOf option =
+            rest
+            |> List.skipWhile ((<>) option)
+            |> List.skip 1
+            |> List.takeWhile (fun argument -> not (argument.StartsWith "--"))
+
+        let root = (valuesOf "--code-root").Head
+
+        let results =
+            [
+                for project in valuesOf "--project" do
+                    for file in Directory.GetFiles(Path.GetDirectoryName project, "*.fs") do
+                        for index, line in Seq.indexed (File.ReadLines file) do
+                            let parts = line.Split ' '
+
+                            if parts.Length = 4 && line.StartsWith "// FCC001 " then
+                                let name, value = parts[2], parts[3]
+                                let uri = Path.GetRelativePath(root, file).Replace('\\', '/')
+
+                                let message =
+                                    $"Cognitive complexity of '{name}' is {value} (limit 6). Top contributors: +{value} if at line {index}"
+
+                                let level = if mode = "error" then "error" else "warning"
+
+                                $"{{ \"ruleId\": \"FCC001\", \"level\": \"{level}\", \"message\": {{ \"text\": \"{message}\" }}, \"locations\": [ {{ \"physicalLocation\": {{ \"artifactLocation\": {{ \"uri\": \"{uri}\" }}, \"region\": {{ \"startLine\": {index + 1} }} }} }} ] }}"
+            ]
+            |> String.concat ", "
+
+        let isSuccessful = if mode = "incomplete" then "false" else "true"
+
+        let sarif =
+            $"{{ \"version\": \"2.1.0\", \"runs\": [ {{ \"tool\": {{ \"driver\": {{ \"name\": \"Ionide.Analyzers.Cli\" }} }}, \"invocations\": [ {{ \"executionSuccessful\": {isSuccessful} }} ], \"results\": [ {results} ] }} ] }}"
+
+        match mode with
+        | "missing" ->
+            Console.Error.WriteLine "dotnet-fsharp-analyzers does not exist."
+            1
+        | "nothing" -> 127
+        | _ ->
+            File.WriteAllText((valuesOf "--report").Head, sarif)
+            if mode = "ok" || mode = "incomplete" then 0 else 127
     | [ "sleep" ] ->
         Thread.Sleep(TimeSpan.FromMinutes 2.0)
         0

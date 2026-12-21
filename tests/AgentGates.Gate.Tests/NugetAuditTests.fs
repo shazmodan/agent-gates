@@ -242,6 +242,7 @@ let private stepTests =
                     {
                         CacheDirectory = Error "not used"
                         StepSummary = None
+                        Analyzers = FSharpAnalyzersStep.installed
                     }
 
                 // There is no project, so the step fails without the network.

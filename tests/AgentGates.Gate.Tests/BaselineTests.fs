@@ -446,6 +446,7 @@ let private worktreeTests =
                         Builtin DiffCoverage, false
                         Builtin ChangeGuard, false
                         Builtin NugetAudit, true
+                        Builtin(FSharpAnalyzers { Paths = []; IncludeTests = false }), true
                         command true, true
                         command false, false
                     ] do
@@ -464,6 +465,7 @@ let private host cacheDirectory : Cli.Host =
     {
         CacheDirectory = cacheDirectory
         StepSummary = None
+        Analyzers = FSharpAnalyzersStep.installed
     }
 
 let private gate directory (repo: FixtureRepo) args =

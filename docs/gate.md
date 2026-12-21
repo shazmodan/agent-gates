@@ -67,6 +67,8 @@ Exit codes: `0` nothing got worse, `1` regressions or a step that could not do i
 | `steps[].dependsOn` | Steps that have to do their work first. If one fails, this one is skipped. |
 | `steps[].timeoutSeconds` | Default 600. |
 | `steps[].threshold` | For `diff-coverage`, in percent. |
+| `steps[].analyzers` | For `fsharp-analyzers`: directories with analyzers, from the top of the repository, or in `{nuget}/`, the directory where NuGet keeps packages. |
+| `steps[].includeTests` | For `fsharp-analyzers`: whether it also looks at projects with tests (default: no). |
 | `policy.failOn` | From which severity findings of change-guard fail the gate: `error` (default) or `warning`. |
 | `policy.newCode.diffCoverage` | The threshold for steps without their own (default 80). |
 
@@ -81,7 +83,28 @@ The file is read strictly: an unknown property is an error. The schema is in [sc
 | `change-guard` | `dotnet change-guard` | It only looks at the change. |
 | `test` | `dotnet test` (VSTest) | Every failed test counts. |
 | `diff-coverage` | Nothing; reads the coverage of the `test` step. Test projects need `coverlet.collector`. | Only changed lines count. |
+| `fsharp-analyzers` | `dotnet fsharp-analyzers` on the F# projects, see below | Compared with the base. |
 | `nuget-audit` | `dotnet list package --vulnerable`, which needs the network | Compared with the base. |
+
+### Analyzers for F#
+
+The step `fsharp-analyzers` runs the tool of the same name with analyzers that you choose. `gate init` adds it for those of [FSharp.CognitiveComplexity.Analyzers](https://github.com/shazmodan/fsharp-cognitive-complexity), which are not on nuget.org yet:
+
+```json
+{
+  "id": "fsharp-analyzers",
+  "builtin": "fsharp-analyzers",
+  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.0/analyzers/dotnet/fs"],
+  "modes": ["full"],
+  "dependsOn": ["build"]
+}
+```
+
+- Put the tool in the tool manifest (`dotnet tool install fsharp-analyzers`), and the package in a project with `PrivateAssets="all"`, so that `dotnet restore` gets it. The version in `analyzers` has to be the same.
+- Findings of FCC001 to FCC004 have a measured value. A function that was above the limit already is only a regression when its value got worse.
+- The step fails when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
+- A project with tests is one that refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`, in the project file itself.
+- A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). Nothing reports a comment that silences an analyzer (`// fsharpanalyzer: ignore-line`).
 
 ## What counts as new
 
@@ -143,3 +166,7 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [GATE031](gate-rules/GATE031.md) | note | Changed file without coverage data |
 | [GATE040](gate-rules/GATE040.md) | error or warning | Package with a known vulnerability |
 | [GATE041](gate-rules/GATE041.md) | warning | Audit of packages not complete |
+| [FCC001](gate-rules/FCC001.md) | warning | Function that is hard to read |
+| [FCC002](gate-rules/FCC002.md) | warning | Matches nested too deeply |
+| [FCC003](gate-rules/FCC003.md) | warning | Function with too many parameters |
+| [FCC004](gate-rules/FCC004.md) | warning | Function that is too long |

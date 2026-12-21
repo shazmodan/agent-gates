@@ -21,7 +21,8 @@ let hasBaseline (step: Step) : bool =
     match step.Work with
     | Builtin Build
     | Builtin Builtin.Format
-    | Builtin NugetAudit -> true
+    | Builtin NugetAudit
+    | Builtin(FSharpAnalyzers _) -> true
     | Builtin Test
     | Builtin DiffCoverage
     | Builtin ChangeGuard -> false
@@ -111,6 +112,23 @@ let private describePrograms (root: string) (steps: Step list) : Async<string li
                 let file = FileInfo path
                 $"{path}|{file.Length}|{file.LastWriteTimeUtc.Ticks}"
 
+        /// Analyzers in the repository are those of the change. In a package, their path has the version.
+        let describeAnalyzers (path: string) =
+            let directory = Path.Combine(root, path)
+
+            if
+                path.StartsWith(nugetPlaceholder, StringComparison.Ordinal)
+                || not (Directory.Exists directory)
+            then
+                []
+            else
+                Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+                |> List.ofArray
+                |> List.sort
+                |> List.map (fun file ->
+                    let file = FileInfo file
+                    $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}")
+
         return
             (match sdks with
              | Ok result -> result.StdOut
@@ -119,6 +137,7 @@ let private describePrograms (root: string) (steps: Step list) : Async<string li
                 for step in steps do
                     match step.Work with
                     | Command command -> describe command.Executable
+                    | Builtin(FSharpAnalyzers analyzers) -> yield! analyzers.Paths |> List.collect describeAnalyzers
                     | Builtin _ -> ()
             ]
     }
