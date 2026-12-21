@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: none open. All plans are done except plan 05 T6.4
-Status: the gate runs on this repository; the tag `gate-v0.1.0` follows when CI of the branch feature/record-gate-dogfood has passed
+Milestone: none open. All plans are done
+Status: `gate-v0.1.0` is tagged (2026-12-21); the gate runs on this repository
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -73,17 +73,17 @@ Status: the gate runs on this repository; the tag `gate-v0.1.0` follows when CI 
   - [x] T4.1 Working tree of the base (ADR-020)
   - [x] T4.2 Remembered results
   - [x] T4.3 Classification with a baseline
-  - [ ] T4.4 After the merge: `gate.json` and the fast checks of this repository (branch feature/gate-own-config; CG091 wants a person to look at it)
+  - [x] T4.4 `gate.json` and the fast checks of this repository (the owner approved them, merged 2026-12-21)
 - [x] M5 — Hints, explain, init, doctor, nuget-audit, markdown
   - [x] T5.1 Hints
   - [x] T5.2 explain, init, doctor
   - [x] T5.3 nuget-audit
   - [x] T5.4 Markdown and the summary of a workflow
-- [ ] M6 — Integration docs, dogfooding, release prep
+- [x] M6 — Integration docs, dogfooding, release prep
   - [x] T6.1 README, docs/gate.md
   - [x] T6.2 docs/agents.md, with the hooks of Claude Code verified (ADR-022)
   - [x] T6.3 The gate on this repository: CI runs it on branches (the owner approved `gate.json` on 2026-12-21)
-  - [ ] T6.4 Tag `gate-v0.1.0`, after T6.3
+  - [x] T6.4 Tag `gate-v0.1.0` (2026-12-21)
 
 ## Plan 02 — F# complexity analyzers (repository fsharp-cognitive-complexity)
 - [x] M6 — Step `fsharp-analyzers` (merged 2026-12-21; reviewer approved in round 1, security in round 2)
