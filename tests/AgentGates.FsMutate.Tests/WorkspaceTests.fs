@@ -141,6 +141,7 @@ let tests =
                         File.WriteAllText(Path.Combine(directory, "x"), "x")
 
                     File.WriteAllText(killed + ".lock", "")
+                    File.WriteAllText(Path.Combine(copies, "run-gone.lock"), "")
 
                     // As files of a build can be.
                     File.SetAttributes(Path.Combine(killed, "x"), FileAttributes.ReadOnly)
@@ -157,6 +158,29 @@ let tests =
                     Expect.equal nested (Ok [ "a.txt", "a"; "empty.txt", "" ]) "still there"
                     Expect.equal (Directory.GetFileSystemEntries copies) [| kept |] "nothing else, also no locks"
                     Expect.equal (List.ofSeq warnings) [] "nothing to say")
+
+            testCase "a link with the name of a copy is left alone, with what it leads to"
+            <| fun () ->
+                withParent (fun parent warnings ->
+                    use repo = FixtureRepo.CreateFrom [ "a.txt", "a" ]
+                    let outside = tempDirectory "fsmutate-outside"
+                    let link = Path.Combine(parent, "mutants", "run-link")
+
+                    try
+                        Directory.CreateDirectory(Path.GetDirectoryName link) |> ignore
+                        File.WriteAllText(Path.Combine(outside, "x"), "x")
+                        createDirectoryLink link outside
+
+                        Expect.isOk
+                            (copy parent warnings repo false (fun _ -> async.Return(Ok()))
+                             |> Async.RunSynchronously)
+                            "a run"
+
+                        Expect.isTrue (Directory.Exists link) "the link"
+                        Expect.equal (contents outside) [ "x", "x" ] "the files"
+                    finally
+                        deleteLink link
+                        deleteTreeWithRetry outside)
 
             testCase "a directory that leads somewhere else is not copied"
             <| fun () ->

@@ -100,14 +100,14 @@ let private emptyString _ (expr: SynExpr) =
     | _ -> None
 
 /// The mutators that `Discover` has rules for.
-let compare = "compare"
+let compareId = "compare"
 
-let arith = "arith"
+let arithId = "arith"
 
-let text = "string"
+let textId = "string"
 
 /// The mutator for `when` in a `match`. `Discover` makes its mutants, because the condition can be any expression.
-let guard = "guard"
+let guardId = "guard"
 
 /// All of them, in the order of the documentation.
 let all: Mutator list =
@@ -121,13 +121,13 @@ let all: Mutator list =
     [
         mutator "bool" true invertBool
         mutator "not" true dropNot
-        mutator compare true (swapOperator [ "<", "<="; ">", ">="; "=", "<>" ])
+        mutator compareId true (swapOperator [ "<", "<="; ">", ">="; "=", "<>" ])
         mutator "logic" true (swapOperator [ "&&", "||" ])
-        mutator arith true (swapOperator [ "+", "-"; "*", "/" ])
+        mutator arithId true (swapOperator [ "+", "-"; "*", "/" ])
         mutator "option" true dropSome
         mutator "result" false failResult
-        mutator guard true (fun _ _ -> None)
+        mutator guardId true (fun _ _ -> None)
         mutator "filter" true invertFilter
         mutator "isEmpty" true invertIsEmpty
-        mutator text true emptyString
+        mutator textId true emptyString
     ]

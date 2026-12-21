@@ -69,4 +69,16 @@ let tests =
                     let code, out, err = run args
                     Expect.equal (code, out) (2, "") reason
                     Expect.stringContains err reason "why"
+
+                use out = new StringWriter()
+                use err = new StringWriter()
+
+                // The directory is not used.
+                let host: Cli.Host = { Directory = Ok repo.Root }
+
+                let code =
+                    Cli.runIn host repo.Root CancellationToken.None out err [| "--project"; "src/A.fsproj" |]
+
+                Expect.equal code 2 "nothing to do"
+                Expect.stringContains (err.ToString()) "only list the mutants, with --dry-run" "why"
         ]

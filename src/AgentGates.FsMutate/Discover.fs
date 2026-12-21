@@ -204,17 +204,17 @@ let private changesAt (mutators: Mutator list) (source: Source) (path: SyntaxNod
         [
             for mutator in mutators do
                 match mutator.Mutate source expr with
-                | Some _ when mutator.Id = text && isFormat path -> ()
-                | Some _ when mutator.Id = compare && isNamedArgument source path expr -> ()
+                | Some _ when mutator.Id = textId && isFormat path -> ()
+                | Some _ when mutator.Id = compareId && isNamedArgument source path expr -> ()
                 | Some replacement -> expr.Range, mutator.Id, replacement
                 | None -> ()
         ]
     | SyntaxNode.SynMatchClause(SynMatchClause(whenExpr = Some condition)) when
-        mutators |> List.exists (fun mutator -> mutator.Id = guard)
+        mutators |> List.exists (fun mutator -> mutator.Id = guardId)
         ->
         match condition with
         | SynExpr.Const(SynConst.Bool true, _) -> []
-        | _ -> [ condition.Range, guard, "true" ]
+        | _ -> [ condition.Range, guardId, "true" ]
     | _ -> []
 
 let private ofFile (mutators: Mutator list) (defines: string list) (path: string, text: string) =
@@ -222,6 +222,16 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
     |> Result.map (fun tree ->
         let starts = lineStarts text
         let source (range: range) = textOf text starts (spanOf range)
+
+        let lengthOf (range: range) =
+            starts[range.EndLine - 1] + range.EndColumn
+            - starts[range.StartLine - 1]
+            - range.StartColumn
+
+        // Without the text of what is too long anyway: with thousands of operators in each other, that would be the
+        // same text thousands of times.
+        let shortSource (range: range) =
+            if lengthOf range > maxLength then "" else source range
 
         let found, closed =
             (([], []), tree)
@@ -231,7 +241,7 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
                     | Some what -> (what, node.Range) :: closed
                     | None -> closed
 
-                changesAt mutators source path node @ found, closed)
+                changesAt mutators shortSource path node @ found, closed)
 
         let rangesOf what =
             closed |> List.filter (fst >> (=) what) |> List.map snd
@@ -239,16 +249,14 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
         let rangeOf (range: range, _, _) = range
 
         let arithmetic, others =
-            found |> List.partition (fun (_, mutator, _) -> mutator = arith)
+            found |> List.partition (fun (_, mutator, _) -> mutator = arithId)
 
         (outside (rangesOf ForArith) rangeOf arithmetic) @ others
         |> outside (rangesOf ForAll) rangeOf
         |> List.map (fun (range, mutator, replacement) ->
-            let original = source range
-
             let status =
                 if range.StartLine <> range.EndLine then multiLine
-                elif original.Length > maxLength then tooLong
+                elif lengthOf range > maxLength then tooLong
                 else Pending
 
             {
@@ -257,10 +265,10 @@ let private ofFile (mutators: Mutator list) (defines: string list) (path: string
                 Span = spanOf range
                 Mutator = mutator
                 Original =
-                    if status = Pending || original.Length <= maxShown then
-                        original
+                    if status = Pending || lengthOf range <= maxShown then
+                        source range
                     else
-                        original.Substring(0, maxShown) + "…"
+                        text.Substring(starts[range.StartLine - 1] + range.StartColumn, maxShown) + "…"
                 Replacement = if status = Pending then replacement else ""
                 Status = status
             })

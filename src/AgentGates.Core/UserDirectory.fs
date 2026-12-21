@@ -26,15 +26,14 @@ let find () : Result<string, string> =
     else
         Error "the user has no directory for caches"
 
+let private onlyUser =
+    UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
+
 let private createPrivate (directory: string) =
     if OperatingSystem.IsWindows() then
         Directory.CreateDirectory directory |> ignore
     else
-        Directory.CreateDirectory(
-            directory,
-            UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
-        )
-        |> ignore
+        Directory.CreateDirectory(directory, onlyUser) |> ignore
 
 /// Why a directory must not be used, if so. Another user could have put files or links there.
 let private refusal (directory: string) : string option =
@@ -57,4 +56,10 @@ let create (directories: string list) : Result<unit, string> =
 
     match directories |> List.tryPick refusal with
     | Some reason -> Error reason
-    | None -> Ok()
+    | None ->
+        // Only the owner can do this, so it fails for a directory of another user. (Not for root, who can do it all.)
+        if not (OperatingSystem.IsWindows()) then
+            for directory in directories do
+                File.SetUnixFileMode(directory, onlyUser)
+
+        Ok()

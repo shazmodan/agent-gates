@@ -42,6 +42,9 @@ let private copyPrefix = "run-"
 /// How often it is tried to remove a copy.
 let private attempts = 25
 
+let private isLink (directory: string) =
+    not (isNull (DirectoryInfo directory).LinkTarget)
+
 /// Lets files that are read-only be removed. Links are left alone.
 let private makeWritable (directory: string) =
     if OperatingSystem.IsWindows() then
@@ -61,7 +64,7 @@ let private remove (directory: string) : bool =
         let isGone =
             try
                 if Directory.Exists directory then
-                    if left < attempts then
+                    if left < attempts && not (isLink directory) then
                         makeWritable directory
 
                     Directory.Delete(directory, true)
@@ -105,7 +108,17 @@ let private removeLeftovers (parent: string) =
         | None -> ()
         | Some held ->
             use _ = held
-            remove directory |> ignore
+
+            // A copy is never a link, so something else made it.
+            if not (isLink directory) then
+                remove directory |> ignore
+
+    // On Linux and macOS, the lock of a run that was killed stays. It is removed when it is closed here.
+    for file in Directory.GetFiles(parent, copyPrefix + "*" + lockSuffix) do
+        let directory = file.Substring(0, file.Length - lockSuffix.Length)
+
+        if not (Directory.Exists directory) then
+            tryLock directory |> Option.iter _.Dispose()
 
 /// Calls `work` with the directory of a copy of what git knows or would add, in a directory of the user. The copy is
 /// removed afterwards, also when the run is cancelled or this program has to end. With `keep` it stays. `warn` gets
@@ -153,6 +166,9 @@ let withCopy
 
                     AppDomain.CurrentDomain.ProcessExit.AddHandler atExit
 
+                    if keep then
+                        warn $"the copy is {directory}"
+
                     try
                         match UserDirectory.create [ directory ] with
                         | Error reason -> return Error reason
@@ -167,8 +183,6 @@ let withCopy
                     finally
                         AppDomain.CurrentDomain.ProcessExit.RemoveHandler atExit
 
-                        if keep then
-                            warn $"the copy is {directory}"
-                        elif not (remove directory) then
+                        if not keep && not (remove directory) then
                             warn $"the copy could not be removed: {directory}"
     }
