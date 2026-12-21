@@ -1,8 +1,8 @@
 # Progress — agent-gates
 
 ## Current
-Milestone: plan 04 M6 — Gate runner integration (branch feature/fsmutate-m6-gate)
-Status: in review
+Milestone: none open. All plans are done except plan 05 T6.3 and T6.4
+Status: waits for the owner, who has to merge feature/gate-own-config (GATE003 and CG091 on purpose); then T6.3 and the tag `gate-v0.1.0`
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -118,12 +118,12 @@ Status: in review
   - [x] T4.1 `--since`
   - [x] T4.2 Score and `--threshold`
   - [x] T4.3 Text, JSON and SARIF (ADR-029)
-- [ ] M5 — Docs, dogfooding, release prep (reviewer approved in round 2, security in round 1)
+- [x] M5 — Docs, dogfooding, release prep (merged 2026-12-21; reviewer approved in round 2, security in round 1)
   - [x] T5.1 README and docs/fsmutate.md
   - [x] T5.2 CI job `mutants`. A first run by hand on what M1 to M4 changed in the library found that `Text.shorten` and `UserDirectory` had no tests there; they have now.
-  - [ ] T5.3 Performance check
-  - [ ] T5.4 Tag `fsmutate-v0.1.0` (after M6)
-- [ ] M6 — Gate runner integration (both approved in round 1)
+  - [x] T5.3 Performance check: all of the fixture Calc takes 20 s on the Linux of CI with the exe runner (limit: 3 minutes)
+  - [x] T5.4 Tag `fsmutate-v0.1.0` (after M6, on main)
+- [x] M6 — Gate runner integration (merged 2026-12-21; both approved in round 1)
   - [x] T6.1 Builtin step `fsmutate`
   - [x] T6.2 Classification (ADR-030)
   - [x] T6.3 Hints
