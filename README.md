@@ -53,6 +53,22 @@ error change-guard CG001 src/Auth/TokenService.cs:42:1: new suppression: #pragma
 1 regressions, 214 legacy, 0 notes, 3 fixed
 ```
 
+### Languages
+
+The same `gate.json` works for C#, for F# and for a solution with both. Steps for one language ignore the projects of the other.
+
+| What it checks | C# | F# | Installed by `gate init` |
+|---|---|---|---|
+| Build, tests, coverage of changed lines | `build`, `test`, `diff-coverage` | the same | nothing to install |
+| Packages with known vulnerabilities | `nuget-audit` | the same | nothing to install |
+| Format | `format` (`dotnet format`) | `format` (Fantomas) | no, it says how |
+| Ways around the checks, such as suppressed warnings and weaker tests | `change-guard` | the same | no, it says how |
+| Complexity of functions | `csharp-complexity` | `fsharp-analyzers` | C#: nothing to install. F#: with `--fsharp-analyzers` |
+| Mutation tests | `stryker` ([Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/)) | `fsmutate` | no, add the step yourself |
+| Architecture | `floorplan-diff` | the same | no |
+
+`stryker` and `csharp-complexity` are in versions after 0.1.1. `dotnet gate doctor` says which of these steps a repository lacks for its languages.
+
 Configuration, options and output are in [docs/gate.md](docs/gate.md). How to connect it to Claude Code, GitHub Copilot and GitHub Actions is in [docs/agents.md](docs/agents.md).
 
 ## fsmutate

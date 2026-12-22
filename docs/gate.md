@@ -7,9 +7,9 @@
 | Command | What it does |
 |---|---|
 | `dotnet gate` | Run the steps of the mode `fast`. `--full` runs those of `full`. |
-| `dotnet gate init` | Write a first `gate.json`. `--force` replaces one, `--solution <path>` chooses between several solutions. Steps whose tool is not installed are left out, and the output says how to install it. `--fsharp-analyzers` installs the [analyzers for F#](#analyzers-for-f). |
+| `dotnet gate init` | Write a first `gate.json`. `--force` replaces one, `--solution <path>` chooses between several solutions. Steps whose tool is not installed are left out, and the output says how to install it, and which steps to add yourself. `--fsharp-analyzers` installs the [analyzers for F#](#analyzers-for-f). |
 | `dotnet gate explain <rule>` | Print the text about a rule: one of the gate, one of change-guard, or one that a tool described in the last run. |
-| `dotnet gate doctor` | Look for what keeps the gate from working. Ends with 2 when there is a problem. |
+| `dotnet gate doctor` | Look for what keeps the gate from working, and for steps that a language of the repository lacks. Ends with 2 when there is a problem. |
 
 | Option | Meaning |
 |---|---|

@@ -379,6 +379,18 @@ let runWith
                                 elif not detected.HasCoverage then
                                     "There is no step for the coverage of changed lines, because no test project refers to coverlet.collector."
 
+                                let mutation =
+                                    [
+                                        if detected.HasCSharpProject then
+                                            "'stryker' for C#"
+                                        if detected.HasFSharpProject then
+                                            "'fsmutate' for F#"
+                                    ]
+                                    |> String.concat " and "
+
+                                if detected.HasTests && mutation <> "" then
+                                    $"There is no step for mutation tests, because nothing says which tests belong to which project. Add {mutation} yourself: https://github.com/shazmodan/agent-gates/blob/main/docs/gate.md#mutation-testing-with-fsmutate"
+
                                 $"Look at {defaultName} and commit it. The gate reports a change of it until it is on the main branch (`dotnet gate explain GATE003`)."
                             ])
     }

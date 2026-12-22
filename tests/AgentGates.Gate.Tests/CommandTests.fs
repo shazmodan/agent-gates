@@ -165,6 +165,32 @@ let private initTests =
 
                 Expect.equal excluded [ [ "tests/**" ] ] "the tests are not measured"
 
+            testCase "mutation tests are named for each language that has tests"
+            <| fun () ->
+                let tests =
+                    "<Project><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /></ItemGroup></Project>"
+
+                for files, expected, others in
+                    [
+                        [ "src/A.csproj", csharp; "tests/T.csproj", tests ], [ "'stryker'" ], [ "'fsmutate'" ]
+                        [ "src/A.fsproj", fsharp; "tests/T.fsproj", tests ], [ "'fsmutate'" ], [ "'stryker'" ]
+                        [ "src/A.csproj", csharp; "src/B.fsproj", fsharp; "tests/T.csproj", tests ],
+                        [ "'fsmutate'"; "'stryker'" ],
+                        []
+                        [ "src/A.csproj", csharp ], [], [ "'fsmutate'"; "'stryker'" ]
+                    ] do
+                    use repo = FixtureRepo.CreateFrom(("A.sln", "") :: files)
+
+                    let text =
+                        Expect.wantOk (initWith (fun _ -> Tools.Available) repo None false) "written"
+                        |> String.concat "\n"
+
+                    for name in expected do
+                        Expect.stringContains text name $"{files}"
+
+                    for name in others do
+                        Expect.isFalse (text.Contains name) $"{name} for {files}"
+
             testCase "tests beside other code are not left out"
             <| fun () ->
                 let tests =
@@ -363,6 +389,49 @@ let private doctorTests =
                 Expect.stringContains out "fix: run `dotnet tool install AgentGates.ChangeGuard`\n" "how"
                 Expect.stringContains out "ok       git version" "git"
                 Expect.stringContains out "ok       .NET SDK" "the SDK"
+
+            testCase "a language without its steps gets advice, and that is no problem"
+            <| fun () ->
+                let textOf files (steps: string) =
+                    use repo = FixtureRepo.CreateFrom files
+
+                    Doctor.run
+                        (fun _ -> async.Return Tools.Available)
+                        (Ok "x")
+                        (repo.Open())
+                        (parse $"{{ \"steps\": [ {steps} ] }}")
+                    |> Async.RunSynchronously
+                    |> Doctor.report
+
+                let build = "{ \"id\": \"build\", \"builtin\": \"build\" }"
+                let test = "{ \"id\": \"test\", \"builtin\": \"test\" }"
+                let both = [ "A.csproj", csharp; "B.fsproj", fsharp ]
+                let all = [ "csharp-complexity"; "fsharp-analyzers"; "stryker"; "fsmutate" ]
+
+                let named files steps =
+                    let text, isGood = textOf files steps
+                    Expect.isTrue isGood text
+                    all |> List.filter (fun name -> text.Contains $"'{name}'")
+
+                Expect.equal (named both $"{build}, {test}") all "all are missing"
+
+                Expect.equal
+                    (named both build)
+                    [ "csharp-complexity"; "fsharp-analyzers" ]
+                    "nothing for mutants to test"
+
+                Expect.equal (named [ "A.csproj", csharp ] $"{build}, {test}") [ "csharp-complexity"; "stryker" ] "C#"
+
+                let every =
+                    [
+                        build
+                        test
+                        "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\" }"
+                        "{ \"id\": \"m\", \"builtin\": \"stryker\", \"project\": \"A.csproj\", \"tests\": [\"T.csproj\"] }"
+                    ]
+                    |> String.concat ", "
+
+                Expect.equal (named [ "A.csproj", csharp ] every) [] "nothing is missing"
 
             testCase "everything is there"
             <| fun () ->
