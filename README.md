@@ -126,13 +126,15 @@ W CG040 src/Auth/Auth.csproj:14:5  new dependency: Newtonsoft.Json 13.0.3
 
 ### With coding agents
 
-A line for `CLAUDE.md` or `AGENTS.md`:
+A line for the instructions of the agent: `CLAUDE.md` for Claude Code, `.github/copilot-instructions.md` or `AGENTS.md` for GitHub Copilot:
 
 ```
 Run `dotnet change-guard --since main` before you say that work is done, and fix what it reports. Never change `.changeguard.json` and never pass `--accept-config-change`.
 ```
 
-A hook for Claude Code in `.claude/settings.json`, which runs it after every edit. Exit code 2 shows the report to the agent:
+#### Claude Code
+
+A hook in `.claude/settings.json`, which runs it after every edit. Exit code 2 shows the report to the agent:
 
 ```json
 {
@@ -146,6 +148,32 @@ A hook for Claude Code in `.claude/settings.json`, which runs it after every edi
   }
 }
 ```
+
+#### GitHub Copilot in VS Code
+
+A hook in `.github/hooks/change-guard.json`, which runs it when Copilot wants to finish. If there are findings, Copilot is told to run it and goes on:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "dotnet change-guard --since main >&2; case $? in 0) ;; 1) echo '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}';; *) exit 2;; esac",
+        "powershell": "dotnet change-guard --since main > $null; if ($LASTEXITCODE -eq 1) { '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}' } elseif ($LASTEXITCODE -ne 0) { exit 2 }",
+        "timeoutSec": 120
+      }
+    ]
+  }
+}
+```
+
+- Choose **Copilot** as the session target in the Chat view, and trust the folder: hooks of a repository only run in a trusted one. **Open Customizations > Hooks** shows whether the hook is found. It needs a version of VS Code with [agent hooks](https://code.visualstudio.com/docs/agent-customization/hooks).
+- The hook for Claude Code does not do the same here. Copilot reads `.claude/settings.json` too, but takes exit code 2 as a warning for you and goes on.
+- When change-guard itself cannot run, or the time is over, Copilot may finish although nothing was checked. After eight continuations in a row it may finish too.
+
+#### CI
 
 The agent can change these files too. So run it in CI as well, where its result is needed for a merge:
 
