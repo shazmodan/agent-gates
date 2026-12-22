@@ -92,13 +92,13 @@ The file is read strictly: an unknown property is an error. The schema is in [sc
 
 ### Analyzers for F#
 
-The step `fsharp-analyzers` runs the tool of the same name with analyzers that you choose. `gate init` adds it for those of [FSharp.CognitiveComplexity.Analyzers](https://github.com/shazmodan/fsharp-cognitive-complexity), which are not on nuget.org yet:
+The step `fsharp-analyzers` runs the tool of the same name with analyzers that you choose. `gate init` adds it for those of [FSharp.CognitiveComplexity.Analyzers](https://github.com/shazmodan/fsharp-cognitive-complexity), when a project has that package:
 
 ```json
 {
   "id": "fsharp-analyzers",
   "builtin": "fsharp-analyzers",
-  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.0/analyzers/dotnet/fs"],
+  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.1/analyzers/dotnet/fs"],
   "modes": ["full"],
   "dependsOn": ["build"]
 }
