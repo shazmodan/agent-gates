@@ -37,11 +37,14 @@ For F#, install `fantomas` before `dotnet gate init`. Look at `gate.json`, and c
 
 ```
 dotnet gate                              # fast: build, format and change-guard, while you work
+dotnet gate --since HEAD                 # only what is not committed yet
 dotnet gate --full                       # also tests, coverage of changed lines and vulnerable packages
 dotnet gate --full --since origin/main   # in CI
 dotnet gate explain CG001                # what a rule is about, and how to fix it
 dotnet gate doctor                       # why does it not work?
 ```
+
+In a repository without a remote, `dotnet gate` stops with exit code 2 and `'main' is the same commit as HEAD` (or `'master'`) as long as there is no commit beyond the main branch. Nothing was checked then. Make another branch and commit there, or use `--since HEAD`.
 
 ```
 FAIL (fast, base 4f2a91c; compared with the base)
@@ -123,13 +126,15 @@ W CG040 src/Auth/Auth.csproj:14:5  new dependency: Newtonsoft.Json 13.0.3
 
 ### With coding agents
 
-A line for `CLAUDE.md` or `AGENTS.md`:
+A line for the instructions of the agent: `CLAUDE.md` for Claude Code, `.github/copilot-instructions.md` or `AGENTS.md` for GitHub Copilot:
 
 ```
 Run `dotnet change-guard --since main` before you say that work is done, and fix what it reports. Never change `.changeguard.json` and never pass `--accept-config-change`.
 ```
 
-A hook for Claude Code in `.claude/settings.json`, which runs it after every edit. Exit code 2 shows the report to the agent:
+#### Claude Code
+
+A hook in `.claude/settings.json`, which runs it after every edit. Exit code 2 shows the report to the agent:
 
 ```json
 {
@@ -143,6 +148,34 @@ A hook for Claude Code in `.claude/settings.json`, which runs it after every edi
   }
 }
 ```
+
+#### GitHub Copilot in VS Code
+
+A hook in `.github/hooks/change-guard.json`, which runs it when Copilot wants to finish. If there are errors, Copilot is told to run it and goes on. Warnings let it finish, unless you add `--fail-on warning`:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "dotnet tool restore >&2 || exit 2; dotnet change-guard --since main >&2; case $? in 0) ;; 1) echo '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}';; *) exit 2;; esac",
+        "powershell": "dotnet tool restore > $null; if ($LASTEXITCODE -ne 0) { exit 2 }; dotnet change-guard --since main > $null; if ($LASTEXITCODE -eq 1) { '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}' } elseif ($LASTEXITCODE -ne 0) { exit 2 }",
+        "timeoutSec": 120
+      }
+    ]
+  }
+}
+```
+
+To turn it on, choose **Copilot** as the session target in the Chat view, trust the folder, and start a new session. **Open Customizations > Hooks** shows whether the hook is found. It needs a version of VS Code with [agent hooks](https://code.visualstudio.com/docs/agent-customization/hooks), and `chat.useHooks` must not be off in your settings.
+
+- The hook for Claude Code does not do the same in Copilot, although Copilot reads `.claude/settings.json` too: there, a hook after an edit cannot send its report to the agent with exit code 2.
+- When change-guard cannot run or the time is over, Copilot may finish although nothing was checked. VS Code only shows that when `chat.hooks.showWarnings` is on. After eight continuations in a row Copilot may finish too.
+- Copilot CLI and the cloud agent run the same hook. Where there is no local `main`, as in many fresh clones, nothing is checked; use `--since origin/main` there.
+
+#### CI
 
 The agent can change these files too. So run it in CI as well, where its result is needed for a merge:
 
