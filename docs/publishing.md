@@ -18,17 +18,17 @@ The tools bring `AgentGates.Core` with them, so none of them needs that package 
 1. Choose a commit on `main` whose CI is green, and tag it:
 
    ```
-   git tag -a gate-v0.1.1 -m "gate 0.1.1"
+   git tag -a gate-v0.1.1 -m "gate 0.1.1" <commit>
    git push origin gate-v0.1.1
    ```
 
    The version comes from the tag. Push the tags of several packages one after another: GitHub starts nothing when more than three are pushed at once.
 2. The tests run again, on Windows and Linux, which takes about half an hour.
-3. Check that the tag points at the commit that you meant to release, and approve the run on GitHub.
+3. Look at the commit that the page of the run shows, not only at the tag, which can be moved after the run started. It has to be the commit on `main` that you chose. Then approve the run, within 30 days: after that GitHub ends the run and deletes the package.
 
 After the package is pushed, the workflow makes a GitHub release with the package. A version on nuget.org can be unlisted but never replaced, so every release needs a new version. The `v0.1.0` tags are older than the workflow, and those versions are not on nuget.org.
 
-If a test fails because the machine was slow, run the failed jobs again.
+If a test fails because the machine was slow, run the failed jobs again. If the package is gone, run all jobs again.
 
 ## One-time setup
 

@@ -135,10 +135,10 @@ Status: `gate-v0.1.0` is tagged (2026-12-21); the gate runs on this repository. 
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - OWNER: the name `Floorplan` on nuget.org belongs to another package, so that repository needs another package name before a release (ADR-024). The names AgentGates.* and FSharp.CognitiveComplexity.Analyzers are free as of 2026-12-21.
 - floorplan: `analyze` should end with another code than 0 when its build fails, and its findings should name the module (ADR-024).
-- `gate doctor` could warn when the manifest has Floorplan and `nuget.config` maps no source for it (ADR-024). Before a release.
+- `gate doctor` could warn when the manifest has Floorplan and `nuget.config` maps no source for it (ADR-024). It was meant for before a release; deferred on 2026-12-22, because docs/gate.md warns about it.
 - Tests of the steps with the real analyzers and the real Floorplan, when they are on nuget.org (ADR-023, ADR-024). Both were run by hand.
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
-- M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Deferred: nuget.org versions are immutable and all versions are pinned; revisit before the first release tag.
+- M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Looked at again on 2026-12-22 before the first releases, and deferred again: the security review of `publish.yml` says that it does not block them. Direct versions are pinned, nuget.org versions are immutable, and the workflow uses no cache. What stays open: the versions of indirect packages, which the tools bring with them, are neither recorded nor checked by hash.
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.

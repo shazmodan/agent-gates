@@ -103,7 +103,7 @@ jobs:
           name: packages
           path: artifacts/packages/*.nupkg
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30 # as long as a run can wait for its approval
 
   publish:
     needs: [test-windows, build]
@@ -203,4 +203,14 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          # The notes start at the previous version of the same package, not at the last release of another one.
+          # A version with a hyphen is a prerelease; `~` makes `sort -V` put it before its release.
+          prefix="${GITHUB_REF_NAME%%-v[0-9]*}-v"
+          version="${GITHUB_REF_NAME#"$prefix"}"
+          previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$prefix" --jq '.[].ref' \
+            | sed "s|^refs/tags/$prefix||; s|-|~|" | sort -V | grep -Fx -B1 -e "${version/-/\~}" | head -n 1 | sed 's|~|-|')
+          options=()
+          if [ -n "$previous" ] && [ "$previous" != "$version" ]; then options+=(--notes-start-tag "$prefix$previous"); fi
+          case "$version" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${options[@]}"
