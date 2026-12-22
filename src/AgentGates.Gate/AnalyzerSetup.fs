@@ -163,54 +163,73 @@ let private packageIn (text: string) : bool * string list =
         versions.Add(version.Trim().TrimStart('[').TrimEnd(']'))
 
     let isPackage (value: string) =
-        not (isNull value)
-        && value.Split ';'
-           |> Array.exists (fun name ->
-               name.Trim().Equals(FSharpAnalyzersStep.package, StringComparison.OrdinalIgnoreCase))
+        value.Split ';'
+        |> Array.exists (fun name ->
+            name.Trim().Equals(FSharpAnalyzersStep.package, StringComparison.OrdinalIgnoreCase))
+
+    // MSBuild takes names of properties and metadata in any case.
+    let isOneOf (names: string list) (name: string) =
+        names
+        |> List.exists (fun n -> n.Equals(name, StringComparison.OrdinalIgnoreCase))
+
+    let attributes (reader: XmlReader) =
+        [
+            for i in 0 .. reader.AttributeCount - 1 do
+                reader.MoveToAttribute i
+                reader.LocalName, reader.Value
+
+            reader.MoveToElement() |> ignore
+        ]
+
+    let references = [ "PackageReference"; "GlobalPackageReference" ]
+    let versionNames = [ "Version"; "VersionOverride" ]
 
     let visit (reader: XmlReader) =
         if inside |> Option.exists (fun depth -> reader.Depth <= depth) then
             inside <- None
 
-        match reader.LocalName with
-        | "PackageReference"
-        | "GlobalPackageReference"
-        | "PackageVersion" when
-            isPackage (reader.GetAttribute "Include")
-            || isPackage (reader.GetAttribute "Update")
-            ->
-            if
-                reader.LocalName <> "PackageVersion"
-                && isPackage (reader.GetAttribute "Include")
-            then
-                isUsed <- true
+        let name = reader.LocalName
 
-            inside <- Some reader.Depth
+        if isOneOf ("PackageVersion" :: references) name then
+            let attributes = attributes reader
 
-            [ "Version"; "VersionOverride" ]
-            |> List.map reader.GetAttribute
-            |> List.filter (isNull >> not)
-            |> List.iter addVersion
+            let names (attribute: string) =
+                attributes
+                |> List.exists (fun (name, value) -> isOneOf [ attribute ] name && isPackage value)
+
+            if names "Include" || names "Update" then
+                isUsed <- isUsed || (isOneOf references name && names "Include")
+                inside <- Some reader.Depth
+
+                attributes
+                |> List.filter (fst >> isOneOf versionNames)
+                |> List.iter (snd >> addVersion)
 
             false
-        | "Version"
-        | "VersionOverride" when inside.IsSome ->
+        elif inside.IsSome && isOneOf versionNames name then
             addVersion (reader.ReadElementContentAsString())
             true
-        | _ -> false
+        else
+            false
 
     match XmlInput.read text visit with
     | Ok() -> isUsed, List.ofSeq versions
     | Error _ -> false, []
+
+/// The text of a file, or nothing when it is no ordinary file, or too large for one of a project.
+let private read (root: string) (path: string) : string =
+    try
+        SarifInput.readOrdinary (Path.Combine(root, path)) |> Result.defaultValue ""
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException -> ""
 
 let private isShared (path: string) =
     hasExtension ".props" path || hasExtension ".targets" path
 
 /// The versions of the package that these files of the repository name, and the file that refers to it.
 let private packageUse (root: string) (files: string list) : string option * string list =
-    let uses =
-        files
-        |> List.map (fun path -> path, packageIn (File.ReadAllText(Path.Combine(root, path))))
+    let uses = files |> List.map (fun path -> path, packageIn (read root path))
 
     uses |> List.tryFind (snd >> fst) |> Option.map fst, uses |> List.collect (snd >> snd) |> List.distinct
 
@@ -249,18 +268,23 @@ let private centralFile (host: Host) (project: string) : Async<Result<string opt
                     (value "ManagePackageVersionsCentrally").Equals("true", StringComparison.OrdinalIgnoreCase)
 
                 return
-                    Ok(
-                        if isCentral then
-                            Some(value "DirectoryPackagesPropsPath")
-                        else
-                            None
-                    )
+                    match isCentral, value "DirectoryPackagesPropsPath" with
+                    | false, _ -> Ok None
+                    | true, "" -> Error $"{project} uses central package versions, but has no Directory.Packages.props"
+                    | true, file -> Ok(Some file)
             with
             | :? JsonException
             | :? InvalidOperationException
             | :? Collections.Generic.KeyNotFoundException ->
                 return Error $"dotnet msbuild does not say where {project} has its package versions"
     }
+
+/// An address without what can have a password or a key: the part before the host, and that after a question mark.
+let private withoutSecrets (source: string) : string =
+    match Uri.TryCreate(source, UriKind.Absolute) with
+    | true, address when address.Scheme = Uri.UriSchemeHttps || address.Scheme = Uri.UriSchemeHttp ->
+        address.GetComponents(UriComponents.SchemeAndServer ||| UriComponents.Path, UriFormat.UriEscaped)
+    | _ -> source
 
 /// The package sources that are on, for the person who has to trust them.
 let private sources (host: Host) : Async<string> =
@@ -273,7 +297,7 @@ let private sources (host: Host) : Async<string> =
                 |> List.map _.Trim()
                 // The marks before the address: enabled, and of the machine.
                 |> List.filter (fun line -> line.StartsWith("E ") || line.StartsWith("EM "))
-                |> List.map (fun line -> line.Substring(line.IndexOf ' ' + 1).Trim())
+                |> List.map (fun line -> withoutSecrets (line.Substring(line.IndexOf ' ' + 1).Trim()))
                 |> String.concat ", "
 
             return $"The package sources of this repository are {names}."
@@ -290,7 +314,7 @@ let run
     (rest: string -> string list -> Async<Result<'T, string>>)
     : Async<Result<'T, string>> =
     let isTests (path: string) =
-        FSharpAnalyzersStep.isTestProject (File.ReadAllText(Path.Combine(root, path)))
+        FSharpAnalyzersStep.isTestProject (read root path)
 
     let shared = files |> List.filter isShared
 
@@ -399,11 +423,12 @@ let run
                 let relative = Path.GetRelativePath(root, file).Replace('\\', '/')
 
                 return
-                    if List.contains relative files then
+                    // Only these are read for another version, and put back.
+                    if List.contains relative shared then
                         refuseLinks [ relative ]
                     else
                         Error
-                            $"the package versions of {project} are in {relative}, which is not a file of this repository; add {FSharpAnalyzersStep.package} {packageVersion} yourself (docs/gate.md)"
+                            $"the package versions of {project} are in {relative}, which is not a .props or .targets file of this repository; add {FSharpAnalyzersStep.package} {packageVersion} yourself (docs/gate.md)"
         }
 
     let whatItDid (project: string) (hasTool: bool) (hasPackage: bool) (sources: string) =
@@ -442,7 +467,10 @@ let run
                         @ shared
                         @ lockFiles
 
-                    return!
+                    // Also said when it fails: a package can be on the computer already then.
+                    let! sources = sources host
+
+                    let! result =
                         orPutBack
                             root
                             canChange
@@ -459,7 +487,8 @@ let run
                                     | Tools.Broken reason, _ -> return Error $"fsharp-analyzers does not work: {reason}"
                                     | _, Error reason -> return Error reason
                                     | Tools.Available, Ok _ ->
-                                        let! sources = sources host
                                         return! rest path (whatItDid project hasTool hasPackage sources)
                             })
+
+                    return result |> Result.mapError (fun reason -> $"{reason}\n{sources}")
     }

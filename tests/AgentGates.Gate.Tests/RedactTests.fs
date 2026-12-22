@@ -54,6 +54,9 @@ let tests =
                     "a password in an address of a file",
                     "get https://me:other@example.net/x",
                     "get https://***@example.net/x"
+                    "a token in an address of a file",
+                    "get https://token@example.net/x",
+                    "get https://***@example.net/x"
                     "an address without one", "get https://example.org/feed", "get https://example.org/feed"
                 ] do
                 testCase name <| fun () -> Expect.equal (redact text) expected name

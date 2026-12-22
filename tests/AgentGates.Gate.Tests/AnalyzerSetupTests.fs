@@ -53,6 +53,7 @@ type private FakeDotnet(repo: FixtureRepo, failAt: string, ?throws: bool, ?centr
             if args.Head = "msbuild" then
                 let isCentral, file =
                     match centralFile with
+                    | Some "" -> "true", ""
                     | Some file -> "true", Path.Combine(repo.Root, file).Replace('\\', '/')
                     | None -> "", ""
 
@@ -60,7 +61,8 @@ type private FakeDotnet(repo: FixtureRepo, failAt: string, ?throws: bool, ?centr
                     Ok
                         $"{{\"Properties\":{{\"ManagePackageVersionsCentrally\":\"{isCentral}\",\"DirectoryPackagesPropsPath\":\"{file}\"}}}}"
             elif args.Head = "nuget" then
-                return Ok "E https://api.nuget.org/v3/index.json\nD https://off.example.org\nEM /machine\n"
+                return
+                    Ok "E https://key-1@api.nuget.org/v3/index.json?key=key-2\nD https://off.example.org\nEM /machine\n"
             else
                 calls.Add call
                 // The real one can fail after it wrote something.
@@ -164,20 +166,41 @@ let tests =
 
             testCase "central package versions in a file that is not of the repository are refused"
             <| fun () ->
-                for file in [ "../Directory.Packages.props"; "ignored.props" ] do
+                for file in [ "../Directory.Packages.props"; "ignored.props"; "versions.xml" ] do
                     use repo =
                         FixtureRepo.CreateFrom(
                             (".gitignore", "ignored.props")
                             :: ("ignored.props", "<Project />")
+                            :: ("versions.xml", "<Project />")
                             :: oneProject
                         )
 
                     let before = snapshot repo
                     let dotnet = FakeDotnet(repo, "", centralFile = file)
                     let reason = Expect.wantError (setUp dotnet repo) file
-                    Expect.stringContains reason "not a file of this repository" $"{file}: why"
+                    Expect.stringContains reason "not a .props or .targets file of this repository" $"{file}: why"
                     Expect.isEmpty dotnet.Calls $"{file}: nothing ran"
                     Expect.equal (snapshot repo) before $"{file}: not touched"
+
+            testCase "central package versions without a file for them"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom oneProject
+                let dotnet = FakeDotnet(repo, "", centralFile = "")
+                let reason = Expect.wantError (setUp dotnet repo) "refused"
+                Expect.stringContains reason "has no Directory.Packages.props" "why"
+                Expect.isEmpty dotnet.Calls "nothing ran"
+
+            testCase "a failure also says where packages come from"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom oneProject
+
+                let reason =
+                    Expect.wantError (setUp (FakeDotnet(repo, "tool install")) repo) "failed"
+
+                Expect.stringContains
+                    reason
+                    "sources of this repository are https://api.nuget.org/v3/index.json"
+                    "from where"
 
             testCase "a tool manifest that is there is used"
             <| fun () ->
@@ -219,6 +242,11 @@ let tests =
                             "src/A.fsproj",
                             project
                                 $"<PackageReference Include=\"{package}\"><Version>0.9.0</Version></PackageReference>"
+                            "src/A.fs", "module A\n"
+                        ]
+                        "the package, with names in another case",
+                        [
+                            "src/A.fsproj", project $"<PackageReference Include=\"{package}\" version=\"0.9.0\" />"
                             "src/A.fs", "module A\n"
                         ]
                         "the package, for all projects",
@@ -412,9 +440,9 @@ let tests =
                             File.WriteAllText(target, project "")
                             File.Delete(repo.FullPath link)
                             File.CreateSymbolicLink(repo.FullPath link, target) |> ignore
-                            let dotnet = FakeDotnet(repo, "")
+                            let dotnet = FakeDotnet(repo, "", centralFile = "Directory.Packages.props")
                             let reason = Expect.wantError (setUp dotnet repo) link
-                            Expect.stringContains reason "symbolic link" $"{link}: why"
+                            Expect.stringContains reason $"{link} is a symbolic link" "why"
                             Expect.isEmpty dotnet.Calls $"{link}: nothing ran"
                             Expect.equal (File.ReadAllText target) (project "") $"{link}: not touched"
                     finally
