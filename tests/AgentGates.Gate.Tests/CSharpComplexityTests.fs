@@ -2,11 +2,12 @@
 /// G. Ann Campbell (SonarSource), counted by hand there.
 module AgentGates.Gate.Tests.CSharpComplexityTests
 
+open System.Threading
 open Expecto
 open AgentGates.Gate.CSharpComplexity
 
 let private units (source: string) =
-    Expect.wantOk (measure source) "measured"
+    (Expect.wantOk (measure CancellationToken.None source) "measured").Units
 
 let private inClass (members: string) = $"class C\n{{\n{members}\n}}\n"
 
@@ -92,6 +93,77 @@ let private paper =
             return null;
         }""",
         19
+        "one with try and loops",
+        """void AddVersion(Entry entry, Transaction txn) {
+            var ti = persistit.Index;
+            while (true) {                                                          // +1
+                try {
+                    lock (this) {
+                        if (first != null) {                                        // +2
+                            if (first.Version > entry.Version) {                    // +3
+                                throw new RollbackException();
+                            }
+                            if (txn.IsActive) {                                     // +3
+                                for (var e = first; e != null; e = e.Previous) {    // +4
+                                    var depends = ti.Depends(e.Version, txn.Status, 0);
+                                    if (depends == TimedOut) {                      // +5
+                                        throw new RetryException(e.Version);
+                                    }
+                                    if (depends != 0 && depends != Aborted) {       // +5, +1
+                                        throw new RollbackException();
+                                    }
+                                }
+                            }
+                        }
+                        entry.Previous = first;
+                        first = entry;
+                        break;
+                    }
+                } catch (RetryException re) {                                       // +2
+                    try {
+                        var depends = ti.Depends(re.Version, txn.Status, Max);
+                        if (depends != 0 && depends != Aborted) {                   // +3, +1
+                            throw new RollbackException();
+                        }
+                    } catch (InterruptedException ie) {                             // +3
+                        throw new OtherException(ie);
+                    }
+                } catch (InterruptedException ie) {                                 // +2
+                    throw new OtherException(ie);
+                }
+            }
+        }""",
+        35
+        "one with a chain of conditions",
+        """string ToRegexp(string pattern, string separator) {
+            var sb = new StringBuilder();
+            int i = pattern.StartsWith("a") || pattern.StartsWith("b") ? 1 : 0;     // +1, +1
+            while (i < pattern.Length) {                                            // +1
+                var ch = pattern[i];
+                if (Special.IndexOf(ch) != -1) {                                    // +2
+                    sb.Append(ch);
+                } else if (ch == '*') {                                             // +1
+                    if (i + 1 < pattern.Length && pattern[i + 1] == '*') {          // +3, +1
+                        if (i + 2 < pattern.Length && IsSlash(pattern[i + 2])) {    // +4, +1
+                            i += 2;
+                        } else {                                                    // +1
+                            i += 1;
+                        }
+                    } else {                                                        // +1
+                        sb.Append(separator);
+                    }
+                } else if (ch == '?') {                                             // +1
+                    sb.Append(separator);
+                } else if (IsSlash(ch)) {                                           // +1
+                    sb.Append(separator);
+                } else {                                                            // +1
+                    sb.Append(ch);
+                }
+                i++;
+            }
+            return sb.ToString();
+        }""",
+        20
     ]
 
 let private statements =
@@ -153,8 +225,9 @@ let tests =
                         "C.~C", 6
                         "C.P.get", 7
                         "C.P.set", 7
-                        "C.Q", 8
+                        "C.Q.get", 8
                         "C.this[]", 10
+                        "C.this[].get", 10
                         "C.F", 11
                         "C.operator +", 12
                         "C.M", 13
@@ -162,6 +235,85 @@ let tests =
                         "C.None", 15
                     ]
                     "all with code or parameters"
+
+            testCase "code in other places is measured, once"
+            <| fun () ->
+                let measured source =
+                    units source |> List.map (fun u -> u.Name, u.Complexity, u.Parameters)
+
+                for source, expected in
+                    [
+                        "class C { int this[int a, int b] { get => c ? 1 : 0; set { } } }",
+                        [ "C.this[]", 0, 2; "C.this[].get", 1, 0; "C.this[].set", 0, 0 ]
+                        "class C { int P { get; set { if (value > 0) field = value; } } = c ? 1 : 2; }",
+                        [ "C.P", 1, 0; "C.P.set", 1, 0 ]
+                        "class C { event Action E = () => { if (c) { } }; }", [ "C.E", 2, 0 ]
+                        "class D(int a) : B(a > 0 && a < 9 ? 1 : 2);", [ "D.D", 2, 1 ]
+                        "record D(int A) : B(A > 0 ? 1 : 2);", [ "D.D", 1, 0 ]
+                        "partial class C { partial void M(int a, int b); partial void M(int a, int b) { } }",
+                        [ "C.M", 0, 2 ]
+                        "static class C { extension(string s) { bool M() => s == null || c; } }", [ "C.M", 1, 0 ]
+                    ] do
+                    Expect.equal (measured source) expected source
+
+            testCase "a property keeps its name when its form changes"
+            <| fun () ->
+                let names source = units source |> List.map _.Name
+                Expect.equal (names "class C { int Q => 1; }") (names "class C { int Q { get => 1; } }") "a property"
+
+                Expect.equal
+                    (names "class C { int this[int i] => 1; }")
+                    (names "class C { int this[int i] { get => 1; } }")
+                    "an indexer"
+
+            testCase "a name has only names in it, and an end"
+            <| fun () ->
+                let name =
+                    (only "public static implicit operator List<int /* text */>(C c) => null;").Name
+
+                Expect.equal name "C.implicit operator List<int>" "no comment"
+                let long = String.replicate 5000 "a"
+                let found = units $"class {long} {{ class {long} {{ void {long}() {{ }} }} }}"
+                Expect.isLessThan found.Head.Name.Length 1000 "short"
+
+            testCase "every branch of a condition for the compiler"
+            <| fun () ->
+                let source condition =
+                    $"class C {{\n#if {condition}\nvoid A() {{ if (c) {{ }} }}\n#else\nvoid B() {{ if (c) {{ }} if (d) {{ }} }}\n#endif\nvoid D() {{\n#if X\nif (c) {{ }}\n#endif\n}} }}"
+
+                for condition in [ "NET10_0_OR_GREATER"; "!DEBUG"; "A && !B"; "A || B"; "false || A" ] do
+                    Expect.equal
+                        (units (source condition) |> List.map (fun u -> u.Name, u.Complexity))
+                        [ "C.A", 1; "C.B", 2; "C.D", 1 ]
+                        condition
+
+            testCase "the parts of a sum are in the order of the code"
+            <| fun () ->
+                let found =
+                    only "void M(bool c, bool d) {\nx = (c ? 1 : 0)\n+ (d && c ? 1 : 0)\n+ 1;\n}"
+
+                Expect.equal (found.Parts |> List.map (fun (_, _, line) -> line)) [ 4; 5; 5 ] "lines"
+
+            testCase "a file that a tool wrote, as the compiler sees it"
+            <| fun () ->
+                for source, expected in
+                    [
+                        "// <auto-generated/>\nclass C { }", true
+                        "/* <autogenerated> */ class C { }", true
+                        "#pragma warning disable\n#nullable enable\n// text <auto-generated>\nclass C { }", true
+                        "class C { }\n// <auto-generated/>", false
+                    ] do
+                    let measured = Expect.wantOk (measure CancellationToken.None source) source
+                    Expect.equal measured.IsGenerated expected source
+
+            testCase "a file that takes too much is an error"
+            <| fun () ->
+                use stopped = new CancellationTokenSource()
+                stopped.Cancel()
+                Expect.isError (measure stopped.Token "class C { }") "time"
+                let name = String.replicate 500_000 "a"
+                let fields = List.init 50_000 (fun i -> $"int a{i}=1;") |> String.concat ""
+                Expect.hasLength (units $"class {name} {{ {fields} }}") 50_000 "a long name and many fields"
 
             testCase "statements at the top of a program are one unit"
             <| fun () ->
@@ -223,7 +375,7 @@ let tests =
                     )
 
                 for source in [ deep "if (c) { " "}"; deep "f(" ")" ] do
-                    Expect.isError (measure source) "said"
+                    Expect.isError (measure CancellationToken.None source) "said"
 
                 let long = String.replicate 20000 "a && b || " + "c"
                 Expect.equal (body $"o = {long};").Complexity 40000 "a long condition is not deep"

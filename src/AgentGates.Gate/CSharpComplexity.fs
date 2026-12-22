@@ -9,12 +9,13 @@ open System.Threading
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
+open AgentGates.Core
 
 /// A function, or something else with code of its own, with what was measured. Lambdas and local functions belong to
 /// the one that they are in.
 type Unit =
     {
-        /// With the names of its types.
+        /// With the names of its types, shortened.
         Name: string
         Line: int
         Column: int
@@ -23,10 +24,18 @@ type Unit =
         Parts: (string * int * int) list
         /// How many statements that branch or repeat are in each other.
         Nesting: int
-        /// None for a signature that is given by something else, such as that of an override.
+        /// 0 for a signature that is given by something else, such as that of an override.
         Parameters: int
         /// The lines with code.
         Length: int
+    }
+
+/// What a file has.
+type Measured =
+    {
+        /// Whether a comment at its start says that a tool wrote it.
+        IsGenerated: bool
+        Units: Unit list
     }
 
 /// Where a node is: the levels that make a branch cost more, and the statements around it that branch or repeat.
@@ -82,7 +91,7 @@ let private flatten (node: SyntaxNode) : SyntaxToken list * SyntaxNode list =
     List.ofSeq operators, List.ofSeq leaves
 
 /// The complexity of some code. `isOwnCall` tells whether a call is one of the function itself.
-type private Counter(isOwnCall: InvocationExpressionSyntax -> bool) =
+type private Counter(cancellation: CancellationToken, isOwnCall: InvocationExpressionSyntax -> bool) =
     let parts = List<string * int * int>()
     let mutable nesting = 0
     let mutable isRecursive = false
@@ -138,21 +147,26 @@ type private Counter(isOwnCall: InvocationExpressionSyntax -> bool) =
 
         this.VisitAll(depth, leaves)
 
-    /// A calculation. A long one is deep on the left.
+    /// A calculation. A loop, because a long one is deep on the left.
     member private this.VisitOperator(depth: Depth, node: SyntaxNode) =
-        let mutable rest = Some node
+        let operands = Stack<SyntaxNode>()
+        let mutable rest = node
+        let mutable isDone = false
 
-        while rest.IsSome do
-            match operatorOf rest.Value with
+        while not isDone do
+            match operatorOf rest with
             | Some(left, token, right) when not (isLogical token) ->
-                this.Visit(depth, right)
-                rest <- Some left
+                operands.Push right
+                rest <- left
             | _ ->
-                this.Visit(depth, rest.Value)
-                rest <- None
+                operands.Push rest
+                isDone <- true
+
+        this.VisitAll(depth, operands)
 
     member this.Visit(depth: Depth, node: SyntaxNode) : unit =
         RuntimeHelpers.EnsureSufficientExecutionStack()
+        cancellation.ThrowIfCancellationRequested()
 
         let deeper = { depth with Cost = depth.Cost + 1 }
 
@@ -216,12 +230,26 @@ let private linesOfCode (nodes: SyntaxNode list) : int =
 
     lines.Count
 
+/// Longest name of one thing, and most types in each other that are named. A file can have a very long name around
+/// very many functions.
+let private maxName, private maxTypes = 100, 8
+
+/// A part of the code as a name, without the comments in it.
+let private nameOf (tokens: SyntaxToken seq) : string =
+    tokens
+    |> Seq.truncate maxName
+    |> Seq.map (fun token -> Text.shorten maxName token.Text)
+    |> String.concat ""
+    |> Text.shorten maxName
+
 let private typeNames (node: SyntaxNode) : string list =
     node.Ancestors()
     |> Seq.choose (fun parent ->
         match parent with
-        | :? BaseTypeDeclarationSyntax as t -> Some t.Identifier.Text
+        // A block of extensions has no name.
+        | :? BaseTypeDeclarationSyntax as t when t.Identifier.Text <> "" -> Some(nameOf [ t.Identifier ])
         | _ -> None)
+    |> Seq.truncate maxTypes
     |> List.ofSeq
     |> List.rev
 
@@ -267,74 +295,122 @@ let private callsMethod (method: MethodDeclarationSyntax) (call: InvocationExpre
 
 let private propertyName (node: SyntaxNode) : string =
     match node with
-    | :? PropertyDeclarationSyntax as p -> p.Identifier.Text
-    | :? EventDeclarationSyntax as e -> e.Identifier.Text
+    | :? PropertyDeclarationSyntax as p -> nameOf [ p.Identifier ]
+    | :? EventDeclarationSyntax as e -> nameOf [ e.Identifier ]
     | _ -> "this[]"
 
 let private methodName (node: BaseMethodDeclarationSyntax) : string * SyntaxToken * ExplicitInterfaceSpecifierSyntax =
     match node with
-    | :? MethodDeclarationSyntax as m -> m.Identifier.Text, m.Identifier, m.ExplicitInterfaceSpecifier
-    | :? ConstructorDeclarationSyntax as c -> c.Identifier.Text, c.Identifier, null
-    | :? DestructorDeclarationSyntax as d -> $"~{d.Identifier.Text}", d.TildeToken, null
+    | :? MethodDeclarationSyntax as m -> nameOf [ m.Identifier ], m.Identifier, m.ExplicitInterfaceSpecifier
+    | :? ConstructorDeclarationSyntax as c -> nameOf [ c.Identifier ], c.Identifier, null
+    | :? DestructorDeclarationSyntax as d -> $"~{nameOf [ d.Identifier ]}", d.TildeToken, null
     | :? OperatorDeclarationSyntax as o ->
         $"operator {o.OperatorToken.Text}", o.OperatorKeyword, o.ExplicitInterfaceSpecifier
     | :? ConversionOperatorDeclarationSyntax as o ->
-        $"{o.ImplicitOrExplicitKeyword.Text} operator {o.Type}", o.OperatorKeyword, o.ExplicitInterfaceSpecifier
+        $"{o.ImplicitOrExplicitKeyword.Text} operator {nameOf (o.Type.DescendantTokens())}",
+        o.OperatorKeyword,
+        o.ExplicitInterfaceSpecifier
     | _ -> node.Kind().ToString(), node.GetFirstToken(), null
 
-/// The units that a node is, without those in it.
-let private unitsAt (node: SyntaxNode) : Found list =
-    let one label at chosen =
+/// The primary constructor of a type. The data of a record are no parameters.
+let private primaryConstructor (declared: TypeDeclarationSyntax) (chosen: ParameterListSyntax -> int) : Found list =
+    let arguments: SyntaxNode list =
+        match declared.BaseList with
+        | null -> []
+        | list ->
+            list.Types
+            |> Seq.choose (fun t ->
+                match t with
+                | :? PrimaryConstructorBaseTypeSyntax as t -> Some(t.ArgumentList :> SyntaxNode)
+                | _ -> None)
+            |> List.ofSeq
+
+    let parameters = chosen declared.ParameterList
+
+    if parameters = 0 && arguments.IsEmpty then
+        []
+    else
+        let name = nameOf [ declared.Identifier ]
+
         [
             {
-                Label = label
-                At = at
-                Nodes = [ node ]
-                Chosen = chosen
+                Label = $"{name}.{name}"
+                At = declared.Identifier
+                Nodes = (declared.ParameterList :> SyntaxNode) :: arguments
+                Chosen = parameters
                 IsOwnCall = notItself
             }
         ]
 
+/// Whether a member only says that another part of its type has the code.
+let private isOnlyDeclared (modifiers: SyntaxTokenList) (body: SyntaxNode) (expression: SyntaxNode) =
+    hasModifier SyntaxKind.PartialKeyword modifiers
+    && isNull body
+    && isNull expression
+
+let private hasCode (accessor: AccessorDeclarationSyntax) =
+    not (isNull accessor.Body && isNull accessor.ExpressionBody)
+
+/// The units that a node is, without those in it. No code is in two of them.
+let private unitsAt (node: SyntaxNode) : Found list =
+    let one label at chosen (code: SyntaxNode) =
+        {
+            Label = label
+            At = at
+            Nodes = [ code ]
+            Chosen = chosen
+            IsOwnCall = notItself
+        }
+
     match node with
+    | :? BaseMethodDeclarationSyntax as m when isOnlyDeclared m.Modifiers m.Body m.ExpressionBody -> []
     | :? BaseMethodDeclarationSyntax as m ->
         let name, at, explicitInterface = methodName m
-        let chosen = chosenParameters m.Modifiers explicitInterface m.ParameterList
+
+        let found =
+            one name at (chosenParameters m.Modifiers explicitInterface m.ParameterList) m
 
         match m with
         | :? MethodDeclarationSyntax as method ->
-            one name at chosen
-            |> List.map (fun u ->
-                { u with
+            [
+                { found with
                     IsOwnCall = callsMethod method
-                })
-        | _ -> one name at chosen
-    | :? AccessorDeclarationSyntax as a when not (isNull a.Body && isNull a.ExpressionBody) ->
-        one $"{propertyName a.Parent.Parent}.{a.Keyword.Text}" a.Keyword 0
-    | :? PropertyDeclarationSyntax as p when not (isNull p.ExpressionBody && isNull p.Initializer) ->
-        one p.Identifier.Text p.Identifier 0
-    | :? IndexerDeclarationSyntax as i when not (isNull i.ExpressionBody) ->
-        one "this[]" i.ThisKeyword (chosenParameters i.Modifiers i.ExplicitInterfaceSpecifier i.ParameterList)
-    | :? VariableDeclaratorSyntax as v when not (isNull v.Initializer) -> one v.Identifier.Text v.Identifier 0
-    | :? ClassDeclarationSyntax as c when not (isNull c.ParameterList) ->
+                }
+            ]
+        | _ -> [ found ]
+    | :? AccessorDeclarationSyntax as a when hasCode a ->
+        [ one $"{propertyName a.Parent.Parent}.{a.Keyword.Text}" a.Keyword 0 a ]
+    | :? PropertyDeclarationSyntax as p ->
+        let name = propertyName p
+
         [
-            {
-                Label = $"{c.Identifier.Text}.{c.Identifier.Text}"
-                At = c.Identifier
-                Nodes = [ c.ParameterList ]
-                Chosen = c.ParameterList.Parameters.Count
-                IsOwnCall = notItself
-            }
+            if not (isNull p.ExpressionBody) then
+                one $"{name}.get" p.Identifier 0 p.ExpressionBody
+
+            if not (isNull p.Initializer) then
+                one name p.Identifier 0 p.Initializer
         ]
-    | :? StructDeclarationSyntax as s when not (isNull s.ParameterList) ->
+    | :? IndexerDeclarationSyntax as i ->
+        let hasAccessorCode =
+            not (isNull i.AccessorList) && i.AccessorList.Accessors |> Seq.exists hasCode
+
         [
-            {
-                Label = $"{s.Identifier.Text}.{s.Identifier.Text}"
-                At = s.Identifier
-                Nodes = [ s.ParameterList ]
-                Chosen = s.ParameterList.Parameters.Count
-                IsOwnCall = notItself
-            }
+            if hasAccessorCode || not (isOnlyDeclared i.Modifiers null i.ExpressionBody) then
+                let chosen =
+                    chosenParameters i.Modifiers i.ExplicitInterfaceSpecifier i.ParameterList
+
+                one "this[]" i.ThisKeyword chosen i.ParameterList
+
+            if not (isNull i.ExpressionBody) then
+                one "this[].get" i.ThisKeyword 0 i.ExpressionBody
         ]
+    | :? VariableDeclaratorSyntax as v when not (isNull v.Initializer) ->
+        [ one (nameOf [ v.Identifier ]) v.Identifier 0 v ]
+    | :? RecordDeclarationSyntax as r -> primaryConstructor r (fun _ -> 0)
+    | :? ClassDeclarationSyntax
+    | :? StructDeclarationSyntax ->
+        primaryConstructor (node :?> TypeDeclarationSyntax) (fun list ->
+            if isNull list then 0 else list.Parameters.Count)
     | _ -> []
 
 /// Whether there can be units in a node. Not in the code of another one.
@@ -345,12 +421,12 @@ let private hasUnitsInside (node: SyntaxNode) =
     | :? BaseTypeDeclarationSyntax
     | :? BasePropertyDeclarationSyntax
     | :? AccessorListSyntax
-    | :? FieldDeclarationSyntax
+    | :? BaseFieldDeclarationSyntax
     | :? VariableDeclarationSyntax -> true
     | _ -> false
 
-let private toUnit (found: Found) : Unit =
-    let counter = Counter found.IsOwnCall
+let private toUnit (cancellation: CancellationToken) (found: Found) : Unit =
+    let counter = Counter(cancellation, found.IsOwnCall)
 
     for node in found.Nodes do
         counter.Visit({ Cost = 0; Statements = 0 }, node)
@@ -365,52 +441,125 @@ let private toUnit (found: Found) : Unit =
         Parts = counter.Parts
         Nesting = counter.Nesting
         Parameters = found.Chosen
-        Length = linesOfCode found.Nodes
+        Length = linesOfCode (found.Nodes |> List.filter (isNull >> not))
     }
 
 /// The compiler gives up on code that is nested too deeply, and leaves the rest out.
 let private tooComplex = "CS8078"
 
-let private measureHere (text: string) : Result<Unit list, string> =
-    let tooDeep = Error "the code is nested too deeply to measure"
+/// Whether a comment before the code says that a tool wrote the file, as the compiler looks for it.
+let private isGenerated (root: SyntaxNode) : bool =
+    root.GetLeadingTrivia()
+    |> Seq.exists (fun trivia ->
+        match trivia.Kind() with
+        | SyntaxKind.SingleLineCommentTrivia
+        | SyntaxKind.MultiLineCommentTrivia ->
+            let text = trivia.ToString()
 
+            text.Contains("<auto-generated", StringComparison.Ordinal)
+            || text.Contains("<autogenerated", StringComparison.Ordinal)
+        | _ -> false)
+
+/// The units of the code that is there when these symbols are defined.
+let private unitsWith (cancellation: CancellationToken) (text: string) (symbols: string list) =
+    let options =
+        CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
+
+    let tree =
+        CSharpSyntaxTree.ParseText(text, options, cancellationToken = cancellation)
+
+    if tree.GetDiagnostics cancellation |> Seq.exists (fun d -> d.Id = tooComplex) then
+        raise (InsufficientExecutionStackException())
+
+    let root = tree.GetCompilationUnitRoot cancellation
+
+    let top =
+        match root.Members |> Seq.filter (fun m -> m :? GlobalStatementSyntax) |> List.ofSeq with
+        | [] -> []
+        | statements ->
+            [
+                {
+                    Label = "<top-level>"
+                    At = statements.Head.GetFirstToken()
+                    Nodes = statements |> List.map (fun s -> s :> SyntaxNode)
+                    Chosen = 0
+                    IsOwnCall = notItself
+                }
+            ]
+
+    let others =
+        root.DescendantNodes hasUnitsInside |> Seq.collect unitsAt |> List.ofSeq
+
+    root, top @ others |> List.map (toUnit cancellation)
+
+/// Most symbols of `#if` in a file that are tried alone.
+let private maxSymbols = 10
+
+/// The symbols in conditions, in files that have any.
+let private symbolsIn (root: SyntaxNode) : string list =
+    if not root.ContainsDirectives then
+        []
+    else
+        root.DescendantTrivia()
+        |> Seq.choose (fun trivia ->
+            match trivia.GetStructure() with
+            | :? ConditionalDirectiveTriviaSyntax as d -> Some d.Condition
+            | _ -> None)
+        |> Seq.collect (fun condition -> condition.DescendantNodesAndSelf())
+        |> Seq.choose (fun node ->
+            match node with
+            | :? IdentifierNameSyntax as name -> Some name.Identifier.ValueText
+            | _ -> None)
+        |> Seq.distinct
+        |> List.ofSeq
+
+/// The largest values that a unit has in any version of the file. Its place is the same in all of them.
+let private merge (versions: Unit list list) : Unit list =
+    versions
+    |> List.concat
+    |> List.groupBy (fun u -> u.Line, u.Column, u.Name)
+    |> List.map (fun (_, same) ->
+        let worst = same |> List.maxBy _.Complexity
+
+        { worst with
+            Nesting = same |> List.map _.Nesting |> List.max
+            Parameters = same |> List.map _.Parameters |> List.max
+            Length = same |> List.map _.Length |> List.max
+        })
+    |> List.sortBy (fun u -> u.Line, u.Column)
+
+let private measureHere (cancellation: CancellationToken) (text: string) : Result<Measured, string> =
     try
-        let options =
-            CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular)
+        let root, units = unitsWith cancellation text []
 
-        let tree = CSharpSyntaxTree.ParseText(text, options)
+        let units =
+            match symbolsIn root with
+            | [] -> units
+            | symbols ->
+                let alone = symbols |> List.truncate maxSymbols |> List.map List.singleton
 
-        if tree.GetDiagnostics() |> Seq.exists (fun d -> d.Id = tooComplex) then
-            tooDeep
-        else
-            let root = tree.GetCompilationUnitRoot()
+                units :: (symbols :: alone |> List.map (unitsWith cancellation text >> snd))
+                |> merge
 
-            let top =
-                match root.Members |> Seq.filter (fun m -> m :? GlobalStatementSyntax) |> List.ofSeq with
-                | [] -> []
-                | statements ->
-                    [
-                        {
-                            Label = "<top-level>"
-                            At = statements.Head.GetFirstToken()
-                            Nodes = statements |> List.map (fun s -> s :> SyntaxNode)
-                            Chosen = 0
-                            IsOwnCall = notItself
-                        }
-                    ]
+        Ok
+            {
+                IsGenerated = isGenerated root
+                Units = units
+            }
+    with
+    | :? InsufficientExecutionStackException -> Error "the code is nested too deeply to measure"
+    | :? OperationCanceledException -> Error "it takes too long"
+    // On a thread of its own, anything that is not caught ends the program.
+    | ex -> Error $"{ex.GetType().Name}: {ex.Message}"
 
-            let others =
-                root.DescendantNodes hasUnitsInside |> Seq.collect unitsAt |> List.ofSeq
-
-            Ok(top @ others |> List.map toUnit)
-    with :? InsufficientExecutionStackException ->
-        tooDeep
-
-/// The units of a file, or why it cannot be measured. Code in a branch of `#if` that needs a symbol is not seen. On a
-/// thread with a stack that does not depend on the caller.
-let measure (text: string) : Result<Unit list, string> =
+/// The units of a file, or why it cannot be measured. All branches of `#if` are seen, except those that need one symbol
+/// and not another, with a third one. On a thread with a stack that does not depend on the caller.
+let measure (cancellation: CancellationToken) (text: string) : Result<Measured, string> =
     let mutable result = Error "it was not measured"
-    let thread = Thread((fun () -> result <- measureHere text), 16 * 1024 * 1024)
+
+    let thread =
+        Thread((fun () -> result <- measureHere cancellation text), 16 * 1024 * 1024)
+
     thread.Start()
     thread.Join()
     result
