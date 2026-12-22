@@ -44,7 +44,7 @@ dotnet gate explain CG001                # what a rule is about, and how to fix 
 dotnet gate doctor                       # why does it not work?
 ```
 
-In a repository without a remote, `dotnet gate` stops with `'main' is the same commit as HEAD` until your branch has a commit of its own. Commit on a branch first, or use `--since HEAD`.
+In a repository without a remote, `dotnet gate` stops with exit code 2 and `'main' is the same commit as HEAD` (or `'master'`) as long as there is no commit beyond the main branch. Nothing was checked then. Make another branch and commit there, or use `--since HEAD`.
 
 ```
 FAIL (fast, base 4f2a91c; compared with the base)
