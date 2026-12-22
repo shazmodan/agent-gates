@@ -77,28 +77,29 @@ type private FakeDotnet(repo: FixtureRepo, failAt: string, ?throws: bool, ?centr
                     return Ok ""
         }
 
-let private setUpWith (dotnet: FakeDotnet) toolState hasAnalyzers (repo: FixtureRepo) force =
-    let host: AnalyzerSetup.Host =
-        {
-            Dotnet = dotnet.Run
-            Find =
-                fun tool ->
-                    async.Return(
-                        if tool = Tools.fsharpAnalyzers then
-                            toolState
-                        else
-                            Tools.Available
-                    )
-            FindAnalyzers =
-                fun paths ->
-                    async.Return(
-                        if hasAnalyzers then
-                            Ok paths
-                        else
-                            Error "GATE002: there are no analyzers"
-                    )
-        }
+let private hostWith (dotnet: FakeDotnet) toolState hasAnalyzers : AnalyzerSetup.Host =
+    {
+        Dotnet = dotnet.Run
+        Find =
+            fun tool ->
+                async.Return(
+                    if tool = Tools.fsharpAnalyzers then
+                        toolState
+                    else
+                        Tools.Available
+                )
+        FindAnalyzers =
+            fun paths ->
+                async.Return(
+                    if hasAnalyzers then
+                        Ok paths
+                    else
+                        Error "GATE002: there are no analyzers"
+                )
+    }
 
+let private setUpWith dotnet toolState hasAnalyzers (repo: FixtureRepo) force =
+    let host = hostWith dotnet toolState hasAnalyzers
     Init.runWithAnalyzers host (repo.Open()) None force |> Async.RunSynchronously
 
 let private setUp dotnet repo =
@@ -188,6 +189,35 @@ let tests =
                 let dotnet = FakeDotnet(repo, "", centralFile = "")
                 let reason = Expect.wantError (setUp dotnet repo) "refused"
                 Expect.stringContains reason "has no Directory.Packages.props" "why"
+                Expect.isEmpty dotnet.Calls "nothing ran"
+
+            testCase "a file that cannot be read could name another version, so it is refused"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom(("Directory.Build.targets", "<Project />") :: oneProject)
+
+                use _ =
+                    new FileStream(
+                        repo.FullPath "Directory.Build.targets",
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.None
+                    )
+
+                let dotnet = FakeDotnet(repo, "")
+
+                // Without git, which cannot read it either.
+                let result =
+                    AnalyzerSetup.run
+                        (hostWith dotnet Tools.Available true)
+                        repo.Root
+                        [ "Directory.Build.targets"; "src/A.fsproj" ]
+                        "src/A.fsproj"
+                        (fun _ _ -> async.Return(Ok()))
+                    |> Async.RunSynchronously
+
+                let reason = Expect.wantError result "refused"
+                Expect.stringContains reason "Directory.Build.targets cannot be read" "why"
                 Expect.isEmpty dotnet.Calls "nothing ran"
 
             testCase "a failure also says where packages come from"

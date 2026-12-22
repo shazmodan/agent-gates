@@ -224,6 +224,21 @@ let private read (root: string) (path: string) : string =
     | :? IOException
     | :? UnauthorizedAccessException -> ""
 
+/// Why a file cannot be read, if so. What it says about the package would not be seen.
+let private whyUnreadable (root: string) (path: string) : string option =
+    let file = Path.Combine(root, path)
+
+    try
+        if (FileInfo file).Length = 0L then
+            None
+        else
+            match SarifInput.readOrdinary file with
+            | Ok _ -> None
+            | Error reason -> Some $"{path} cannot be read: {reason}"
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException as ex -> Some $"{path} cannot be read: {ex.Message}"
+
 let private isShared (path: string) =
     hasExtension ".props" path || hasExtension ".targets" path
 
@@ -355,15 +370,18 @@ let run
             |> List.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
             |> List.filter (fun path -> List.contains path files)
 
+        let unreadable = projects @ shared |> List.tryPick (whyUnreadable root)
+
         let chosen =
             projects
             |> List.filter (isTests >> not)
             |> List.sortBy (fun path -> path |> Seq.filter ((=) '/') |> Seq.length, path)
             |> List.tryHead
 
-        match chosen with
-        | None -> Error $"{solution} has no F# project without tests, which the analyzers need"
-        | Some chosen ->
+        match unreadable, chosen with
+        | Some reason, _ -> Error reason
+        | None, None -> Error $"{solution} has no F# project without tests, which the analyzers need"
+        | None, Some chosen ->
             let user, versions = packageUse root (projects @ shared)
 
             let project =
@@ -453,12 +471,7 @@ let run
             match prepare projects with
             | Error reason -> return Error reason
             | Ok(project, hasTool, hasPackage) ->
-                match!
-                    (if hasPackage then
-                         async.Return(Ok())
-                     else
-                         checkCentralFile project)
-                with
+                match! checkCentralFile project with
                 | Error reason -> return Error reason
                 | Ok() ->
                     let canChange =

@@ -8,7 +8,7 @@ Decision:
 - `dotnet add package` and `dotnet tool install` change the files, not the gate: they know central package versions and set `PrivateAssets`. The names and versions are constants.
 - The package sources are those of the repository, and are printed: private feeds and mirrors have to work, and a person who runs the gate already runs code of the repository.
 - `gate init` without the option now uses the version of the package that a project names, and not the newest one that is on the computer.
-- The files that can change are read first, and put back when anything fails or the command is cancelled. Links are refused. A lock file with a name of its own (`NuGetLockFilePath`) is not put back. A process that is killed can still leave the tool or the package behind.
+- The files that can change are read first, and put back when anything fails or the command is cancelled. Links are refused. The printed address of a source keeps its path, which some feeds need to be told apart. A lock file with a name of its own (`NuGetLockFilePath`) is not put back. A process that is killed can still leave the tool or the package behind.
 Deviation from plan: yes (plan 05 has no option that installs).
 
 ## ADR-032 — Releases are published by a workflow that the owner approves (2026-12-22)
