@@ -1,5 +1,11 @@
 # agent-gates
 
+[![AgentGates.ChangeGuard on NuGet](https://img.shields.io/nuget/v/AgentGates.ChangeGuard?label=AgentGates.ChangeGuard)](https://www.nuget.org/packages/AgentGates.ChangeGuard)
+[![AgentGates.Gate on NuGet](https://img.shields.io/nuget/v/AgentGates.Gate?label=AgentGates.Gate)](https://www.nuget.org/packages/AgentGates.Gate)
+[![AgentGates.FsMutate on NuGet](https://img.shields.io/nuget/v/AgentGates.FsMutate?label=AgentGates.FsMutate)](https://www.nuget.org/packages/AgentGates.FsMutate)
+[![CI](https://github.com/shazmodan/agent-gates/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shazmodan/agent-gates/actions/workflows/ci.yml)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/shazmodan)
+
 Quality gates for .NET repositories that are changed by coding agents.
 
 | Tool | Package | Command |
