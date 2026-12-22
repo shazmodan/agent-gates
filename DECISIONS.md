@@ -1,5 +1,15 @@
 # Decisions
 
+## ADR-031 — One git process reads the files of commits (2026-12-21)
+Context: change-guard started `git cat-file blob` for every file of a commit, which took most of the time of a run on Windows.
+Decision:
+- `Git.BlobReader` keeps one `git cat-file --batch` process for a run, with the arguments and environment of every other git call. Requests take turns.
+- `Git.showFile` stays the reference: whatever the process does not answer with a file (missing, a directory, an unexpected answer, a process that ended or took more than 60 s) is read with it. So results and errors are the same, and at worst a run is as slow as before. After a failure no new process is started.
+- A path with a control character is read with `showFile` too. A request is one line, of which git drops a carriage return at the end, so a file name could ask for another file or make a second request. `-z` would need git 2.38.
+- The size comes before the contents. For a file over the limit the process is stopped and a new one started, instead of reading a file of any size to its end.
+Measured on Windows with 50 changed C# files, the same output: 6.2 s before and 2.9 s after with `--head`, 4.7 s and 3.1 s for the working tree.
+Deviation from plan: no.
+
 ## ADR-030 — fsmutate as a step of the gate (2026-12-21)
 Context: plan 04 M6. A score below the threshold is a regression, with the survivors listed as regressions too.
 Decision:

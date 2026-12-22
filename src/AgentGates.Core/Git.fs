@@ -3,7 +3,12 @@
 module AgentGates.Core.Git
 
 open System
+open System.Globalization
 open System.IO
+open System.Text
+open System.Threading
+open System.Threading.Tasks
+open AgentGates.Core
 open AgentGates.Core.Paths
 
 /// Why a git operation failed.
@@ -419,6 +424,12 @@ let unifiedDiff
             return! exec repo (diffArgs @ [ "-M"; "--unified=0"; b ] @ h @ pathArgs)
     }
 
+/// The bytes of a UTF-8 byte-order mark.
+let private byteOrderMarkLength = 3
+
+let private withoutMark (text: string) =
+    if text.StartsWith '\uFEFF' then text.Substring 1 else text
+
 /// The content of `path` at commit `sha`, read as a raw blob (no filters, no textconv).
 /// A UTF-8 byte-order mark is removed.
 let showFile (repo: Repo) (sha: string) (path: RepoPath) : Async<Result<string, GitError>> =
@@ -426,10 +437,297 @@ let showFile (repo: Repo) (sha: string) (path: RepoPath) : Async<Result<string, 
         match requireSha sha with
         | Error e -> return Error e
         | Ok sha ->
-            match! exec repo [ "cat-file"; "blob"; $"{sha}:{path.Value}" ] with
-            | Ok text when text.Length > 0 && text[0] = '\uFEFF' -> return Ok(text.Substring 1)
-            | other -> return other
+            let! text = exec repo [ "cat-file"; "blob"; $"{sha}:{path.Value}" ]
+            return Result.map withoutMark text
     }
+
+/// A file in a commit, as `BlobReader` gives it.
+type BlobText =
+    | Text of string
+    /// It is larger than the limit of the caller.
+    | TooLarge
+
+/// What the process of a `BlobReader` said about one file.
+type private Answer =
+    | Bytes of byte array
+    | OverLimit
+    /// It is not a file, or not there. `showFile` says why.
+    | NotABlob
+    /// The process ended, or said something unexpected.
+    | Lost
+
+/// The process of a `BlobReader`, and whether there may be one.
+type private Batch =
+    {
+        Process: Diagnostics.Process option
+        Started: int
+        /// The id of the last process that was started.
+        LastId: int option
+        /// After a failure, and once it is disposed, no new process is started.
+        Closed: bool
+    }
+
+type private BatchRequest =
+    | Ask of name: string * limit: int * cancel: CancellationToken * reply: AsyncReplyChannel<Answer>
+    | CountStarted of AsyncReplyChannel<int>
+    | LastId of AsyncReplyChannel<int option>
+    | EndProcess of AsyncReplyChannel<unit>
+    | Close of AsyncReplyChannel<unit>
+
+/// Ends a process at once: it can be in the middle of a file.
+let private stopBatch (p: Diagnostics.Process) =
+    Process.killTree p
+
+    try
+        p.WaitForExit 5000 |> ignore
+    with
+    | :? InvalidOperationException
+    | :? ComponentModel.Win32Exception
+    | :? SystemException -> ()
+
+    p.Dispose()
+
+/// Larger limits are read with `showFile`, whose output has a limit too.
+let private maxBatchLimit = 100 * 1024 * 1024
+
+/// The line before the contents: "<object name> blob <size>". Others say what is wrong with the request.
+let private readHeader (output: Stream) : string option =
+    let rec read (bytes: byte list) count =
+        match output.ReadByte() with
+        | -1 -> None
+        | 10 -> Some(UTF8Encoding(false).GetString(bytes |> List.rev |> Array.ofList))
+        | _ when count >= 100_000 -> None
+        | b -> read (byte b :: bytes) (count + 1)
+
+    read [] 0
+
+/// Asks for one file and reads the answer. It blocks until git answers or ends.
+let private askBatch (p: Diagnostics.Process) (name: string) (limit: int) : Answer =
+    try
+        let input = p.StandardInput.BaseStream
+        input.Write(ReadOnlySpan(UTF8Encoding(false).GetBytes(name + "\n")))
+        input.Flush()
+        let output = p.StandardOutput.BaseStream
+
+        match readHeader output with
+        | None -> Lost
+        | Some header ->
+            match header.Split ' ' with
+            | [| object; kind; size |] when isSha object ->
+                match Int64.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture) with
+                | true, size when kind = "blob" && size <= int64 limit ->
+                    let bytes = Array.zeroCreate<byte>(int size + 1)
+                    output.ReadExactly bytes
+
+                    if bytes[int size] = byte '\n' then
+                        Bytes(Array.sub bytes 0 (int size))
+                    else
+                        Lost
+                | true, _ when kind = "blob" -> OverLimit
+                // The contents of a directory or a commit follow.
+                | true, size when size < int64 limit ->
+                    output.ReadExactly(Array.zeroCreate<byte>(int size + 1))
+                    NotABlob
+                | _ -> Lost
+            | _ when header.EndsWith(" missing", StringComparison.Ordinal) -> NotABlob
+            | _ -> Lost
+    with
+    | :? IOException
+    | :? InvalidOperationException
+    | :? ObjectDisposedException -> Lost
+
+/// Reads files of commits as `showFile` does, with one `git cat-file --batch` process for all of them: on
+/// Windows, starting a process for each takes most of the time of a run. It can be used by several threads;
+/// their requests take turns. Whatever that process cannot answer is read with `showFile`, so that results and
+/// errors are the same.
+type BlobReader internal (repo: Repo, timeout: TimeSpan, command: string list) =
+    let start (batch: Batch) =
+        let args = baseArgs () @ repo.HardeningArgs @ command
+
+        match
+            Process.start
+                { Process.spec "git" args repo.Root with
+                    Environment = environment
+                }
+        with
+        | Error _ -> { batch with Closed = true }
+        | Ok p ->
+            try
+                // Not read, but a full pipe would stop git.
+                p.StandardError.BaseStream.CopyToAsync Stream.Null |> ignore
+
+                { batch with
+                    Process = Some p
+                    Started = batch.Started + 1
+                    LastId = Some p.Id
+                }
+            with _ ->
+                // A process that is not kept must not go on running.
+                stopBatch p
+                { batch with Closed = true }
+
+    let withoutProcess (batch: Batch) =
+        Option.iter stopBatch batch.Process
+        { batch with Process = None }
+
+    let failed (batch: Batch) =
+        { withoutProcess batch with
+            Closed = true
+        }
+
+    /// One request. The answer is waited for in another thread, which ends when the process is stopped.
+    let answer (batch: Batch) name limit (cancel: CancellationToken) : Async<Batch * Answer> =
+        async {
+            let batch =
+                if batch.Process.IsNone && not batch.Closed && not cancel.IsCancellationRequested then
+                    start batch
+                else
+                    batch
+
+            match batch.Process with
+            | _ when cancel.IsCancellationRequested -> return batch, Lost
+            | None -> return batch, Lost
+            | Some p ->
+                try
+                    let! found =
+                        Task.Run(fun () -> askBatch p name limit).WaitAsync(timeout, cancel)
+                        |> Async.AwaitTask
+
+                    match found with
+                    // A new process costs less than reading a file of any size to its end.
+                    | OverLimit -> return withoutProcess batch, OverLimit
+                    | Lost -> return failed batch, Lost
+                    | found -> return batch, found
+                with _ ->
+                    // A timeout, a cancelled run, or anything else: this process, also when it was just started,
+                    // is stopped, and `showFile` reads the file.
+                    return failed batch, Lost
+        }
+
+    let close (batch: Batch) =
+        // At the end of its input git ends by itself, and lets go of the files of the repository.
+        batch.Process
+        |> Option.iter (fun p ->
+            try
+                p.StandardInput.Close()
+                p.WaitForExit 2000 |> ignore
+            with
+            | :? IOException
+            | :? InvalidOperationException -> ())
+
+        failed batch
+
+    /// Every request is answered, and the loop goes on, whatever fails: callers wait for the answer without a
+    /// limit, and `showFile` can still read what this cannot. So any exception closes the process.
+    let safely (batch: Batch) (work: Async<Batch * 'T>) (otherwise: 'T) =
+        async {
+            try
+                return! work
+            with _ ->
+                try
+                    return failed batch, otherwise
+                with _ ->
+                    return
+                        { batch with
+                            Process = None
+                            Closed = true
+                        },
+                        otherwise
+        }
+
+    let agent =
+        MailboxProcessor<BatchRequest>.Start(fun inbox ->
+            let rec loop (batch: Batch) =
+                async {
+                    match! inbox.Receive() with
+                    | Ask(name, limit, cancel, reply) ->
+                        let! batch, found = safely batch (answer batch name limit cancel) Lost
+                        reply.Reply found
+                        return! loop batch
+                    | LastId reply ->
+                        reply.Reply batch.LastId
+                        return! loop batch
+                    | CountStarted reply ->
+                        reply.Reply batch.Started
+                        return! loop batch
+                    | EndProcess reply ->
+                        // As if it had ended by itself: it is not known yet.
+                        let ended =
+                            async {
+                                batch.Process
+                                |> Option.iter (fun p ->
+                                    Process.killTree p
+                                    p.WaitForExit())
+
+                                return batch, ()
+                            }
+
+                        let! batch, () = safely batch ended ()
+                        reply.Reply()
+                        return! loop batch
+                    | Close reply ->
+                        let! batch, () = safely batch (async { return close batch, () }) ()
+                        reply.Reply()
+                        return! loop batch
+                }
+
+            loop
+                {
+                    Process = None
+                    Started = 0
+                    LastId = None
+                    Closed = false
+                })
+
+    /// Reads with `git cat-file --batch`, and gives it up after 60 s without an answer.
+    new(repo: Repo) = new BlobReader(repo, TimeSpan.FromSeconds 60.0, [ "cat-file"; "--batch" ])
+
+    /// How many processes it has started, not counting those of `showFile`.
+    member internal _.Started = agent.PostAndReply CountStarted
+
+    /// Ends the process as if it had failed by itself (for tests).
+    member internal _.StopProcess() = agent.PostAndReply EndProcess
+
+    /// The id of the last process it started (for tests).
+    member internal _.LastProcessId = agent.PostAndReply LastId
+
+    /// The content of `path` at commit `sha`, unless it has more than `limit` bytes as UTF-8 text.
+    /// A UTF-8 byte-order mark is removed, and does not count.
+    member _.Read(sha: string, path: RepoPath, limit: int) : Async<Result<BlobText, GitError>> =
+        let within (text: string) =
+            if Encoding.UTF8.GetByteCount text > limit then
+                TooLarge
+            else
+                Text text
+
+        async {
+            match requireSha sha with
+            | Error e -> return Error e
+            | Ok sha ->
+                let! cancel = Async.CancellationToken
+
+                let! found =
+                    // A request is one line, and git drops a carriage return at its end.
+                    if path.Value |> Seq.exists Char.IsControl || limit > maxBatchLimit then
+                        async.Return NotABlob
+                    else
+                        let limit = limit + byteOrderMarkLength
+                        agent.PostAndAsyncReply(fun reply -> Ask($"{sha}:{path.Value}", limit, cancel, reply))
+
+                match found with
+                | Bytes bytes -> return Ok(within (withoutMark (UTF8Encoding(false).GetString bytes)))
+                | OverLimit -> return Ok TooLarge
+                | NotABlob
+                | Lost ->
+                    match! showFile repo sha path with
+                    | Ok text -> return Ok(within text)
+                    | Error(GitProcess(Process.OutputLimitExceeded _)) -> return Ok TooLarge
+                    | Error e -> return Error e
+        }
+
+    interface IDisposable with
+        /// Waits for the request that is answered now, which ends soon when its run was cancelled.
+        member _.Dispose() = agent.PostAndReply Close
 
 /// Untracked files that are not ignored (respects .gitignore). Git lists a nested repository as one
 /// entry ending in '/'; it is a separate repository, so it is left out.

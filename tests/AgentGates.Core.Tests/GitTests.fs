@@ -18,6 +18,17 @@ let private rp (s: string) =
     | Ok p -> p
     | Error e -> failtestf "%A" e
 
+/// Whether the process has ended, a moment after it was stopped.
+let private hasEnded (id: int option) =
+    match id with
+    | None -> failtest "no process was started"
+    | Some id ->
+        try
+            use p = Diagnostics.Process.GetProcessById id
+            p.WaitForExit 5000
+        with :? ArgumentException ->
+            true
+
 /// Runs plain, unhardened git, as a careless tool would (used only to prove the traps work).
 let private plainGit (dir: string) (args: string list) =
     Process.run (Process.spec "git" args dir) |> sync |> ignore
@@ -334,4 +345,216 @@ let tests =
                     "whatever the case, and not a regex"
 
                 Expect.isError (Git.filesContaining repo (Some "-O") false [ "one" ] |> sync) "not a commit"
+
+            testCase "a blob reader gives what showFile gives, with one process"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                let big = String('x', 200_000)
+
+                let files =
+                    [
+                        "plain.txt", "1\n2\n"
+                        "empty.txt", ""
+                        "no newline.txt", "end"
+                        "crlf.txt", "1\r\n2\r\n"
+                        "bom.txt", "\uFEFFtext\n"
+                        "dir/å b.txt", "å€😀\n"
+                        "header.txt", "0123456789012345678901234567890123456789 blob 3\nabc\n"
+                        "zero.bin", "a\000b"
+                        "big.txt", big
+                    ]
+
+                for path, text in files do
+                    fx.Write(path, text)
+
+                File.WriteAllBytes(Path.Combine(fx.Root, "invalid.bin"), [| 0xFFuy; 0x0Auy; 0xC3uy |])
+                let sha = fx.Commit "base"
+                let repo = fx.Open()
+                use blobs = new Git.BlobReader(repo)
+
+                let paths = "invalid.bin" :: List.map fst files
+
+                // More at once than there are processes, and each has to get its own text.
+                let read =
+                    [ for _ in 1..3 -> paths ]
+                    |> List.concat
+                    |> List.map (fun path ->
+                        async {
+                            let! text = blobs.Read(sha, rp path, 1_000_000)
+                            return path, text
+                        })
+                    |> Async.Parallel
+                    |> sync
+
+                Expect.equal blobs.Started 1 "one process"
+
+                for path, text in read do
+                    let shown = Git.showFile repo sha (rp path) |> sync |> ok "show"
+                    Expect.equal (ok "read" text) (Git.Text shown) path
+
+            testCase "a blob reader leaves out a large file and still reads the next one"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("exact.txt", String('x', 1000))
+                fx.Write("bom.txt", "\uFEFF" + String('x', 1000))
+                fx.Write("over.txt", String('x', 1001))
+                fx.Write("large.txt", String('x', 3_000_000))
+                let sha = fx.Commit "base"
+                use blobs = new Git.BlobReader(fx.Open())
+
+                let read path =
+                    blobs.Read(sha, rp path, 1000) |> sync |> ok path
+
+                Expect.equal (read "large.txt") Git.TooLarge "large"
+                Expect.equal (read "exact.txt") (Git.Text(String('x', 1000))) "at the limit"
+                Expect.equal (read "over.txt") Git.TooLarge "one byte over"
+                Expect.equal (read "bom.txt") (Git.Text(String('x', 1000))) "the mark does not count"
+
+            testCase "a blob reader fails as showFile does, and still reads the next file"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("dir/a.txt", "a\n")
+                let gitlink = "100000000000000000000000000000000000000a"
+
+                fx.Git [ "update-index"; "--add"; "--cacheinfo"; $"160000,{gitlink},sub" ]
+                |> ignore
+
+                let sha = fx.Commit "base"
+                let repo = fx.Open()
+                use blobs = new Git.BlobReader(repo)
+
+                for path in [ "missing.txt"; "dir"; "sub" ] do
+                    match blobs.Read(sha, rp path, 1000) |> sync, Git.showFile repo sha (rp path) |> sync with
+                    | Error read, Error shown -> Expect.equal read shown path
+                    | other -> failtestf "%s: expected two errors, got %A" path other
+
+                Expect.equal (blobs.Read(sha, rp "dir/a.txt", 1000) |> sync |> ok "next") (Git.Text "a\n") "next"
+                Expect.equal blobs.Started 1 "the same process"
+
+                match blobs.Read("HEAD", rp "dir/a.txt", 1000) |> sync with
+                | Error(Git.InvalidRef "HEAD") -> ()
+                | other -> failtestf "expected InvalidRef, got %A" other
+
+            testCase "a blob reader cannot be given a second request, or another file, by a file name"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "right\n")
+                fx.Write("b.txt", "wrong\n")
+                let first = fx.Commit "base"
+                let blob = (fx.Git [ "rev-parse"; first + ":b.txt" ]).Trim()
+                let names = [ "a.txt\r"; $"a.txt\n{first}:a.txt" ]
+
+                for name in names do
+                    fx.Git
+                        [
+                            "-c"
+                            "core.protectNTFS=false"
+                            "update-index"
+                            "--add"
+                            "--cacheinfo"
+                            $"100644,{blob},{name}"
+                        ]
+                    |> ignore
+
+                fx.Git [ "commit"; "-q"; "-m"; "names" ] |> ignore
+                let repo = fx.Open()
+                let sha = Git.resolveCommit repo "HEAD" |> sync |> ok "HEAD"
+                use blobs = new Git.BlobReader(repo)
+
+                for name in names do
+                    let path =
+                        match Paths.ofGitPath name with
+                        | Ok path -> path
+                        | Error e -> failtestf "%A" e
+
+                    Expect.equal (blobs.Read(sha, path, 1000) |> sync |> ok "read") (Git.Text "wrong\n") "its own text"
+                    Expect.equal (blobs.Read(sha, rp "a.txt", 1000) |> sync |> ok "a") (Git.Text "right\n") "the next"
+
+            testCase "a blob reader still reads when its process has ended, and after it is disposed"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+                let blobs = new Git.BlobReader(fx.Open())
+
+                let read () =
+                    blobs.Read(sha, rp "a.txt", 1000) |> sync |> ok "read"
+
+                Expect.equal (read ()) (Git.Text "a\n") "before"
+                blobs.StopProcess()
+                Expect.equal (read ()) (Git.Text "a\n") "after its process was stopped"
+                (blobs :> IDisposable).Dispose()
+                let started = blobs.Started
+                Expect.equal (read ()) (Git.Text "a\n") "after it is disposed"
+                Expect.equal blobs.Started started "no new process that nothing would stop"
+
+            testCase "a blob reader whose git does not answer in time reads with showFile, and starts no other"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+                let hang = [ "-c"; "alias.hang=!sleep 30"; "hang" ]
+                use blobs = new Git.BlobReader(fx.Open(), TimeSpan.FromSeconds 1.0, hang)
+
+                let read () =
+                    blobs.Read(sha, rp "a.txt", 1000) |> sync |> ok "read"
+
+                Expect.equal (read ()) (Git.Text "a\n") "read anyway"
+                Expect.isTrue (hasEnded blobs.LastProcessId) "stopped"
+                Expect.equal (read ()) (Git.Text "a\n") "again"
+                Expect.equal blobs.Started 1 "no other process"
+
+            testCase "a blob reader whose git answers something else reads with showFile, and starts no other"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+
+                let other =
+                    [
+                        "-c"
+                        "alias.other=!echo 0123456789012345678901234567890123456789 blob x; cat"
+                        "other"
+                    ]
+
+                use blobs = new Git.BlobReader(fx.Open(), TimeSpan.FromSeconds 60.0, other)
+
+                let read () =
+                    blobs.Read(sha, rp "a.txt", 1000) |> sync |> ok "read"
+
+                Expect.equal (read ()) (Git.Text "a\n") "read anyway"
+                Expect.equal (read ()) (Git.Text "a\n") "again"
+                Expect.equal blobs.Started 1 "no other process"
+
+            testCase
+                "a blob reader stops its git at once when the run is cancelled, and starts none for a cancelled run"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("a.txt", "a\n")
+                let sha = fx.Commit "base"
+                let hang = [ "-c"; "alias.hang=!sleep 30"; "hang" ]
+                let blobs = new Git.BlobReader(fx.Open(), TimeSpan.FromSeconds 60.0, hang)
+                use cancel = new Threading.CancellationTokenSource(TimeSpan.FromSeconds 1.0)
+                let watch = Diagnostics.Stopwatch.StartNew()
+
+                let reading =
+                    Async.StartAsTask(blobs.Read(sha, rp "a.txt", 1000), cancellationToken = cancel.Token)
+
+                Expect.throws (fun () -> reading.Wait()) "cancelled"
+                Expect.isTrue (hasEnded blobs.LastProcessId) "stopped"
+                (blobs :> IDisposable).Dispose()
+                Expect.isLessThan watch.Elapsed.TotalSeconds 20.0 "at once"
+                Expect.equal blobs.Started 1 "one process"
+
+                use cancelled = new Threading.CancellationTokenSource()
+                cancelled.Cancel()
+                use fresh = new Git.BlobReader(fx.Open())
+
+                Expect.throws
+                    (fun () ->
+                        Async.RunSynchronously(fresh.Read(sha, rp "a.txt", 1000), cancellationToken = cancelled.Token)
+                        |> ignore)
+                    "cancelled"
+
+                Expect.equal fresh.Started 0 "no process"
         ]
