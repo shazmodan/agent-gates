@@ -255,10 +255,10 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [FCC002](gate-rules/FCC002.md) | warning | Matches nested too deeply |
 | [FCC003](gate-rules/FCC003.md) | warning | Function with too many parameters |
 | [FCC004](gate-rules/FCC004.md) | warning | Function that is too long |
-| [CSM001](gate-rules/CSM001.md) | warning | Function that is hard to read (C#) |
-| [CSM002](gate-rules/CSM002.md) | warning | Control flow nested too deeply (C#) |
-| [CSM003](gate-rules/CSM003.md) | warning | Function with too many parameters (C#) |
-| [CSM004](gate-rules/CSM004.md) | warning | Function that is too long (C#) |
+| [CSM001](gate-rules/CSM001.md) | warning | Function that is hard to read |
+| [CSM002](gate-rules/CSM002.md) | warning | Control flow nested too deeply |
+| [CSM003](gate-rules/CSM003.md) | warning | Function with too many parameters |
+| [CSM004](gate-rules/CSM004.md) | warning | Function that is too long |
 | [FP001](gate-rules/FP001.md) | warning | Module is less pure than before |
 | [FP003](gate-rules/FP003.md) | warning | First use of a kind of system |
 | [FP010](gate-rules/FP010.md) | error | Dependency that breaks a layer rule |
