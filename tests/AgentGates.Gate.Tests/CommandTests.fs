@@ -74,7 +74,7 @@ let private initTests =
                         "src/A.csproj", csharp
                         "src/A.cs", "public static class A\n{\n    public static int B => 1;\n}\n"
                     ],
-                    [ "build"; "format"; "nuget-audit" ]
+                    [ "build"; "format"; "csharp-complexity"; "nuget-audit" ]
                     "F#",
                     [
                         "dotnet-tools.json", ownFile "dotnet-tools.json"
@@ -145,6 +145,7 @@ let private initTests =
                         "build"
                         "format"
                         "change-guard"
+                        "csharp-complexity"
                         "test"
                         "diff-coverage"
                         "floorplan-diff"
@@ -153,6 +154,40 @@ let private initTests =
                     "all of them"
 
                 Expect.stringContains lines[0] "A.sln" "for what"
+
+                let excluded =
+                    (Expect.wantOk (Config.parse (File.ReadAllText(repo.FullPath "gate.json"))) "valid").Steps
+                    |> List.choose (fun step ->
+                        match step.Work with
+                        | Config.Builtin(Config.CSharpComplexity measures) -> Some measures.Exclude
+                        | _ -> None)
+
+                Expect.equal excluded [ [ "tests/**" ] ] "the tests are not measured"
+
+            testCase "tests beside other code are not left out"
+            <| fun () ->
+                let tests =
+                    "<Project><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /></ItemGroup></Project>"
+
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "A.sln", ""
+                            "src/App.csproj", csharp
+                            "src/App.Tests.csproj", tests
+                            "all/T.csproj", tests
+                            "all/lib/Lib.csproj", csharp
+                            "tests/T.csproj", tests
+                        ]
+
+                let lines =
+                    Expect.wantOk (initWith (fun _ -> Tools.Available) repo None false) "written"
+                    |> String.concat "\n"
+
+                let text = File.ReadAllText(repo.FullPath "gate.json")
+                Expect.stringContains text "\"tests/**\"" "only tests"
+                Expect.isFalse (text.Contains "\"src/**\"" || text.Contains "\"all/**\"") "with other code"
+                Expect.stringContains lines "all, src" "said"
 
             testCase "a tool that is missing or broken"
             <| fun () ->

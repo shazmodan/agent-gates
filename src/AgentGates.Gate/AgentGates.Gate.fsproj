@@ -34,6 +34,8 @@
     <Compile Include="TestStep.fs" />
     <Compile Include="NugetAuditStep.fs" />
     <Compile Include="FSharpAnalyzersStep.fs" />
+    <Compile Include="CSharpComplexity.fs" />
+    <Compile Include="CSharpComplexityStep.fs" />
     <Compile Include="FloorplanStep.fs" />
     <Compile Include="FsmutateStep.fs" />
     <Compile Include="Baseline.fs" />
@@ -49,6 +51,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Argu" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="MSBuild.StructuredLogger" />
     <PackageReference Include="MinVer" PrivateAssets="all" />
   </ItemGroup>

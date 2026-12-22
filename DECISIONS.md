@@ -1,5 +1,19 @@
 # Decisions
 
+## ADR-036 — The gate measures the complexity of C# itself (2026-12-22)
+Context: F# has analyzers for complexity (ADR-023), C# had nothing. The plan was SonarAnalyzer.CSharp.
+Decision:
+- Not SonarAnalyzer: its license (Sonar Source-Available License 1.0) excludes using artificial intelligence to work with what it gives, and coding agents read the results of this gate.
+- The builtin `csharp-complexity` reads the syntax with Roslyn, which change-guard uses already. No build, no tool and no package in the repository, about 3 ms for a file, so it also runs in the mode `fast`.
+- The score follows the paper "Cognitive Complexity" (G. Ann Campbell); its worked examples are the tests. Patterns with `and` and `or` count as conditions do. Only a direct call of a method by itself counts as recursion, seen by its name and number of arguments, because there are no types.
+- Limits are in `gate.json`, so that a change of them is GATE003, as for the rest of the file. The defaults are 15, 3, 7 and 60. In five C# code bases (about 2 700 functions) at most 2.5 % of the functions were above any of them.
+- The rules are CSM001 to CSM004, apart from FCC001 to FCC004: the scores of the two languages are not the same measure.
+- Only `gate.json` leaves files out (`exclude`), and `gate init` puts the directories of test projects there. The step does not look for tests itself: a change can add a project, or a property, that calls any code a test, and a change of `gate.json` is GATE003.
+- Links, files that are too large, too deep or with too many symbols are warnings. Their content is in the identity, so that they are new again when they change.
+- A file with `#if` is read once for each of these: no symbols, all of them, each alone, and all but one. The worst value of each function counts. Only functions above a limit are held in memory, and at most 2,000 of a file.
+- Accepted: a branch that needs several symbols and the absence of several others is not seen. Files that say that a tool wrote them give notes, as the compiler leaves them out of its analyzers; a change can use that, so the notes are shown.
+Deviation from plan: yes (no Sonar).
+
 ## ADR-035 — The gates are for C# and F#, also in one solution (2026-12-22)
 Context: the steps were written for both languages, but only F# had a fixture, and `gate init` added `floorplan-diff` only with F# projects.
 Decision:

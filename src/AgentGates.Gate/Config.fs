@@ -23,6 +23,27 @@ type Analyzers =
 /// What fsmutate changes, and the tests that should notice. Paths from the top of the repository.
 type Mutation = { Project: string; Tests: string list }
 
+/// The highest values of a function that are fine.
+type Limits =
+    {
+        /// Cognitive complexity.
+        Complexity: int
+        /// Statements that branch or repeat, in each other.
+        Nesting: int
+        Parameters: int
+        /// Lines with code.
+        Length: int
+    }
+
+/// What is measured in C# code.
+type Measures =
+    {
+        Limits: Limits
+        /// Globs of files that are not measured, such as those with tests. Nothing else leaves out tests: what a
+        /// project says about itself is part of the change.
+        Exclude: string list
+    }
+
 /// The steps that the tool knows.
 type Builtin =
     | Build
@@ -32,6 +53,7 @@ type Builtin =
     | ChangeGuard
     | NugetAudit
     | FSharpAnalyzers of Analyzers
+    | CSharpComplexity of Measures
     | FloorplanDiff
     | Fsmutate of Mutation
 
@@ -94,6 +116,18 @@ let private defaultTimeout = TimeSpan.FromSeconds 600.0
 /// Longest time for a step, in seconds.
 let private maxTimeout = 86_400
 
+/// The limits for C# without any in the file. They were chosen with measurements of real code (ADR-036).
+let private defaultLimits: Limits =
+    {
+        Complexity = 15
+        Nesting = 3
+        Parameters = 7
+        Length = 60
+    }
+
+/// Largest limit, as for the analyzers for F#.
+let private maxLimit = 100_000
+
 /// The names of the steps that the tool knows.
 let builtins: (string * Builtin) list =
     [
@@ -105,6 +139,7 @@ let builtins: (string * Builtin) list =
         "nuget-audit", NugetAudit
         "floorplan-diff", FloorplanDiff
         "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
+        "csharp-complexity", CSharpComplexity { Limits = defaultLimits; Exclude = [] }
         "fsmutate", Fsmutate { Project = ""; Tests = [] }
     ]
 
@@ -136,12 +171,15 @@ module internal Properties =
             "baseline"
             "analyzers"
             "includeTests"
+            "limits"
+            "exclude"
             "project"
             "tests"
         ]
 
     let policy = [ "failOn"; "newCode"; "legacy" ]
     let newCode = [ "diffCoverage"; "mutationScore" ]
+    let limits = [ "complexity"; "nesting"; "parameters"; "length" ]
 
 /// Names that are devices on Windows, also as directories. In lower case, without an extension.
 let private isDeviceName (id: string) =
@@ -205,8 +243,8 @@ let private checkBuiltinArgs (reader: Config.Reader) place (builtin: Builtin) (a
     match builtin, args with
     | ChangeGuard, _ -> checkScopes args
     | _, [] -> ()
-    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | FloorplanDiff | Fsmutate _), _ :: _ ->
-        reader.Fail place "this builtin takes no arguments"
+    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | CSharpComplexity _ | FloorplanDiff | Fsmutate _),
+      _ :: _ -> reader.Fail place "this builtin takes no arguments"
 
 let private readFlag (reader: Config.Reader) place (element: JsonElement) =
     match element.ValueKind with
@@ -294,6 +332,31 @@ let private readProject (reader: Config.Reader) place element =
 
         path.Value
 
+let private readLimits (reader: Config.Reader) place element : Limits =
+    let properties = reader.Object place Properties.limits element
+
+    let limit name standard =
+        match properties.TryFind name with
+        | None -> standard
+        | Some element ->
+            match element.ValueKind = JsonValueKind.Number, element.TryGetInt32 with
+            | true, read ->
+                match read () with
+                | true, value when value >= 0 && value <= maxLimit -> value
+                | _ ->
+                    reader.Fail $"{place}.{name}" $"must be a whole number from 0 to {maxLimit}"
+                    standard
+            | false, _ ->
+                reader.Fail $"{place}.{name}" $"must be a whole number from 0 to {maxLimit}"
+                standard
+
+    {
+        Complexity = limit "complexity" defaultLimits.Complexity
+        Nesting = limit "nesting" defaultLimits.Nesting
+        Parameters = limit "parameters" defaultLimits.Parameters
+        Length = limit "length" defaultLimits.Length
+    }
+
 let private readStep (reader: Config.Reader) (place: string, element: JsonElement) : Step =
     let properties = reader.Object place Properties.step element
     let at name = $"{place}.{name}"
@@ -358,9 +421,33 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
     if not isMutation then
         onlyFor "the builtin 'fsmutate'" [ "project"; "tests" ]
 
+    let forAnalyzers () =
+        onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
+
+    let forCSharp () =
+        onlyFor "the builtin 'csharp-complexity'" [ "limits"; "exclude" ]
+
+    let forBoth () =
+        forAnalyzers ()
+        forCSharp ()
+
     let work =
         match work with
+        | Builtin(CSharpComplexity _) ->
+            forAnalyzers ()
+
+            Builtin(
+                CSharpComplexity
+                    {
+                        Limits = optional "limits" (readLimits reader) |> Option.defaultValue defaultLimits
+                        Exclude =
+                            list "exclude" (fun (place, item) -> reader.Glob place item)
+                            |> Option.defaultValue []
+                    }
+            )
         | Builtin(FSharpAnalyzers _) ->
+            forCSharp ()
+
             Builtin(
                 FSharpAnalyzers
                     {
@@ -369,7 +456,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
                     }
             )
         | Builtin(Fsmutate _) ->
-            onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
+            forBoth ()
 
             for name in [ "project"; "tests" ] do
                 if not (properties.ContainsKey name) then
@@ -389,7 +476,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
             )
         | Builtin _
         | Command _ ->
-            onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
+            forBoth ()
             work
 
     let args = list "args" (readArgument reader) |> Option.defaultValue []

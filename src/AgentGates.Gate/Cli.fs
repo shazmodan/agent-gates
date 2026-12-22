@@ -234,6 +234,7 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Root plan.Config.Solution step
     | Builtin(FSharpAnalyzers analyzers) ->
         FSharpAnalyzersStep.run plan.Analyzers plan.Root plan.Root plan.Config.Solution analyzers step
+    | Builtin(CSharpComplexity measures) -> CSharpComplexityStep.run plan.Repo measures step
     | Builtin FloorplanDiff ->
         let isChanged path =
             (Classify.addedLines plan.Changes path).IsSome
@@ -261,6 +262,7 @@ let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<Ste
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed root plan.Config.Solution step
     | Builtin(FSharpAnalyzers analyzers) ->
         FSharpAnalyzersStep.run plan.Analyzers plan.Root root plan.Config.Solution analyzers step
+    | Builtin(CSharpComplexity measures) -> CSharpComplexityStep.run tree measures step
     | Builtin FloorplanDiff -> FloorplanStep.runOnBase plan.Floorplan root plan.Config.Solution step
     | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])
 
@@ -325,7 +327,8 @@ let private describeClassification (plan: Plan) (baselines: Baselines option) : 
                 | Builtin Build
                 | Builtin Builtin.Format
                 | Builtin FloorplanDiff
-                | Builtin(FSharpAnalyzers _) -> true
+                | Builtin(FSharpAnalyzers _)
+                | Builtin(CSharpComplexity _) -> true
                 | Builtin _ -> false)
             |> List.map _.Id
             |> List.filter (isCompared >> not)

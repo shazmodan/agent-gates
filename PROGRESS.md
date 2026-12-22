@@ -130,6 +130,7 @@ Status: change-guard, gate and fsmutate 0.1.1 are released (2026-12-22, `publish
 
 ## Follow-ups (non-blocking review findings, ideas)
 - Next, in this order (agreed with the owner on 2026-12-22): `gate init` can set up the analyzers for F# (tool, package and step); the package check of `publish.yml` also in fsharp-ballast and DependencyChecker (done). Then the same gates for C#: complexity, mutation testing with Stryker.NET, Floorplan.
+- `fsharp-analyzers` leaves out projects that call themselves tests, which a change can do too. Use globs in `gate.json` as `csharp-complexity` does (ADR-036).
 - A test of `floorplan-diff` with the real Floorplan in the fixture Mixed, when Floorplan has a package (ADR-035).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - OWNER: the name `Floorplan` on nuget.org belongs to another package, so that repository needs another package name before a release (ADR-024). AgentGates.ChangeGuard, AgentGates.Gate, AgentGates.FsMutate and FSharp.CognitiveComplexity.Analyzers are published by the owner since 2026-12-22; AgentGates.Core is not published.

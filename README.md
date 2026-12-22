@@ -31,7 +31,7 @@ dotnet tool install AgentGates.ChangeGuard
 dotnet gate init
 ```
 
-For F#, install `fantomas` before `dotnet gate init`, and use `dotnet gate init --fsharp-analyzers` to add limits for the complexity of functions (in versions after 0.1.1). Look at `gate.json`, and commit it to the main branch.
+For C#, `dotnet gate init` adds limits for the complexity of functions (in versions after 0.1.1). For F#, install `fantomas` before `dotnet gate init`, and use `dotnet gate init --fsharp-analyzers` to add limits for the complexity of functions (in versions after 0.1.1). Look at `gate.json`, and commit it to the main branch.
 
 ### Use
 

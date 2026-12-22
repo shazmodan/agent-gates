@@ -214,7 +214,7 @@ let tests =
 
                     let code, out, err = run work env "dotnet" [ "gate"; "init" ]
                     Expect.equal code 0 $"{out} {err}"
-                    Expect.stringContains out "build, format, change-guard, nuget-audit" "all steps"
+                    Expect.stringContains out "build, format, change-guard, csharp-complexity, nuget-audit" "all steps"
                     Expect.isFalse (out.Contains "left out") "every tool is there"
                     git [ "add"; "--all" ]
                     git [ "commit"; "--quiet"; "--message=gate" ]

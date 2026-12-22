@@ -91,6 +91,7 @@
             "change-guard",
             "nuget-audit",
             "fsharp-analyzers",
+            "csharp-complexity",
             "floorplan-diff",
             "fsmutate"
           ]
@@ -172,6 +173,49 @@
           "type": "boolean",
           "default": false,
           "description": "For fsharp-analyzers: also look at projects with tests."
+        },
+        "exclude": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "For csharp-complexity: globs of files that are not measured, from the top of the repository."
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "For csharp-complexity: the highest values of a function that are fine.",
+          "properties": {
+            "complexity": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 15,
+              "description": "Cognitive complexity."
+            },
+            "nesting": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 3,
+              "description": "Statements that branch or repeat, in each other."
+            },
+            "parameters": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 7
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 60,
+              "description": "Lines with code."
+            }
+          }
         },
         "project": {
           "type": "string",
@@ -293,6 +337,32 @@
             "properties": {
               "builtin": {
                 "const": "fsharp-analyzers"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "limits"
+                ]
+              },
+              {
+                "required": [
+                  "exclude"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "const": "csharp-complexity"
               }
             }
           }
