@@ -130,7 +130,6 @@ Status: change-guard, gate and fsmutate 0.1.1 are released (2026-12-22, `publish
 
 ## Follow-ups (non-blocking review findings, ideas)
 - Next, in this order (agreed with the owner on 2026-12-22): `gate init` can set up the analyzers for F# (tool, package and step); change-guard reports comments that silence an analyzer (next item); the package check of `publish.yml` also in fsharp-ballast and DependencyChecker.
-- change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - OWNER: the name `Floorplan` on nuget.org belongs to another package, so that repository needs another package name before a release (ADR-024). AgentGates.ChangeGuard, AgentGates.Gate, AgentGates.FsMutate and FSharp.CognitiveComplexity.Analyzers are published by the owner since 2026-12-22; AgentGates.Core is not published.
 - floorplan: `analyze` should end with another code than 0 when its build fails, and its findings should name the module (ADR-024).

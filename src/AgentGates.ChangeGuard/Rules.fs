@@ -161,9 +161,9 @@ let all: Rule list =
 
 let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
 
-/// Rules whose construct can appear by only deleting lines: removing the body of a catch block
-/// leaves an empty one, but no added line.
-let private createdByDeletion = set [ "CG014" ]
+/// Rules whose construct can appear on a line that did not change: removing the body of a catch block leaves an empty
+/// one (CG014), and the end of a region for F# analyzers makes its start ignore something (CG001).
+let private createdElsewhere = set [ "CG001"; "CG014" ]
 
 let private hasExtension (path: string) (extension: string) =
     path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
@@ -326,7 +326,7 @@ let private uncheckedFinding (weakened: Map<string, string list>) (file: Changed
     else
         None
 
-/// The new occurrences in one file. An occurrence is new when it lies on an added line and its
+/// The new occurrences in one file. An occurrence is new when it lies on an added line, or only appeared, and its
 /// snippet occurs more often in all changed files together than before, so moved code is not new.
 let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occurrence list =
     let baseLine = lazy (baseLineOf file.Change)
@@ -339,12 +339,12 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
 
     let isOnAddedLine = touchesAddedLine file.Change
 
-    let appearedByDeletion (o: Occurrence) =
-        createdByDeletion.Contains o.RuleId
+    let appeared (o: Occurrence) =
+        createdElsewhere.Contains o.RuleId
         && not (inBase.Value.Contains(struct (o.RuleId, baseLine.Value o.Location.StartLine, o.Snippet)))
 
     file.Head.Occurrences
-    |> List.filter (fun o -> not o.CountOnly && grew o && (isOnAddedLine o.Location || appearedByDeletion o))
+    |> List.filter (fun o -> not o.CountOnly && grew o && (isOnAddedLine o.Location || appeared o))
 
 /// Findings are sorted by severity, then by path and position.
 let sort (findings: Finding list) : Finding list =

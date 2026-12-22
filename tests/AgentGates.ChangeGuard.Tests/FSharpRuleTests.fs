@@ -145,6 +145,28 @@ let fileTests =
                 Expect.equal (change line (ignoring "ignore-line FCC001, FCC002")) [ "CG001", 3 ] "one more code"
                 Expect.equal (change line "module Demo\n\nlet a = 1\nlet b = 2\n") [] "removed"
 
+                let start =
+                    "module Demo\n\n// fsharpanalyzer: ignore-region-start FCC001\nlet a = 1\n"
+
+                Expect.equal
+                    (change start (start + "// fsharpanalyzer: ignore-region-end\n"))
+                    [ "CG001", 3 ]
+                    "the end makes the region"
+
+                let text returns =
+                    $"module Demo\n\nlet s = \"{returns}\"\nlet a = \"fsharpanalyzer: ignore-file FCC001,\"\n// why\n"
+
+                Expect.contains (change (text "") (text "\r")) ("CG001", 5) "a lone \\r above it activates it"
+
+                Expect.equal
+                    (RuleMatrix.change
+                        "src/A.fsi"
+                        "module Demo\n"
+                        "module Demo\n\n// fsharpanalyzer: ignore-file FCC001\n"
+                     |> summary)
+                    [ "CG001", 3 ]
+                    "in a signature file"
+
             testCase "moving an exception out of a test project is reported"
             <| fun () ->
                 use repo = FixtureRepo.Create()
