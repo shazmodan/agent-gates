@@ -6,6 +6,7 @@ module AgentGates.ChangeGuard.FSharpScan
 open System
 open System.Collections.Generic
 open System.Text
+open System.Text.RegularExpressions
 open System.Threading
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Syntax
@@ -194,6 +195,27 @@ let private nowarnCodes (directive: string) : string list =
     |> function
         | [] -> [ "(no code)" ]
         | codes -> codes
+
+/// A command in a comment that silences F# analyzers, as the SDK of the analyzers (0.43) reads it: with this white
+/// space and case, and with codes. The end of a region silences nothing itself.
+let private ignoreCommand =
+    Regex(
+        @"fsharpanalyzer:\s(ignore-line-next|ignore-line|ignore-file|ignore-region-start)\s(.*)",
+        RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking
+    )
+
+/// What a line silences: the command with one code each. The line has a comment to its end, and like the SDK this looks
+/// at the whole line.
+let private ignoredCodes (line: string) : string list =
+    let found = ignoreCommand.Match line
+
+    if found.Success then
+        found.Groups[2].Value.Split(',', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
+        |> Seq.distinct
+        |> Seq.map (fun code -> $"fsharpanalyzer: {found.Groups[1].Value} {code}")
+        |> List.ofSeq
+    else
+        []
 
 // ---- Tests ----
 
@@ -1562,6 +1584,18 @@ let private scanTree
 
     let intern = interner ()
 
+    let suppression start last (what: string) =
+        let snippet = intern (prefix maxSnippet what)
+
+        {
+            RuleId = "CG001"
+            Location = locate path starts start last
+            Snippet = snippet
+            EnclosingSymbol = ""
+            CountOnly = false
+            Message = intern ("new suppression: " + truncate maxExcerpt snippet)
+        }
+
     let directives =
         [
             for directive in trivia.WarnDirectives do
@@ -1572,16 +1606,17 @@ let private scanTree
 
                     // One occurrence per code, so that editing a list reports only the added codes.
                     for code in nowarnCodes (slice start last) do
-                        let snippet = intern ("#nowarn " + prefix maxSnippet code)
+                        suppression start last ("#nowarn " + code)
 
-                        {
-                            RuleId = "CG001"
-                            Location = locate path starts start last
-                            Snippet = snippet
-                            EnclosingSymbol = ""
-                            CountOnly = false
-                            Message = intern ("new suppression: " + truncate maxExcerpt snippet)
-                        }
+            for comment in trivia.CodeComments do
+                match comment with
+                | CommentTrivia.BlockComment _ -> ()
+                | CommentTrivia.LineComment range ->
+                    let start, last = offset range.Start, offset range.End
+                    let line = slice (offset (Position.mkPos range.StartLine 0)) last
+
+                    for what in ignoredCodes line do
+                        suppression start last what
         ]
 
     let contents = walk cancellation file roots (fun a b -> slice (offset a) (offset b))

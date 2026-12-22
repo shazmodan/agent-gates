@@ -130,6 +130,21 @@ let fileTests =
 
                     Expect.equal (summary found) [ "CG001", 3 ] "the directive"
 
+            testCase "a comment that silences an analyzer: new, moved and widened"
+            <| fun () ->
+                let ignoring what =
+                    $"module Demo\n\nlet a = 1 // fsharpanalyzer: {what}\nlet b = 2\n"
+
+                let change (before: string) (after: string) =
+                    RuleMatrix.change "src/A.fs" before after |> summary
+
+                let line = ignoring "ignore-line FCC001"
+                Expect.equal (change "module Demo\n" line) [ "CG001", 3 ] "new"
+                Expect.equal (change line ("module Demo\n\nlet c = 3\n" + line.Substring 13)) [] "moved"
+                Expect.equal (change line (ignoring "ignore-file FCC001")) [ "CG001", 3 ] "for the whole file"
+                Expect.equal (change line (ignoring "ignore-line FCC001, FCC002")) [ "CG001", 3 ] "one more code"
+                Expect.equal (change line "module Demo\n\nlet a = 1\nlet b = 2\n") [] "removed"
+
             testCase "moving an exception out of a test project is reported"
             <| fun () ->
                 use repo = FixtureRepo.Create()

@@ -109,7 +109,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 - Two functions with the same name in a file, for example in two modules, are compared by their values only: when one gets better and the other gets as bad as that one was, nothing is reported.
 - The step fails when an analyzer crashes, and when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
 - A project with tests is one that refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`, in the project file itself.
-- A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). Nothing reports a comment that silences an analyzer (`// fsharpanalyzer: ignore-line`).
+- A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). A new comment that silences an analyzer (`// fsharpanalyzer: ignore-line`) is reported by change-guard ([CG001](rules/CG001.md)).
 
 ### Architecture with Floorplan
 

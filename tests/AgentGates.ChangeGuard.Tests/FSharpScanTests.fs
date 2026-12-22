@@ -50,6 +50,34 @@ let countTests =
                     "text in a comment or string is ignored", "// #nowarn \"1\"\nlet s = \"\n#nowarn 1\n\"", 0
                     "in an inactive branch", "#if FOO\n#nowarn \"40\"\n#endif", 1
                     "a space after # makes it no directive, also for the compiler", "# nowarn \"40\"", 0
+                    // What the SDK of F# analyzers accepts.
+                    "an ignored line", "let a = 1 // fsharpanalyzer: ignore-line FCC001", 1
+                    "an ignored next line", "// fsharpanalyzer: ignore-line-next FCC001\nlet a = 1", 1
+                    "an ignored file", "// fsharpanalyzer: ignore-file FCC001", 1
+                    "an ignored region",
+                    "// fsharpanalyzer: ignore-region-start FCC001\nlet a = 1\n// fsharpanalyzer: ignore-region-end",
+                    1
+                    "one occurrence per ignored code", "// fsharpanalyzer: ignore-file FCC001, FCC002,FCC001,", 2
+                    "after other text in the comment", "//see #12 fsharpanalyzer: ignore-line FCC001", 1
+                    "in a string before a comment, which ignores too",
+                    "let a = \"fsharpanalyzer: ignore-line FCC001\" // why",
+                    1
+                    "in a signature or an inactive branch", "#if FOO\n// fsharpanalyzer: ignore-file FCC001\n#endif", 1
+                    "an ignore comment that the analyzers do not take",
+                    lines
+                        [
+                            "// fsharpanalyzer: ignore-line"
+                            "// fsharpanalyzer:ignore-line FCC001"
+                            "// fsharpanalyzer:  ignore-line FCC001"
+                            "// FSharpAnalyzer: ignore-line FCC001"
+                            "// fsharpanalyzer: ignore-lines FCC001"
+                            "(* fsharpanalyzer: ignore-line FCC001 *)"
+                            "let a = \"fsharpanalyzer: ignore-line FCC001\""
+                            "let b = \"\"\""
+                            "// fsharpanalyzer: ignore-line FCC001"
+                            "\"\"\""
+                        ],
+                    0
                 ]
             counts
                 "CG002"
