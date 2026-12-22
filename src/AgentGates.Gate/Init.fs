@@ -16,8 +16,8 @@ type Detected =
         HasFSharp: bool
         HasFSharpProject: bool
         HasCSharpProject: bool
-        /// Directories with C# projects that have tests.
-        CSharpTests: string list
+        /// Directories with C# projects that have tests, and whether all projects in them do.
+        CSharpTests: (string * bool) list
         HasTests: bool
         /// A test project collects coverage.
         HasCoverage: bool
@@ -107,10 +107,20 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                             tests
                             |> List.filter (hasExtension [ ".csproj" ])
                             |> List.map (fun path -> (Path.GetDirectoryName path).Replace('\\', '/'))
-                            // One at the top would leave out everything.
-                            |> List.filter ((<>) "")
                             |> List.distinct
                             |> List.sort
+                            |> List.map (fun directory ->
+                                let isInside (path: string) =
+                                    directory = ""
+                                    || path.StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase)
+
+                                let others =
+                                    files
+                                    |> List.filter (fun path -> hasExtension [ ".csproj" ] path && isInside path)
+                                    |> List.except tests
+
+                                // One at the top would leave out everything.
+                                directory, directory <> "" && others.IsEmpty)
                         HasTests = isUsed tests
                         HasCoverage = isUsed tests && isUsed coverage
                         Since =
@@ -176,7 +186,8 @@ let write
      if detected.HasCSharpProject then
          let excluded =
              detected.CSharpTests
-             |> List.map (fun directory -> $"{directory}/**")
+             |> List.filter snd
+             |> List.map (fun (directory, _) -> $"{directory}/**")
              |> List.filter (Globs.validate >> Result.isOk)
 
          stepWith "csharp-complexity" always [] (fun () ->
@@ -352,6 +363,16 @@ let runWith
 
                                 if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
                                     $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`. Or run `dotnet gate init --force --fsharp-analyzers`, which does all of it."
+
+                                match detected.CSharpTests |> List.filter (snd >> not) with
+                                | [] -> ()
+                                | mixed ->
+                                    let names =
+                                        mixed
+                                        |> List.map (fun (directory, _) -> if directory = "" then "." else directory)
+                                        |> String.concat ", "
+
+                                    $"The step 'csharp-complexity' also measures the tests in {names}, because other code can be there. Add globs for them to 'exclude' in {defaultName}."
 
                                 if not detected.HasTests then
                                     "There is no step for tests, because no project refers to Microsoft.NET.Test.Sdk."

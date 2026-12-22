@@ -463,9 +463,9 @@ let private isGenerated (root: SyntaxNode) : bool =
 /// The name of the statements at the top of a program.
 let private topLevel = "<top-level>"
 
-/// The units of the code that is there when these symbols are defined. Only those to keep are ever held: a file can
-/// have very many.
-let private unitsWith (cancellation: CancellationToken) (keep: Unit -> bool) (text: string) (symbols: string list) =
+/// The units of the code that is there when these symbols are defined. One at a time: a file can have very many.
+let private unitsWith (cancellation: CancellationToken) (text: string) (symbols: string list) =
+
     let options =
         CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, SourceCodeKind.Regular, symbols)
 
@@ -496,13 +496,14 @@ let private unitsWith (cancellation: CancellationToken) (keep: Unit -> bool) (te
         |> Seq.collect unitsAt
         |> Seq.append top
         |> Seq.map (toUnit cancellation)
-        |> Seq.filter keep
-        |> List.ofSeq
 
     root, units
 
 /// Most symbols of `#if` in a file. The time to read it grows with them.
 let private maxSymbols = 25
+
+/// Most units of a file that are kept.
+let private maxUnits = 2_000
 
 /// The symbols in conditions, in files that have any.
 let private symbolsIn (root: SyntaxNode) : string list =
@@ -522,25 +523,13 @@ let private symbolsIn (root: SyntaxNode) : string list =
         |> Seq.distinct
         |> List.ofSeq
 
-/// The largest values that a unit has in any version of the file. Its place is the same in all of them, except for a
-/// program.
-let private merge (versions: Unit list) : Unit list =
-    versions
-    |> List.groupBy (fun u ->
-        // The first statement of a program can depend on a symbol.
-        if u.Name = topLevel then
-            0, 0, u.Name
-        else
-            u.Line, u.Column, u.Name)
-    |> List.map (fun (_, same) ->
-        let worst = same |> List.maxBy _.Complexity
-
-        { worst with
-            Nesting = same |> List.map _.Nesting |> List.max
-            Parameters = same |> List.map _.Parameters |> List.max
-            Length = same |> List.map _.Length |> List.max
-        })
-    |> List.sortBy (fun u -> u.Line, u.Column)
+/// The largest values that a unit has in two versions of the file.
+let private worst (a: Unit) (b: Unit) : Unit =
+    { (if b.Complexity > a.Complexity then b else a) with
+        Nesting = max a.Nesting b.Nesting
+        Parameters = max a.Parameters b.Parameters
+        Length = max a.Length b.Length
+    }
 
 /// The symbols to define for each version of a file: all, each alone, and all but one.
 let private versionsOf (symbols: string list) : string list list =
@@ -553,29 +542,66 @@ let private versionsOf (symbols: string list) : string list list =
     |> List.filter (List.isEmpty >> not)
     |> List.distinct
 
+/// Why a file is not measured.
+exception private TooMuch of reason: string
+
+/// The units in all versions of a file, and whether a tool wrote it. A version can show more symbols, for example when
+/// they were in a comment before, and then there are more versions.
+let private explore (cancellation: CancellationToken) (keep: Unit -> bool) (text: string) : Measured =
+    let known = SortedSet<string>(StringComparer.Ordinal)
+    let tried = HashSet<string>()
+    let found = Dictionary<struct (int * int * string), Unit>()
+    let mutable first = None
+
+    let add (unit: Unit) =
+        // The place is the same in each version, but the first statement of a program can depend on a symbol.
+        let key =
+            if unit.Name = topLevel then
+                struct (0, 0, topLevel)
+            else
+                struct (unit.Line, unit.Column, unit.Name)
+
+        match found.TryGetValue key with
+        | true, other -> found[key] <- worst other unit
+        | false, _ -> found[key] <- unit
+
+        if found.Count > maxUnits then
+            raise (TooMuch $"more than {maxUnits} of its functions are above a limit")
+
+    let read (symbols: string list) =
+        let root, units = unitsWith cancellation text symbols
+        units |> Seq.filter keep |> Seq.iter add
+        first <- first |> Option.orElse (Some root)
+        known.UnionWith(symbolsIn root)
+
+        if known.Count > maxSymbols then
+            raise (TooMuch $"its #if have more than {maxSymbols} symbols")
+
+    let mutable waiting = [ [] ]
+
+    while not waiting.IsEmpty do
+        for symbols in waiting do
+            if tried.Add(String.Join(' ', symbols)) then
+                read symbols
+
+        waiting <-
+            versionsOf (List.ofSeq known)
+            |> List.filter (fun symbols -> not (tried.Contains(String.Join(' ', symbols))))
+
+    {
+        IsGenerated = first |> Option.exists isGenerated
+        Units = found.Values |> Seq.sortBy (fun u -> u.Line, u.Column) |> List.ofSeq
+    }
+
 let private measureHere
     (cancellation: CancellationToken)
     (keep: Unit -> bool)
     (text: string)
     : Result<Measured, string> =
     try
-        let root, units = unitsWith cancellation keep text []
-
-        let symbols = symbolsIn root
-
-        if symbols.Length > maxSymbols then
-            Error $"its #if have more than {maxSymbols} symbols"
-        else
-            let others =
-                versionsOf symbols
-                |> List.collect (fun symbols -> unitsWith cancellation keep text symbols |> snd)
-
-            Ok
-                {
-                    IsGenerated = isGenerated root
-                    Units = if symbols.IsEmpty then units else merge (units @ others)
-                }
+        Ok(explore cancellation keep text)
     with
+    | TooMuch reason -> Error reason
     | :? InsufficientExecutionStackException -> Error "the code is nested too deeply to measure"
     | :? OperationCanceledException -> Error "it takes too long"
     // On a thread of its own, anything that is not caught ends the program.

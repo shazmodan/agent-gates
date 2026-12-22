@@ -10,7 +10,7 @@ Decision:
 - The rules are CSM001 to CSM004, apart from FCC001 to FCC004: the scores of the two languages are not the same measure.
 - Only `gate.json` leaves files out (`exclude`), and `gate init` puts the directories of test projects there. The step does not look for tests itself: a change can add a project, or a property, that calls any code a test, and a change of `gate.json` is GATE003.
 - Links, files that are too large, too deep or with too many symbols are warnings. Their content is in the identity, so that they are new again when they change.
-- A file with `#if` is read once for each of these: no symbols, all of them, each alone, and all but one. The worst value of each function counts. Only functions above a limit are held in memory.
+- A file with `#if` is read once for each of these: no symbols, all of them, each alone, and all but one. The worst value of each function counts. Only functions above a limit are held in memory, and at most 2,000 of a file.
 - Accepted: a branch that needs several symbols and the absence of several others is not seen. Files that say that a tool wrote them give notes, as the compiler leaves them out of its analyzers; a change can use that, so the notes are shown.
 Deviation from plan: yes (no Sonar).
 

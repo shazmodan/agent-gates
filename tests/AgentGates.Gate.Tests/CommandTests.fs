@@ -164,6 +164,31 @@ let private initTests =
 
                 Expect.equal excluded [ [ "tests/**" ] ] "the tests are not measured"
 
+            testCase "tests beside other code are not left out"
+            <| fun () ->
+                let tests =
+                    "<Project><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /></ItemGroup></Project>"
+
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "A.sln", ""
+                            "src/App.csproj", csharp
+                            "src/App.Tests.csproj", tests
+                            "all/T.csproj", tests
+                            "all/lib/Lib.csproj", csharp
+                            "tests/T.csproj", tests
+                        ]
+
+                let lines =
+                    Expect.wantOk (initWith (fun _ -> Tools.Available) repo None false) "written"
+                    |> String.concat "\n"
+
+                let text = File.ReadAllText(repo.FullPath "gate.json")
+                Expect.stringContains text "\"tests/**\"" "only tests"
+                Expect.isFalse (text.Contains "\"src/**\"" || text.Contains "\"all/**\"") "with other code"
+                Expect.stringContains lines "all, src" "said"
+
             testCase "a tool that is missing or broken"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "A.fsproj", fsharp; "A.fs", "" ]

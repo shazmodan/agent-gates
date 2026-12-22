@@ -142,7 +142,8 @@ let private isAbove (limits: Limits) (unit: Unit) =
     || unit.Length > limits.Length
 
 /// What tells a link apart: what is in the file that it leads to, when that is one of the repository.
-let private describeLink (root: string) (file: FileInfo) : string =
+/// Otherwise its own text: the place that it leads to is another one from the working tree of the base.
+let private describeLink (root: string) (hasLink: string -> bool) (file: FileInfo) : string =
     match file.ResolveLinkTarget true with
     | null -> ""
     | target ->
@@ -152,8 +153,10 @@ let private describeLink (root: string) (file: FileInfo) : string =
             Path.IsPathRooted path
             || path = ".."
             || path.StartsWith("../", StringComparison.Ordinal)
+            // The names on the way can be links themselves, and lead out of the repository.
+            || hasLink path
         then
-            target.FullName
+            file.LinkTarget
         else
             match SarifInput.readOrdinary target.FullName with
             | Ok text -> $"{path} {Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes text))}"
@@ -172,7 +175,9 @@ let private judgeFile
 
         if hasLink path then
             // The compiler follows it. Where it leads is part of what it is.
-            [ notMeasured path $"link {describeLink root file}" "it is a link, or in one" ]
+            [
+                notMeasured path $"link {describeLink root hasLink file}" "it is a link, or in one"
+            ]
         elif not file.Exists || file.Length = 0L then
             []
         else
@@ -223,13 +228,17 @@ let run (repo: Git.Repo) (measures: Measures) (step: Step) : Async<StepResult> =
 
             let excluded = Globs.create measures.Exclude
 
+            // One that is too long to look at is measured.
+            let isExcluded path =
+                Globs.isWithinLimits path && Globs.isMatch excluded path
+
             use timer = new CancellationTokenSource(step.Timeout)
             let found = List<Finding>()
 
             for path in files do
                 if
                     hasExtension ".cs" path
-                    && not (Globs.isMatch excluded path)
+                    && not (isExcluded path)
                     && not timer.IsCancellationRequested
                 then
                     found.AddRange(judgeFile timer.Token root hasLink measures.Limits path)

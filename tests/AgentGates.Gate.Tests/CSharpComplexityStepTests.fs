@@ -164,6 +164,37 @@ let tests =
                     repo.Write("logic.txt", branches "A" 10)
                     Expect.notEqual (run repo).Findings.Head.Fingerprint before "what it leads to has changed"
 
+            testCase "a link out of the repository is known by its own text"
+            <| fun () ->
+                if not (OperatingSystem.IsWindows()) then
+                    let outside = tempDirectory "agent-gates-outside"
+
+                    try
+                        let secret = Path.Combine(outside, "secret")
+
+                        let subject (link: FixtureRepo -> unit) =
+                            use repo = FixtureRepo.CreateFrom [ "A.csproj", project ]
+                            link repo
+                            (run repo).Findings |> List.exactlyOne |> _.Fingerprint
+
+                        // The same link leads to another place from each working tree.
+                        let relative (repo: FixtureRepo) =
+                            File.CreateSymbolicLink(repo.FullPath "A.cs", "../common/A.cs") |> ignore
+
+                        Expect.equal (subject relative) (subject relative) "the same"
+
+                        // Through a directory that is a link itself: the target looks like one in the repository.
+                        let through (repo: FixtureRepo) =
+                            Directory.CreateSymbolicLink(repo.FullPath "d", outside) |> ignore
+                            File.CreateSymbolicLink(repo.FullPath "A.cs", "d/secret") |> ignore
+
+                        File.WriteAllText(secret, "1")
+                        let first = subject through
+                        File.WriteAllText(secret, "2")
+                        Expect.equal (subject through) first "nothing of the file is in it"
+                    finally
+                        deleteTree outside
+
             testCase "a new file that git does not have yet"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "A.cs", "class A { }" ]

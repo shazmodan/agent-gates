@@ -312,6 +312,23 @@ let tests =
                 Expect.isEmpty (units (source 25)) "as many as there may be"
                 Expect.isError (measure CancellationToken.None everything (source 26)) "one more"
 
+            testCase "a symbol that only another version of the file shows"
+            <| fun () ->
+                let source =
+                    "class C {\n#if !NET\n/*\n#endif\n#if NET10_0\nvoid A() { if (c) { } }\n#endif\n#if !NET\n*/\n#endif\n}"
+
+                Expect.equal (units source |> List.map (fun u -> u.Name, u.Complexity)) [ "C.A", 1 ] "measured"
+
+            testCase "a file with too many functions above a limit is an error"
+            <| fun () ->
+                let source count =
+                    let methods = List.init count (fun i -> $"void M{i}() {{ }}\n") |> String.concat ""
+                    $"#if A || B\n#endif\nclass C {{ {methods} }}"
+
+                Expect.hasLength (units (source 2000)) 2000 "as many as there may be, in several versions"
+                Expect.isError (measure CancellationToken.None everything (source 2001)) "one more"
+                Expect.isOk (measure CancellationToken.None (fun _ -> false) (source 2001)) "those below do not count"
+
             testCase "only the units that somebody wants are kept"
             <| fun () ->
                 let source = "class C {\n#if A\nint x;\n#endif\nvoid M(int a) { } void N() { } }"
@@ -349,7 +366,12 @@ let tests =
                 Expect.isError (measure stopped.Token everything "class C { }") "time"
                 let name = String.replicate 500_000 "a"
                 let fields = List.init 50_000 (fun i -> $"int a{i}=1;") |> String.concat ""
-                Expect.hasLength (units $"class {name} {{ {fields} }}") 50_000 "a long name and many fields"
+                let source = $"class {name} {{ {fields} }}"
+
+                let found =
+                    Expect.wantOk (measure CancellationToken.None (fun u -> u.Name.EndsWith ".a7") source) "measured"
+
+                Expect.hasLength found.Units 1 "a long name and many fields"
 
             testCase "statements at the top of a program are one unit"
             <| fun () ->
