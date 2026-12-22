@@ -142,6 +142,27 @@ let tests =
                 Expect.isFalse (page.Contains "<b>") "no HTML"
                 Expect.stringContains line "R&#124;1** src/A.cs, line 1" "readable when shown"
 
+            testCase "code that a step left out is named, not only counted"
+            <| fun () ->
+                let leftOut =
+                    { finding "A3" Severity.Note "src/Left.cs" 0 "nobody looked at it" with
+                        Properties = Map.ofList [ "gate.leftOut", "true" ]
+                    }
+
+                let step =
+                    { steps.Head with
+                        Findings = [ leftOut; finding "A3" Severity.Note "src/Other.cs" 0 "for information" ]
+                        FailOn = Some Severity.Warning
+                    }
+
+                let report = reportOf [ step ] 50
+                Expect.isTrue (passes report) "it does not fail"
+
+                for name, text in [ "agent", agent report; "text", text report; "markdown", markdown report ] do
+                    Expect.stringContains text "src/Left.cs" name
+                    Expect.stringContains text "nobody looked at it" name
+                    Expect.isFalse (text.Contains "src/Other.cs") $"{name}: the other note is only counted"
+
             testCase "a failed step fails the gate without a finding"
             <| fun () ->
                 let report = reportOf [ failed "a" "broken" [] ] 50

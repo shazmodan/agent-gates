@@ -77,6 +77,16 @@ let tests =
                 Expect.equal (byLines changes (at "a.cs" 1)) New "the first"
                 Expect.equal (byLines changes (at "a.cs" 2)) New "the second"
 
+            testCase "a changed file without lines, because git takes it for binary, is new as a whole"
+            <| fun () ->
+                let binary =
+                    { change "a.cs" Diff.Modified [] with
+                        IsBinary = true
+                    }
+
+                let changes = changesOf false [ binary ] []
+                Expect.equal (addedLines changes "a.cs") (Some All) "all of it"
+
             testCase "new errors and warnings are regressions, notes and old findings are not"
             <| fun () ->
                 let regression findingClass severity =

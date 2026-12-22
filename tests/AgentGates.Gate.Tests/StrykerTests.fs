@@ -37,6 +37,8 @@ type private Result =
         Output: string
         Regressions: (string * string * int) list
         Notes: int
+        /// Files and lines that were not tested.
+        LeftOut: (string * int) list
         /// What Stryker was told; None when it did not run.
         Told: string option
     }
@@ -104,6 +106,17 @@ let private gate (exitCode: string) (report: string) (config: string) (change: F
                         text "rule", text "file", line
                 ]
             Notes = parsed.RootElement.GetProperty("counts").GetProperty("notes").GetInt32()
+            LeftOut =
+                match parsed.RootElement.TryGetProperty "leftOut" with
+                | true, items ->
+                    [
+                        for item in items.EnumerateArray() ->
+                            item.GetProperty("file").GetString(),
+                            (match item.TryGetProperty "line" with
+                             | true, line -> line.GetInt32()
+                             | _ -> 0)
+                    ]
+                | _ -> []
             Told = if File.Exists log then Some(File.ReadAllText log) else None
         }
     finally
@@ -179,6 +192,8 @@ let private stepTests =
                         "Ignored via code comment."
                         "Removed by exclude from code coverage filter"
                         "A new way to hide code"
+                        // The file was given to Stryker, so its pattern did not fit.
+                        "Removed by mutate filter"
                     ] do
                     Expect.equal (rules (ignoredBy reason)) [ "STK003"; "STK004" ] reason
 
@@ -191,6 +206,92 @@ let private stepTests =
                     "{ \"status\": \"Survived\", \"replacement\": \"x\", \"location\": { \"start\": { \"line\": 3, \"column\": 1 }, \"end\": { \"line\": 5, \"column\": 2 } } }"
 
                 Expect.equal (rules [ long ]) [ "STK003"; "STK001" ] "line 4 is in it"
+
+            testCase "a comment cannot give the reason of Stryker itself"
+            <| fun () ->
+                let reason = "Removed by block already covered filter"
+
+                let hidden =
+                    newCode.Replace("    bool New", $"    // Stryker disable once all : {reason}\n    bool New")
+
+                let result =
+                    gate "0" (reportOf [ "C.cs", hidden, [ mutant "Ignored" reason 5 ] ]) (config "") (fun repo ->
+                        repo.Write("src/C.cs", hidden))
+
+                Expect.equal
+                    (result.Regressions |> List.map (fun (rule, _, _) -> rule))
+                    [ "STK003"; "STK004" ]
+                    result.Output
+
+            testCase "nothing in a file moves its code out of the change"
+            <| fun () ->
+                for name, before in
+                    [
+                        "more lines for the compiler than for git", "/*" + String.replicate 100 "\u2028" + "*/\n"
+                        "a next line", "// a\u0085// b\n"
+                        "a carriage return", "// a\r// b\n"
+                        "a directive after a mark that is no space", "\ufeff#line 5000\n"
+                        "a directive after a control character", "\u001a # \u001a line 5000\n"
+                        "a directive after a line of its own", "// a\u2029#line 5000\n"
+                    ] do
+                    let moved = newCode.Replace("    bool New", before + "    bool New")
+
+                    let result =
+                        gate "0" (reportOf [ "C.cs", moved, [ mutant "Survived" "" 5000 ] ]) (config "") (fun repo ->
+                            repo.Write("src/C.cs", moved))
+
+                    Expect.equal (result.Regressions |> List.map (fun (rule, _, _) -> rule)) [ "STK003"; "STK001" ] name
+
+            testCase "a file that git takes for binary counts as a whole"
+            <| fun () ->
+                let result =
+                    gate "0" (reportOf [ "C.cs", newCode, [ mutant "Survived" "" 3 ] ]) (config "") (fun repo ->
+                        repo.Write(".gitattributes", "*.cs -diff\n")
+                        withNew repo)
+
+                Expect.equal
+                    (result.Regressions |> List.map (fun (rule, _, _) -> rule))
+                    [ "STK003"; "STK001" ]
+                    result.Output
+
+            testCase "new code that the build leaves out is named"
+            <| fun () ->
+                let conditional (code: string) =
+                    newCode.Replace("    bool New", code + "    bool New")
+
+                let resultOf source mutants =
+                    gate "0" (reportOf [ "C.cs", source, mutants ]) (config "") (fun repo ->
+                        repo.Write("src/C.cs", source))
+
+                let hidden = conditional "#if !DEBUG\n    bool Other(int a) => a > 2;\n#endif\n"
+                let result = resultOf hidden [ mutant "Killed" "" 7 ]
+                Expect.equal (result.Code, result.LeftOut) (0, [ "src/C.cs", 5 ]) result.Output
+                let result = resultOf hidden [ mutant "Killed" "" 5; mutant "Killed" "" 7 ]
+                Expect.equal (result.Code, result.LeftOut) (0, []) result.Output
+
+            testCase "code of the project from another directory counts too"
+            <| fun () ->
+                let shared =
+                    gate
+                        "0"
+                        (reportOf [ "../Shared/S.cs", oldCode, [ mutant "Survived" "" 3 ] ])
+                        (config "")
+                        (fun repo -> repo.Write("Shared/S.cs", oldCode))
+
+                Expect.equal shared.Regressions [ "STK003", "", 0; "STK001", "Shared/S.cs", 3 ] shared.Output
+
+                Expect.stringContains shared.Told.Value "../Shared/S.cs" "Stryker gets it"
+
+            testCase "a change cannot choose the tool or the SDK"
+            <| fun () ->
+                for path in [ "src/.config/dotnet-tools.json"; "src/dotnet-tools.json"; "src/global.json" ] do
+                    let result =
+                        gate "0" (reportOf [ "C.cs", newCode, [ mutant "Killed" "" 4 ] ]) (config "") (fun repo ->
+                            withNew repo
+                            repo.Write(path, "{ }"))
+
+                    Expect.equal (result.Code, result.Told) (1, None) result.Output
+                    Expect.stringContains result.Output path "the reason"
 
             testCase "a line directive does not move code out of the change"
             <| fun () ->
@@ -209,8 +310,9 @@ let private stepTests =
             <| fun () ->
                 let result = gate "0" (reportOf []) (config "") withNew
                 Expect.equal (result.Code, result.Notes) (0, 1) result.Output
+                Expect.equal result.LeftOut [ "src/C.cs", 0 ] "it is named"
 
-            testCase "Stryker only gets the changed files of the project"
+            testCase "Stryker gets the changed files, and only the configuration of the gate"
             <| fun () ->
                 let result =
                     gate "0" (reportOf []) (config "") (fun repo ->
@@ -226,7 +328,11 @@ let private stepTests =
                 let mutate =
                     [ for item in told.GetProperty("mutate").EnumerateArray() -> item.GetString() ]
 
-                Expect.equal mutate [ "C.cs"; "sub/D?1??2?.cs" ] "without characters that have a meaning"
+                Expect.equal
+                    mutate
+                    [ "C.cs"; "sub/D?1??2?.cs"; "../tests/T.cs" ]
+                    "without characters that have a meaning"
+
                 Expect.equal (told.GetProperty("project").GetString()) "A.csproj" "the project"
 
                 Expect.stringEnds

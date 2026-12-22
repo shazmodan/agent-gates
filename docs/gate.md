@@ -210,11 +210,12 @@ The step `stryker` does the same for a C# project, with [Stryker.NET](https://st
 ```
 
 - What is said above about the mode, the time, the threshold, the environment and the messages is true for this step too. The project has to be a C# project, and so do those with its tests.
-- Stryker tests all mutants of the changed files, and the gate counts those in added lines ([STK001](gate-rules/STK001.md) to [STK004](gate-rules/STK004.md)). An expression on several lines counts when one of them was added. In a file with `#line` everything counts, because the numbers of its lines are not those of the change.
+- Stryker tests all mutants of the changed files, and the gate counts those in added lines ([STK001](gate-rules/STK001.md) to [STK004](gate-rules/STK004.md)). An expression on several lines counts when one of them was added. Everything in a file counts when its lines have other numbers for the compiler than for git (`#line`, or characters such as U+2028), or when git takes it for a binary file.
 - Only `gate.json` decides. The gate writes the configuration of Stryker itself, and does not use a `stryker-config.json` of the repository.
 - Code that a comment (`// Stryker disable`) or `ExcludeFromCodeCoverage` hides counts as not noticed ([STK004](gate-rules/STK004.md)).
-- It looks at files in the directory of the project and below. One that the project gets from another place is not tested. A changed file that Stryker does not report, such as one that says that a tool wrote it, gives a note.
-- Nothing runs when no C# file of the project has added lines.
+- Changed files that the project gets from another directory count too. But nothing runs when the only changed C# files are in the directories of other projects.
+- Code that Stryker does not look at does not fail the gate, but the report names it under "left out": a changed file that is not in its report, such as one that says that a tool wrote it, and new code in an `#if` where it tested nothing.
+- The step fails when the change has a `global.json` or `dotnet-tools.json` between the top of the repository and the project, because that could choose another Stryker.
 - Stryker puts a changed assembly into the output of the test project, and the old one back at the end. When it is stopped, for example by `timeoutSeconds`, build the tests again with `--no-incremental`.
 
 ## What counts as new
@@ -261,6 +262,8 @@ A step that cannot run on the base uses the changed lines, and the report says s
 ```
 
 `truncated` says how many regressions are not listed. `unplaced` are old findings about places outside of the repository, and `withoutPlace` those without any place.
+
+Code that a step did not look at is in `leftOut` (only when there is some), with `step`, `rule`, `file`, `line` and `message`.
 
 Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new`, `worsened`, `legacy` or `fixed`) and `gateStep`. In a GitHub workflow, every run also adds its report to the summary page.
 
