@@ -1,12 +1,18 @@
 # agent-gates
 
+[![AgentGates.ChangeGuard on NuGet](https://img.shields.io/nuget/v/AgentGates.ChangeGuard?label=AgentGates.ChangeGuard)](https://www.nuget.org/packages/AgentGates.ChangeGuard)
+[![AgentGates.Gate on NuGet](https://img.shields.io/nuget/v/AgentGates.Gate?label=AgentGates.Gate)](https://www.nuget.org/packages/AgentGates.Gate)
+[![AgentGates.FsMutate on NuGet](https://img.shields.io/nuget/v/AgentGates.FsMutate?label=AgentGates.FsMutate)](https://www.nuget.org/packages/AgentGates.FsMutate)
+[![CI](https://github.com/shazmodan/agent-gates/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shazmodan/agent-gates/actions/workflows/ci.yml)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/shazmodan)
+
 Quality gates for .NET repositories that are changed by coding agents.
 
-| Tool | Package | Command | Status |
-|---|---|---|---|
-| change guard | `AgentGates.ChangeGuard` | `dotnet change-guard` | in development |
-| gate runner | `AgentGates.Gate` | `dotnet gate` | in development |
-| fsmutate | `AgentGates.FsMutate` | `dotnet fsmutate` | in development |
+| Tool | Package | Command |
+|---|---|---|
+| change guard | [`AgentGates.ChangeGuard`](https://www.nuget.org/packages/AgentGates.ChangeGuard) | `dotnet change-guard` |
+| gate runner | [`AgentGates.Gate`](https://www.nuget.org/packages/AgentGates.Gate) | `dotnet gate` |
+| fsmutate | [`AgentGates.FsMutate`](https://www.nuget.org/packages/AgentGates.FsMutate) | `dotnet fsmutate` |
 
 ## Gate runner
 
@@ -16,19 +22,12 @@ Runs the quality tools of a repository, such as the build, the format check, tes
 
 ### Install
 
-The packages are not on nuget.org yet. Build them and install them from the directory:
-
-```
-dotnet build -c Release
-dotnet pack -c Release --no-build -o artifacts/packages
-```
-
-Then, in the repository that you want to check:
+In the repository that you want to check:
 
 ```
 dotnet new tool-manifest
-dotnet tool install AgentGates.Gate --prerelease --source <path to agent-gates>/artifacts/packages
-dotnet tool install AgentGates.ChangeGuard --prerelease --source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.Gate
+dotnet tool install AgentGates.ChangeGuard
 dotnet gate init
 ```
 
@@ -59,15 +58,14 @@ Mutation testing for F#: makes small changes in the code, such as `<` to `<=`, a
 
 > **Trust: fsmutate builds the repository and runs its tests, and so runs its code**, as `dotnet test` does. fsmutate itself works in a copy and does not change your files, but the tests can.
 
-The package is not on nuget.org yet. Build it and install it from the directory:
+In the repository that you want to check:
 
 ```
-dotnet pack src/AgentGates.FsMutate -c Release -o artifacts/packages
 dotnet new tool-manifest
-dotnet tool install AgentGates.FsMutate --prerelease --source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.FsMutate
 ```
 
-Then, in the repository that you want to check:
+Then:
 
 ```
 dotnet fsmutate --project src/Lib/Lib.fsproj --tests tests/Lib.Tests/Lib.Tests.fsproj --since main
@@ -87,15 +85,14 @@ Options, mutators, all limits and how to use it with coding agents are in [docs/
 
 ### Install
 
-The package is not on nuget.org yet. Build it and install it from the directory:
+In the repository that you want to check:
 
 ```
-dotnet pack src/AgentGates.ChangeGuard -c Release -o artifacts/packages
 dotnet new tool-manifest
-dotnet tool install AgentGates.ChangeGuard --prerelease --source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.ChangeGuard
 ```
 
-Run the last two in the repository that you want to check. It needs git and the .NET 8 or 10 runtime.
+It needs git and the .NET 8 or 10 runtime.
 
 ### Quick start
 
