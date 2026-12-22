@@ -959,7 +959,7 @@ let hostileInputTests =
             testCase "#if in a hostile file is given up on in time: every combination of 32 symbols that give two"
             <| fun () ->
                 String.replicate 10 ("#if " + String.Join("==", [ for i in 1..32 -> $"S{i}" ]) + "\n#endif\n")
-                |> expectGivenUp CSharpScan.scanText "src/A.cs"
+                |> expectTimedOut CSharpScan.scanText "src/A.cs"
 
             testCase "what the first parse found is kept when a later one is refused"
             <| fun () ->

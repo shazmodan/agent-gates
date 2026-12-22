@@ -70,6 +70,6 @@ let expectBounded scanText (path: string) (source: string) : FileScan =
 
 /// For input that only the time limit ends: checks that it does. What is allocated until then
 /// depends on the speed of the machine, so it is not checked.
-let expectGivenUp scanText (path: string) (source: string) : unit =
+let expectTimedOut scanText (path: string) (source: string) : unit =
     let result, _ = scanInTime scanText path source
-    Expect.isSome result.Skipped "given up"
+    Expect.isTrue result.TimedOut "the time limit ended it"
