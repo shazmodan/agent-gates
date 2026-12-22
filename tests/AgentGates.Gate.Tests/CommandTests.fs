@@ -446,6 +446,7 @@ let private doctorTests =
                         |> String.concat ", "
 
                     let text, _ = textOf [ project, fsharp ] every
+                    Expect.stringContains text "the configuration has 4 steps" $"{language}: it was read"
                     Expect.isFalse (text.Contains "advice   no step") $"{language}: {text}"
 
             testCase "gate doctor sees a project that git does not have yet, as gate init does"

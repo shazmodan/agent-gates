@@ -70,7 +70,7 @@ The gate works for C#, for F# and for a solution with both. Leave out the steps 
 
 \* In versions after 0.1.1.
 
-`dotnet gate init` writes the steps that can run, and says how to install the tools of the others. Without Fantomas it leaves out `format` when there is any F# code, also for the C# code beside it. You add the steps for mutation tests yourself. In versions after 0.1.1, `dotnet gate doctor` says when a language has no step for complexity or mutation tests.
+`dotnet gate init` writes the steps that can run, and says how to install the tools of the others. Without Fantomas it leaves out `format` when there is any F# code, also for the C# code beside it. You add the steps for mutation tests yourself. In versions after 0.1.1, `dotnet gate doctor` says when a language has no step for complexity, and, when there is a step `test`, none for mutation tests.
 
 Configuration, options and output are in [docs/gate.md](docs/gate.md). How to connect it to Claude Code, GitHub Copilot and GitHub Actions is in [docs/agents.md](docs/agents.md).
 
