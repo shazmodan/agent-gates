@@ -239,4 +239,4 @@ The change as a whole is checked too: `--scope` says where it is expected (CG050
 
 Shared library: `AgentGates.Core`.
 
-See `docs/plan.md` for the plan. Licensed under MIT.
+How releases are made is in [docs/publishing.md](docs/publishing.md). See `docs/plan.md` for the plan. Licensed under MIT.

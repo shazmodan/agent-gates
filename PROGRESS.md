@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: none open. All plans are done
-Status: `gate-v0.1.0` is tagged (2026-12-21); the gate runs on this repository
+Status: `gate-v0.1.0` is tagged (2026-12-21); the gate runs on this repository. `publish.yml` publishes from the 0.1.1 tags on (ADR-032)
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -129,6 +129,8 @@ Status: `gate-v0.1.0` is tagged (2026-12-21); the gate runs on this repository
   - [x] T6.3 Hints
 
 ## Follow-ups (non-blocking review findings, ideas)
+- OWNER, for the first releases: the Trusted Publishing policy on nuget.org (docs/publishing.md, "One-time setup", step 1; steps 2 and 3 were done on 2026-12-22), then the 0.1.1 tags, one after another, and the approval of each run.
+- After the first releases: the README installs the packages from nuget.org instead of a directory.
 - change-guard: report comments that silence an analyzer for F# (`fsharpanalyzer: ignore-line` and others) (ADR-023).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - OWNER: the name `Floorplan` on nuget.org belongs to another package, so that repository needs another package name before a release (ADR-024). The names AgentGates.* and FSharp.CognitiveComplexity.Analyzers are free as of 2026-12-21.

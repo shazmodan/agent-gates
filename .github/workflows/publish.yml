@@ -1,0 +1,206 @@
+# Publishes one package to nuget.org when its version tag is pushed. The start of the tag says which one:
+#
+#   change-guard-v0.1.1  AgentGates.ChangeGuard
+#   gate-v0.1.1          AgentGates.Gate
+#   fsmutate-v0.1.1      AgentGates.FsMutate
+#   core-v0.1.1          AgentGates.Core
+#
+# It uses NuGet Trusted Publishing, so no API key is stored anywhere. The publish job gets a short-lived
+# GitHub OIDC token, which NuGet/login exchanges for a nuget.org key valid for one hour. One-time setup is
+# described in docs/publishing.md.
+
+name: Publish
+
+on:
+  push:
+    tags:
+      - "change-guard-v*"
+      - "gate-v*"
+      - "fsmutate-v*"
+      - "core-v*"
+
+permissions:
+  contents: read
+
+# For each tag: in one group for all, a run that waits for its turn is cancelled by the next one.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  test-windows:
+    # The build job runs the same tests on Linux, on the build that it packs.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.4xx
+      - run: dotnet tool restore
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build -m:1 # one at a time, as in ci.yml
+
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # MinVer reads the version from the tags
+
+      # Guards against tagging the wrong commit by mistake. It is not a security boundary on its own: a tagged
+      # commit could carry an edited copy of this file. The required reviewer on the `nuget` environment and the
+      # tag ruleset (docs/publishing.md) are what stop that.
+      - name: Check that the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.4xx
+      - run: dotnet tool restore
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build -m:1 # one at a time, as in ci.yml
+
+      # The version comes from the tag (MinVer), so a tag that is no version gives a package with another name.
+      # The publish job is not reached then.
+      - name: Pack the package of the tag
+        run: |
+          case "$GITHUB_REF_NAME" in
+            change-guard-v*) package=AgentGates.ChangeGuard ;;
+            gate-v*) package=AgentGates.Gate ;;
+            fsmutate-v*) package=AgentGates.FsMutate ;;
+            core-v*) package=AgentGates.Core ;;
+            *) echo "::error::No package for the tag $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          dotnet pack "src/$package" -c Release --no-build -o artifacts/packages
+          expected="$package.${GITHUB_REF_NAME#*-v}.nupkg"
+          actual=$(cd artifacts/packages && ls -A | tr '\n' ' ')
+          if [ "$actual" != "$expected " ]; then
+            echo "::error::Expected exactly $expected, found: $actual"
+            exit 1
+          fi
+
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [test-windows, build]
+    runs-on: ubuntu-latest
+    # Must match the environment in the nuget.org Trusted Publishing policy.
+    environment: nuget
+    permissions:
+      id-token: write # lets this job, and only this job, request the OIDC token
+    steps:
+      # No checkout and no build here: this job runs no repository code while it holds the credential.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }} # the upload of the build job, not another of that name
+          path: artifacts
+
+      # Again, on what was downloaded: the build job ran repository code next to its own check. nuget.org takes the
+      # ID and the version from the .nuspec in the package, not from the file name. This reads the package with the
+      # ZIP and XML readers of .NET, as NuGet does: another reader could see another .nuspec in a file made for that.
+      - name: Check the package against the tag
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem, System.Xml.Linq
+          function Fail($message) { Write-Output "::error::$message"; exit 1 }
+          # Ordinal: -cne can take a text with an invisible character for the same.
+          function Same($a, $b) { [string]::Equals($a, $b, [StringComparison]::Ordinal) }
+          $packages = @{
+            'change-guard' = 'AgentGates.ChangeGuard'
+            'gate' = 'AgentGates.Gate'
+            'fsmutate' = 'AgentGates.FsMutate'
+            'core' = 'AgentGates.Core'
+          }
+          if ($env:GITHUB_REF_NAME -cnotmatch '\A(change-guard|gate|fsmutate|core)-v([0-9A-Za-z.-]+)\z') { Fail 'No package for this tag' }
+          $package = $packages[$Matches[1]]
+          $version = $Matches[2]
+          $file = "$package.$version.nupkg"
+          $files = @(Get-ChildItem artifacts -Force -Recurse | ForEach-Object { $_.Name })
+          if ($files.Count -ne 1 -or -not (Same $files[0] $file)) { Fail "Expected exactly $file" }
+          $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PWD.Path "artifacts/$file"))
+          try {
+            $specs = @($zip.Entries | Where-Object { $_.FullName.EndsWith('.nuspec', [StringComparison]::OrdinalIgnoreCase) })
+            if ($specs.Count -ne 1 -or -not (Same $specs[0].FullName "$package.nuspec")) { Fail "Expected only $package.nuspec in the package" }
+            $stream = $specs[0].Open()
+            $settings = [Xml.XmlReaderSettings]::new()
+            $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+            $spec = [Xml.Linq.XDocument]::Load([Xml.XmlReader]::Create($stream, $settings))
+          } finally { $zip.Dispose() }
+          $metadata = @($spec.Root.Elements() | Where-Object { $_.Name.LocalName -eq 'metadata' })
+          if ($metadata.Count -ne 1) { Fail 'Expected one metadata element in the .nuspec' }
+          foreach ($field in @(@('id', $package), @('version', $version))) {
+            $found = @($metadata[0].Elements() | Where-Object { $_.Name.LocalName -eq $field[0] })
+            if ($found.Count -ne 1 -or -not (Same $found[0].Value $field[1])) { Fail "The $($field[0]) in the package is not $($field[1])" }
+          }
+          Write-Output "The package is $package $version"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "file=artifacts/$file"
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.4xx
+
+      - name: NuGet login (OIDC to temporary API key)
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # Without --skip-duplicate: a version that exists already fails the run, so there is no release for it.
+      - name: Push to nuget.org
+        run: dotnet nuget push "$PACKAGE_FILE" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+        env:
+          PACKAGE_FILE: ${{ steps.package.outputs.file }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+
+  release:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      # No checkout: gh works against the repository through its API.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }} # the upload of the build job, not another of that name
+          path: artifacts
+
+      - name: Check that the tag was not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$GITHUB_REF_NAME" --jq .sha)
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $sha now, but the package was built from $GITHUB_SHA"
+            exit 1
+          fi
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
