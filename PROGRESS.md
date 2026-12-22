@@ -144,6 +144,7 @@ Status: change-guard, gate and fsmutate 0.1.1 are released (2026-12-22, `publish
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
 
+- The test "cancelling kills the whole process tree" failed once on the Linux of CI (2026-12-22, aeec839): the grandchild was still there after 30 s. The cause is not known. If it happens again, find out whether it was alive or only not reaped yet.
 - M1 security: orphaned grandchildren when a child exits normally but leaves pipes open (needs job objects / process groups). See ADR-006.
 - M1 security: restrict `Git.exec` to an allow-list once the gate runner's needs are known (plan 05 M4). See ADR-006.
 - M1 security (round 5): `canonicalRoot` falls back to a lexically normalized root when `realPath` returns None; make it report an error instead.
