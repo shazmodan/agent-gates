@@ -9,6 +9,17 @@ Decision:
 - Accepted: a suppression that is removed in one place and added in another with the same code is not new, as for every rule. Neither is a region whose end moves down.
 Deviation from plan: yes (plan 01 names only `#pragma` and `#nowarn` for CG001).
 
+## ADR-033 — `gate init` can install the analyzers for F# (2026-12-22)
+Context: the step `fsharp-analyzers` needs a tool, a package in a project and a path with the version of the package. Doing that by hand took four steps, and a wrong combination of versions finds nothing.
+Decision:
+- `dotnet gate init --fsharp-analyzers` does all of it. Without the option `gate init` installs nothing, as before.
+- The versions of the tool and the package are constants of the gate, because analyzers only load in a tool with the same version of their SDK. Another version in the repository is refused, not changed. A new release of the analyzers therefore needs a new release of the gate.
+- `dotnet add package` and `dotnet tool install` change the files, not the gate: they know central package versions and set `PrivateAssets`. The names and versions are constants.
+- The package sources are those of the repository, and are printed: private feeds and mirrors have to work, and a person who runs the gate already runs code of the repository.
+- `gate init` without the option now uses the version of the package that a project names, and not the newest one that is on the computer.
+- The files that can change are read first, and put back when anything fails or the command is cancelled. Links are refused. The printed address of a source keeps its path, which some feeds need to be told apart. A lock file with a name of its own (`NuGetLockFilePath`) is not put back. A process that is killed can still leave the tool or the package behind.
+Deviation from plan: yes (plan 05 has no option that installs).
+
 ## ADR-032 — Releases are published by a workflow that the owner approves (2026-12-22)
 Context: packages were only tagged, and the shared workflow (§6.3) says that tags trigger nothing beyond CI and that publishing stays manual. The owner asked for a pipeline on 2026-12-22, as in fsharp-cognitive-complexity (ADR-014 there).
 Decision:

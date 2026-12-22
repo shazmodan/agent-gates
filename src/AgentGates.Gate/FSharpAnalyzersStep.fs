@@ -126,7 +126,8 @@ let isTestProject (text: string) : bool =
 let private hasExtension (extension: string) (path: string) =
     path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
-let private runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) =
+/// Runs a program of .NET at the top of the repository, without build servers that stay.
+let runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) =
     let spec = Process.spec executable args root
 
     Process.run
@@ -140,7 +141,7 @@ let private runDotnet root (timeout: TimeSpan) (executable: string) (args: strin
         }
 
 /// The F# projects of the solution, as full paths. Without a solution, what `dotnet build` would find.
-let private findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
+let findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
     let list (args: string list) (directory: string) =
         async {
             match! runDotnet root (TimeSpan.FromMinutes 2.0) "dotnet" ([ "sln" ] @ args @ [ "list" ]) with
@@ -161,7 +162,8 @@ let private findProjects (root: string) (solution: string option) : Async<Result
     | Some path when hasExtension ".csproj" path -> async.Return(Ok [])
     | Some path when hasExtension ".slnf" path ->
         async.Return(Error "this step cannot read a solution filter; use a solution or a project")
-    | Some path -> list [ path ] (Path.GetDirectoryName(Path.Combine(root, path)))
+    // A name can start with '@', which `dotnet` would take for a file with arguments.
+    | Some path -> list [ $"./{path}" ] (Path.GetDirectoryName(Path.Combine(root, path)))
     | None ->
         let files = Directory.GetFiles root |> List.ofArray
 
@@ -274,11 +276,30 @@ let newestIn (packages: string) : string option =
     else
         None
 
-/// The analyzers that are there to use, for `gate init`.
-let findPackage (root: string) : Async<string option> =
+/// The version of the package that a project uses, in a directory of packages. Without one version in the project
+/// files, such as for a range, the newest that is there.
+let usedIn (packages: string) (versions: string list) : string option =
+    match versions |> List.distinct with
+    | [ version ] when
+        version
+        |> Seq.forall (fun c -> Char.IsAsciiLetterOrDigit c || c = '.' || c = '-')
+        ->
+        let path =
+            $"{nugetPlaceholder}/{package.ToLowerInvariant()}/{version.ToLowerInvariant()}/analyzers/dotnet/fs"
+
+        Some path
+        |> Option.filter (fun path -> Directory.Exists(path.Replace(nugetPlaceholder, packages)))
+    | _ -> newestIn packages
+
+/// The analyzers that are there to use, for `gate init`. `versions` are those that the project files name.
+let findPackage (versions: string list) (root: string) : Async<string option> =
     async {
         let! packages = globalPackages root
-        return packages |> Result.toOption |> Option.bind newestIn
+
+        return
+            packages
+            |> Result.toOption
+            |> Option.bind (fun packages -> usedIn packages versions)
     }
 
 let private readResult (root: string) (step: Step) (result: ProcessResult) : Result<SarifInput.SarifResult, string> =

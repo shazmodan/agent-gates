@@ -39,6 +39,7 @@
     <Compile Include="Baseline.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="Explain.fs" />
+    <Compile Include="AnalyzerSetup.fs" />
     <Compile Include="Init.fs" />
     <Compile Include="Doctor.fs" />
     <Compile Include="Cli.fs" />

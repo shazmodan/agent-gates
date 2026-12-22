@@ -501,9 +501,9 @@ let private readSolution (reader: Config.Reader) place element =
         reader.Fail place (Paths.describe e)
         text
     | _, Ok path ->
-        if path.Value.StartsWith '-' then
-            // It is an argument of dotnet, which would take it for an option.
-            reader.Fail place "must not start with '-'"
+        if path.Value.StartsWith '-' || path.Value.StartsWith '@' then
+            // It is an argument of dotnet, which would take it for an option, or for a file with arguments.
+            reader.Fail place "must not start with '-' or '@'"
         elif not (isBuildable path.Value) then
             let known = String.Join(", ", buildable)
             reader.Fail place $"'{text}' is not a solution or project ({known})"

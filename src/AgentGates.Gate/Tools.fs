@@ -33,13 +33,16 @@ let fantomas =
         InstallOptions = ""
     }
 
+/// Analyzers only load in a tool with the same version of their SDK.
+let fsharpAnalyzersVersion = "0.43.1"
+
 let fsharpAnalyzers =
     {
         Command = "fsharp-analyzers"
         Package = "fsharp-analyzers"
         // It has no option for its version.
         Probe = "--help"
-        InstallOptions = ""
+        InstallOptions = $" --version {fsharpAnalyzersVersion}"
     }
 
 let floorplan =

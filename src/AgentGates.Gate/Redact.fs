@@ -20,6 +20,9 @@ let private secretName =
 let private withPassword =
     Regex(@"://[^/\s@]*:[^/\s@]+@", RegexOptions.CultureInvariant)
 
+/// The part of an address before the host. It can be a token without a password.
+let private beforeHost = Regex(@"://[^/\s@]+@", RegexOptions.CultureInvariant)
+
 /// A shorter value, such as "true", is no secret, and is part of too many other texts.
 let private minSecretLength = 8
 
@@ -55,8 +58,15 @@ let create (variables: (string * string) list) : string -> string =
             else
                 text
 
-        (text, secrets)
-        ||> List.fold (fun text secret -> text.Replace(secret, mark, StringComparison.Ordinal))
+        let text =
+            (text, secrets)
+            ||> List.fold (fun text secret -> text.Replace(secret, mark, StringComparison.Ordinal))
+
+        // The address of a file, such as NuGet.config, is not in the environment.
+        if text.Contains '@' then
+            beforeHost.Replace(text, $"://{mark}@")
+        else
+            text
 
     fun text ->
         let replaced = replace text
