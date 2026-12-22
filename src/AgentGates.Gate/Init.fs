@@ -16,6 +16,8 @@ type Detected =
         HasFSharp: bool
         HasFSharpProject: bool
         HasCSharpProject: bool
+        /// Directories with C# projects that have tests.
+        CSharpTests: string list
         HasTests: bool
         /// A test project collects coverage.
         HasCoverage: bool
@@ -101,6 +103,14 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                         HasFSharp = files |> List.exists (hasExtension [ ".fs"; ".fsi"; ".fsx" ])
                         HasFSharpProject = files |> List.exists (hasExtension [ ".fsproj" ])
                         HasCSharpProject = files |> List.exists (hasExtension [ ".csproj" ])
+                        CSharpTests =
+                            tests
+                            |> List.filter (hasExtension [ ".csproj" ])
+                            |> List.map (fun path -> (Path.GetDirectoryName path).Replace('\\', '/'))
+                            // One at the top would leave out everything.
+                            |> List.filter ((<>) "")
+                            |> List.distinct
+                            |> List.sort
                         HasTests = isUsed tests
                         HasCoverage = isUsed tests && isUsed coverage
                         Since =
@@ -164,7 +174,14 @@ let write
          step "change-guard" always []
 
      if detected.HasCSharpProject then
-         step "csharp-complexity" always []
+         let excluded =
+             detected.CSharpTests
+             |> List.map (fun directory -> $"{directory}/**")
+             |> List.filter (Globs.validate >> Result.isOk)
+
+         stepWith "csharp-complexity" always [] (fun () ->
+             if not excluded.IsEmpty then
+                 list "exclude" excluded)
 
      if detected.HasTests then
          step "test" whenDone [ "build" ]

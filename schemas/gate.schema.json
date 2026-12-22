@@ -172,7 +172,16 @@
         "includeTests": {
           "type": "boolean",
           "default": false,
-          "description": "For fsharp-analyzers and csharp-complexity: also look at projects with tests."
+          "description": "For fsharp-analyzers: also look at projects with tests."
+        },
+        "exclude": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "For csharp-complexity: globs of files that are not measured, from the top of the repository."
         },
         "limits": {
           "type": "object",
@@ -308,8 +317,17 @@
         },
         {
           "if": {
-            "required": [
-              "analyzers"
+            "anyOf": [
+              {
+                "required": [
+                  "analyzers"
+                ]
+              },
+              {
+                "required": [
+                  "includeTests"
+                ]
+              }
             ]
           },
           "then": {
@@ -325,8 +343,17 @@
         },
         {
           "if": {
-            "required": [
-              "limits"
+            "anyOf": [
+              {
+                "required": [
+                  "limits"
+                ]
+              },
+              {
+                "required": [
+                  "exclude"
+                ]
+              }
             ]
           },
           "then": {
@@ -336,26 +363,6 @@
             "properties": {
               "builtin": {
                 "const": "csharp-complexity"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": [
-              "includeTests"
-            ]
-          },
-          "then": {
-            "required": [
-              "builtin"
-            ],
-            "properties": {
-              "builtin": {
-                "enum": [
-                  "fsharp-analyzers",
-                  "csharp-complexity"
-                ]
               }
             }
           }

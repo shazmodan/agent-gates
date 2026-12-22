@@ -39,8 +39,9 @@ type Limits =
 type Measures =
     {
         Limits: Limits
-        /// Whether projects with tests are measured too.
-        IncludeTests: bool
+        /// Globs of files that are not measured, such as those with tests. Nothing else leaves out tests: what a
+        /// project says about itself is part of the change.
+        Exclude: string list
     }
 
 /// The steps that the tool knows.
@@ -138,12 +139,7 @@ let builtins: (string * Builtin) list =
         "nuget-audit", NugetAudit
         "floorplan-diff", FloorplanDiff
         "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
-        "csharp-complexity",
-        CSharpComplexity
-            {
-                Limits = defaultLimits
-                IncludeTests = false
-            }
+        "csharp-complexity", CSharpComplexity { Limits = defaultLimits; Exclude = [] }
         "fsmutate", Fsmutate { Project = ""; Tests = [] }
     ]
 
@@ -176,6 +172,7 @@ module internal Properties =
             "analyzers"
             "includeTests"
             "limits"
+            "exclude"
             "project"
             "tests"
         ]
@@ -425,15 +422,14 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
         onlyFor "the builtin 'fsmutate'" [ "project"; "tests" ]
 
     let forAnalyzers () =
-        onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers" ]
+        onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
 
     let forCSharp () =
-        onlyFor "the builtin 'csharp-complexity'" [ "limits" ]
+        onlyFor "the builtin 'csharp-complexity'" [ "limits"; "exclude" ]
 
     let forBoth () =
         forAnalyzers ()
         forCSharp ()
-        onlyFor "the builtins 'fsharp-analyzers' and 'csharp-complexity'" [ "includeTests" ]
 
     let work =
         match work with
@@ -444,7 +440,9 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
                 CSharpComplexity
                     {
                         Limits = optional "limits" (readLimits reader) |> Option.defaultValue defaultLimits
-                        IncludeTests = optional "includeTests" (readFlag reader) |> Option.defaultValue false
+                        Exclude =
+                            list "exclude" (fun (place, item) -> reader.Glob place item)
+                            |> Option.defaultValue []
                     }
             )
         | Builtin(FSharpAnalyzers _) ->

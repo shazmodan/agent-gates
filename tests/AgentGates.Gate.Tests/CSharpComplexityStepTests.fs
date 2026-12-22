@@ -24,14 +24,7 @@ let private limits: Limits =
 let private step: Step =
     {
         Id = "csharp"
-        Work =
-            Builtin(
-                CSharpComplexity
-                    {
-                        Limits = limits
-                        IncludeTests = false
-                    }
-            )
+        Work = Builtin(CSharpComplexity { Limits = limits; Exclude = [] })
         Args = []
         Modes = set [ Fast ]
         DependsOn = []
@@ -46,12 +39,7 @@ let private runWith (measures: Measures) (repo: FixtureRepo) =
     }
     |> Async.RunSynchronously
 
-let private run =
-    runWith
-        {
-            Limits = limits
-            IncludeTests = false
-        }
+let private run = runWith { Limits = limits; Exclude = [] }
 
 /// A method with `count` branches, each worth 1.
 let private branches (name: string) (count: int) =
@@ -102,7 +90,7 @@ let tests =
                 use repo = FixtureRepo.CreateFrom [ "A.cs", branches "A" 3 ]
                 Expect.isEmpty (messages (run repo)) "none"
 
-            testCase "tests and generated files only give notes, ignored and deleted ones nothing"
+            testCase "generated files only give notes, ignored and deleted ones nothing"
             <| fun () ->
                 let bad = branches "A" 9
 
@@ -117,11 +105,6 @@ let tests =
                             "src/Gone.cs", bad
                             "tests/T.csproj", testProject
                             "tests/deep/T.cs", bad
-                            "both/Real.csproj", project
-                            "both/T.csproj", testProject
-                            "both/A.cs", bad
-                            "when/A.csproj", testProject.Replace("<ItemGroup>", "<ItemGroup Condition=\"false\">")
-                            "when/A.cs", bad
                         ]
 
                 repo.Write("src/obj/A.cs", bad)
@@ -138,25 +121,29 @@ let tests =
                 Expect.equal
                     (places result)
                     [
-                        "both/A.cs", Severity.Warning
                         "src/A.Designer.cs", Severity.Note
                         "src/A.g.cs", Severity.Note
                         "src/B.cs", Severity.Note
-                        "tests/deep/T.cs", Severity.Note
-                        "when/A.cs", Severity.Warning
+                        "tests/deep/T.cs", Severity.Warning
                     ]
-                    "a project beside the real one, or a condition, makes no tests"
+                    "what a project says about itself does not matter"
 
                 for finding in result.Findings do
                     if finding.Severity = Severity.Note then
                         Expect.stringContains finding.Message "does not count" "why it is a note"
 
-                let withTests = runWith { Limits = limits; IncludeTests = true } repo
+                let withoutTests =
+                    runWith
+                        {
+                            Limits = limits
+                            Exclude = [ "tests/**"; "**/*.Designer.cs" ]
+                        }
+                        repo
 
                 Expect.equal
-                    (places withTests |> List.filter (fun (path, _) -> path.StartsWith "tests"))
-                    [ "tests/deep/T.cs", Severity.Warning ]
-                    "on demand"
+                    (places withoutTests)
+                    [ "src/A.g.cs", Severity.Note; "src/B.cs", Severity.Note ]
+                    "what gate.json leaves out"
 
             testCase "a link is said, and not followed"
             <| fun () ->
@@ -171,6 +158,11 @@ let tests =
                     match messages (run repo) with
                     | [ "CSM001", Some("Logic.cs", 0), message ] -> Expect.stringContains message "link" "why"
                     | found -> failtest $"%A{found}"
+
+                    let before = (run repo).Findings.Head.Fingerprint
+                    Expect.equal (run repo).Findings.Head.Fingerprint before "the same"
+                    repo.Write("logic.txt", branches "A" 10)
+                    Expect.notEqual (run repo).Findings.Head.Fingerprint before "what it leads to has changed"
 
             testCase "a new file that git does not have yet"
             <| fun () ->
@@ -209,12 +201,12 @@ let tests =
                 use repo =
                     FixtureRepo.CreateFrom
                         [
-                            "A.cs", "class A { }" + String.replicate 5_300_000 " "
+                            "A.cs", "class A { }" + String.replicate 2_200_000 " "
                             "B.cs", "class B { }"
                         ]
 
                 match messages (run repo) with
-                | [ "CSM001", Some("A.cs", 0), message ] -> Expect.stringContains message "5 MB" "why"
+                | [ "CSM001", Some("A.cs", 0), message ] -> Expect.stringContains message "2 MB" "why"
                 | found -> failtest $"%A{found}"
 
                 let result =
@@ -224,10 +216,7 @@ let tests =
                         return!
                             CSharpComplexityStep.run
                                 (Expect.wantOk opened "the repository")
-                                {
-                                    Limits = limits
-                                    IncludeTests = false
-                                }
+                                { Limits = limits; Exclude = [] }
                                 { step with
                                     Timeout = TimeSpan.FromTicks 1L
                                 }

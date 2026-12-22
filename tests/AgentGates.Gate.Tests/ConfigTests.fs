@@ -102,6 +102,15 @@ let private refusedByBoth =
         "analyzers for the complexity of C#",
         steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"analyzers\": [\"a\"] }",
         [ "steps[0].analyzers" ]
+        "tests to include for the complexity of C#",
+        steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"includeTests\": true }",
+        [ "steps[0].includeTests" ]
+        "files to leave out for another builtin",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"exclude\": [\"a/**\"] }",
+        [ "steps[0].exclude"; "csharp-complexity" ]
+        "files to leave out that are no list",
+        steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"exclude\": \"a\" }",
+        [ "steps[0].exclude" ]
         "a limit that does not exist",
         steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"limits\": { \"size\": 5 } }",
         [ "size" ]
@@ -293,19 +302,10 @@ let tests =
                         Length = 60
                     }
 
-                Expect.equal
-                    (read "")
-                    (Builtin(
-                        CSharpComplexity
-                            {
-                                Limits = standard
-                                IncludeTests = false
-                            }
-                    ))
-                    "without any"
+                Expect.equal (read "") (Builtin(CSharpComplexity { Limits = standard; Exclude = [] })) "without any"
 
                 Expect.equal
-                    (read ", \"limits\": { \"nesting\": 0, \"length\": 100000 }, \"includeTests\": true")
+                    (read ", \"limits\": { \"nesting\": 0, \"length\": 100000 }, \"exclude\": [ \"tests/**\" ]")
                     (Builtin(
                         CSharpComplexity
                             {
@@ -314,7 +314,7 @@ let tests =
                                         Nesting = 0
                                         Length = 100000
                                     }
-                                IncludeTests = true
+                                Exclude = [ "tests/**" ]
                             }
                     ))
                     "with some"

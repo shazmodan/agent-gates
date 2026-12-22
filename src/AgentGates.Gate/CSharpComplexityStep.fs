@@ -6,6 +6,7 @@ open System.Collections.Generic
 open System.Diagnostics
 open System.IO
 open System.Security.Cryptography
+open System.Text
 open System.Threading
 open AgentGates.Core
 open AgentGates.Core.Findings
@@ -24,7 +25,7 @@ let private hasExtension (extension: string) (path: string) =
     path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
 /// Largest file that is measured, in bytes.
-let private maxFile = 5 * 1024 * 1024
+let private maxFile = 2 * 1024 * 1024
 
 /// Whether the name of a file says that a tool wrote it.
 let private hasGeneratedName (path: string) =
@@ -48,38 +49,6 @@ let private linkFinder (root: string) : string -> bool =
             found
 
     fun path -> isLink path || hasLink (directoryOf path)
-
-/// Whether the text of a project says that it has tests, whatever the properties are.
-let private isTestProject (text: string) : bool =
-    not (text.Contains("Condition", StringComparison.OrdinalIgnoreCase))
-    && FSharpAnalyzersStep.isTestProject text
-
-/// Whether a file belongs to a project with tests: the nearest directory above it with a project decides. All projects
-/// there must have tests, so that another one beside the real one changes nothing.
-let private testFiles (root: string) (hasLink: string -> bool) (files: string list) : string -> bool =
-    let projects =
-        files
-        |> List.filter (hasExtension ".csproj")
-        |> List.groupBy directoryOf
-        |> List.map (fun (directory, projects) ->
-            directory,
-            projects
-            |> List.forall (fun project ->
-                try
-                    not (hasLink project)
-                    && SarifInput.readOrdinary (Path.Combine(root, project))
-                       |> Result.exists isTestProject
-                with
-                | :? IOException
-                | :? UnauthorizedAccessException -> false))
-        |> dict
-
-    let rec isTest (directory: string) =
-        match projects.TryGetValue directory with
-        | true, found -> found
-        | false, _ -> directory <> "" && isTest (directoryOf directory)
-
-    directoryOf >> isTest
 
 /// The largest parts first: `if +5 (lines 7, 9), while +1 (line 5)`.
 let private describeParts (parts: (string * int * int) list) : string =
@@ -166,12 +135,35 @@ let private asNotes (why: string) (findings: Finding list) : Finding list =
             Message = $"{f.Message}; does not count, because {why}"
         })
 
+let private isAbove (limits: Limits) (unit: Unit) =
+    unit.Complexity > limits.Complexity
+    || unit.Nesting > limits.Nesting
+    || unit.Parameters > limits.Parameters
+    || unit.Length > limits.Length
+
+/// What tells a link apart: what is in the file that it leads to, when that is one of the repository.
+let private describeLink (root: string) (file: FileInfo) : string =
+    match file.ResolveLinkTarget true with
+    | null -> ""
+    | target ->
+        let path = Path.GetRelativePath(root, target.FullName).Replace('\\', '/')
+
+        if
+            Path.IsPathRooted path
+            || path = ".."
+            || path.StartsWith("../", StringComparison.Ordinal)
+        then
+            target.FullName
+        else
+            match SarifInput.readOrdinary target.FullName with
+            | Ok text -> $"{path} {Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes text))}"
+            | Error _ -> path
+
 /// The findings of a file. None for one that is gone. `stop` ends it when the time is up.
 let private judgeFile
     (stop: CancellationToken)
     (root: string)
     (hasLink: string -> bool)
-    (isTest: string -> bool)
     (limits: Limits)
     (path: string)
     : Finding list =
@@ -180,7 +172,7 @@ let private judgeFile
 
         if hasLink path then
             // The compiler follows it. Where it leads is part of what it is.
-            [ notMeasured path $"link {file.LinkTarget}" "it is a link, or in one" ]
+            [ notMeasured path $"link {describeLink root file}" "it is a link, or in one" ]
         elif not file.Exists || file.Length = 0L then
             []
         else
@@ -188,16 +180,15 @@ let private judgeFile
                 if file.Length > int64 maxFile then
                     Error $"it is larger than {maxFile / 1024 / 1024} MB"
                 else
-                    SarifInput.readOrdinary file.FullName |> Result.bind (measure stop)
+                    SarifInput.readOrdinary file.FullName
+                    |> Result.bind (measure stop (isAbove limits))
 
             let findings, isGenerated =
                 match measured with
                 | Ok measured -> measured.Units |> List.collect (judge limits path), measured.IsGenerated
                 | Error reason -> [ notMeasured path (hashOf file) reason ], false
 
-            if isTest path then
-                asNotes "its project has tests" findings
-            elif isGenerated || hasGeneratedName path then
+            if isGenerated || hasGeneratedName path then
                 asNotes "a tool wrote the file" findings
             else
                 findings
@@ -230,18 +221,18 @@ let run (repo: Git.Repo) (measures: Measures) (step: Step) : Async<StepResult> =
 
             let hasLink = linkFinder root
 
-            let isTest =
-                if measures.IncludeTests then
-                    fun _ -> false
-                else
-                    testFiles root hasLink files
+            let excluded = Globs.create measures.Exclude
 
             use timer = new CancellationTokenSource(step.Timeout)
             let found = List<Finding>()
 
             for path in files do
-                if hasExtension ".cs" path && not timer.IsCancellationRequested then
-                    found.AddRange(judgeFile timer.Token root hasLink isTest measures.Limits path)
+                if
+                    hasExtension ".cs" path
+                    && not (Globs.isMatch excluded path)
+                    && not timer.IsCancellationRequested
+                then
+                    found.AddRange(judgeFile timer.Token root hasLink measures.Limits path)
 
             let placed =
                 SarifInput.toResult

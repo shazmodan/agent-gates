@@ -155,6 +155,15 @@ let private initTests =
 
                 Expect.stringContains lines[0] "A.sln" "for what"
 
+                let excluded =
+                    (Expect.wantOk (Config.parse (File.ReadAllText(repo.FullPath "gate.json"))) "valid").Steps
+                    |> List.choose (fun step ->
+                        match step.Work with
+                        | Config.Builtin(Config.CSharpComplexity measures) -> Some measures.Exclude
+                        | _ -> None)
+
+                Expect.equal excluded [ [ "tests/**" ] ] "the tests are not measured"
+
             testCase "a tool that is missing or broken"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom [ "A.fsproj", fsharp; "A.fs", "" ]
