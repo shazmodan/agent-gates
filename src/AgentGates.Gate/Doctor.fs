@@ -148,6 +148,23 @@ let run
                 else
                     async.Return []
 
+            let usesStryker =
+                config.Steps
+                |> List.exists (fun step ->
+                    match step.Work with
+                    | Builtin(Stryker _) -> true
+                    | Builtin _
+                    | Command _ -> false)
+
+            let! stryker =
+                if usesStryker then
+                    async {
+                        let! state = find Tools.stryker
+                        return [ describe "Stryker" state ]
+                    }
+                else
+                    async.Return []
+
             return
                 general
                 @ [
@@ -162,6 +179,7 @@ let run
                     yield! analyzers
                     yield! floorplan
                     yield! fsmutate
+                    yield! stryker
 
                     for step in config.Steps do
                         match step.Work with

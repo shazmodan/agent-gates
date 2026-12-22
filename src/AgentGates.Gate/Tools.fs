@@ -62,6 +62,15 @@ let fsmutate =
         InstallOptions = ""
     }
 
+let stryker =
+    {
+        Command = "stryker"
+        Package = "dotnet-stryker"
+        // Its option --version is the version of the project.
+        Probe = "--help"
+        InstallOptions = ""
+    }
+
 /// Whether a tool can be used.
 type State =
     | Available

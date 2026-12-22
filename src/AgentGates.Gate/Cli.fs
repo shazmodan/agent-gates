@@ -173,6 +173,8 @@ type private Plan =
         Floorplan: string * string list
         /// The program and first arguments that run fsmutate.
         Fsmutate: string * string list
+        /// The program and first arguments that run Stryker.
+        Stryker: string * string list
         /// The text of the models of the base, by the id of the step that made them.
         Models: Dictionary<string, string>
     }
@@ -250,6 +252,11 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
             step.Threshold |> Option.defaultValue plan.Config.Policy.MutationScore
 
         FsmutateStep.run plan.Fsmutate plan.Root plan.BaseSha threshold mutation step
+    | Builtin(Builtin.Stryker mutation) ->
+        let threshold =
+            step.Threshold |> Option.defaultValue plan.Config.Policy.MutationScore
+
+        StrykerStep.run plan.Stryker plan.Root plan.Changes threshold mutation step
 
 /// Runs a step in the working tree of the base.
 let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<StepResult> =
@@ -360,6 +367,8 @@ type Host =
         Floorplan: string * string list
         /// The program and first arguments that run fsmutate.
         Fsmutate: string * string list
+        /// The program and first arguments that run Stryker.
+        Stryker: string * string list
     }
 
 /// Checks everything before a step runs.
@@ -435,6 +444,7 @@ let private makePlan (host: Host) (directory: string) (args: ParseResults<Argume
                                 Analyzers = host.Analyzers
                                 Floorplan = host.Floorplan
                                 Fsmutate = host.Fsmutate
+                                Stryker = host.Stryker
                                 Models = Dictionary()
                             })
     }
@@ -667,6 +677,7 @@ let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err
             Analyzers = FSharpAnalyzersStep.installed
             Floorplan = FloorplanStep.installed
             Fsmutate = FsmutateStep.installed
+            Stryker = StrykerStep.installed
         }
 
     runWith host directory cancel out err argv

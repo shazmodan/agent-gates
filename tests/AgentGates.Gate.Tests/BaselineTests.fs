@@ -544,6 +544,7 @@ let private host cacheDirectory : Cli.Host =
         Analyzers = FSharpAnalyzersStep.installed
         Floorplan = FloorplanStep.installed
         Fsmutate = FsmutateStep.installed
+        Stryker = StrykerStep.installed
     }
 
 let private gate directory (repo: FixtureRepo) args =

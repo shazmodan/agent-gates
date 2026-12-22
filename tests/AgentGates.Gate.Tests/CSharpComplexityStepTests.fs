@@ -280,6 +280,7 @@ let tests =
                                 Analyzers = FSharpAnalyzersStep.installed
                                 Floorplan = FloorplanStep.installed
                                 Fsmutate = FsmutateStep.installed
+                                Stryker = StrykerStep.installed
                             }
 
                         let code =

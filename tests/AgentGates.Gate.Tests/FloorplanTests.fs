@@ -41,6 +41,7 @@ let private withGate (work: (string -> FixtureRepo -> string list -> int * strin
                 Analyzers = FSharpAnalyzersStep.installed
                 Floorplan = Helper.command [ "floorplan"; mode; log ]
                 Fsmutate = FsmutateStep.installed
+                Stryker = StrykerStep.installed
             }
 
         let args = [ "--full"; "--since"; "HEAD"; "--format"; "agent" ] @ args
