@@ -43,11 +43,27 @@ let chooseSolution (files: string list) : Result<string, string> =
         let names = several |> List.truncate 10 |> String.concat ", "
         Error $"there is more than one to choose from ({names}); choose with --solution <path>"
 
-/// Looks at the files that git does not ignore.
-let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, string>> =
+/// The files that git does not ignore.
+let private filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
     async {
         let! tracked = Git.listFiles repo None
         let! untracked = Git.untrackedFiles repo
+
+        return
+            match tracked, untracked with
+            | Error e, _
+            | _, Error e -> Error(Git.describe e)
+            | Ok tracked, Ok untracked ->
+                // git still lists a file that was deleted.
+                tracked @ (untracked |> List.map _.Value)
+                |> List.filter (fun path -> File.Exists(Path.Combine(Git.repoRoot repo, path)))
+                |> Ok
+    }
+
+/// Looks at the files that git does not ignore.
+let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, string>> =
+    async {
+        let! files = filesOf repo
 
         let! tests =
             Git.filesContainingAnyCase repo None [ "Microsoft.NET.Test.Sdk"; "<IsTestProject>true" ]
@@ -56,17 +72,11 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
         let! main = Git.resolveCommit repo "main"
         let! master = Git.resolveCommit repo "master"
 
-        match tracked, untracked, tests, coverage with
-        | Error e, _, _, _
-        | _, Error e, _, _
-        | _, _, Error e, _
-        | _, _, _, Error e -> return Error(Git.describe e)
-        | Ok tracked, Ok untracked, Ok tests, Ok coverage ->
-            // git still lists a file that was deleted.
-            let files =
-                tracked @ (untracked |> List.map _.Value)
-                |> List.filter (fun path -> File.Exists(Path.Combine(Git.repoRoot repo, path)))
-
+        match files, tests, coverage with
+        | Error reason, _, _ -> return Error reason
+        | _, Error e, _
+        | _, _, Error e -> return Error(Git.describe e)
+        | Ok files, Ok tests, Ok coverage ->
             // `Directory.Packages.props` names a package without using it.
             let isUsed =
                 List.exists (fun (path: string) ->
@@ -211,6 +221,13 @@ let private writeConfig (root: string) (force: bool) (text: string) : Result<uni
         stream.Write(Encoding.UTF8.GetBytes text)
         Ok()
 
+/// Before anything else is done.
+let private refuseExisting (root: string) (force: bool) : Result<unit, string> =
+    if not force && File.Exists(Path.Combine(root, defaultName)) then
+        Error $"there is a {defaultName} already; --force replaces it"
+    else
+        Ok()
+
 /// Writes the files, and tells what to do next. `find` looks for a tool, and `findAnalyzers` for the directory of
 /// analyzers for F#.
 let runWith
@@ -224,9 +241,9 @@ let runWith
         let root = Git.repoRoot repo
 
         // Before looking for tools, which takes a moment.
-        if File.Exists(Path.Combine(root, defaultName)) && not force then
-            return Error $"there is a {defaultName} already; --force replaces it"
-        else
+        match refuseExisting root force with
+        | Error reason -> return Error reason
+        | Ok() ->
             match! detect repo solution with
             | Error reason -> return Error reason
             | Ok detected ->
@@ -306,7 +323,7 @@ let runWith
                                 yield! missing "floorplan-diff" floorplan
 
                                 if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
-                                    $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`."
+                                    $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`. Or run `dotnet gate init --force --fsharp-analyzers`, which does all of it."
 
                                 if not detected.HasTests then
                                     "There is no step for tests, because no project refers to Microsoft.NET.Test.Sdk."
@@ -315,6 +332,36 @@ let runWith
 
                                 $"Look at {defaultName} and commit it. The gate reports a change of it until it is on the main branch (`dotnet gate explain GATE003`)."
                             ])
+    }
+
+/// The same, and installs the analyzers for F# first. When anything fails, nothing is changed.
+let runWithAnalyzers
+    (host: AnalyzerSetup.Host)
+    (repo: Git.Repo)
+    (solution: string option)
+    (force: bool)
+    : Async<Result<string list, string>> =
+    async {
+        let root = Git.repoRoot repo
+
+        match refuseExisting root force with
+        | Error reason -> return Error reason
+        | Ok() ->
+            let! detected = detect repo solution
+            let! files = filesOf repo
+
+            match detected, files with
+            | Error reason, _
+            | _, Error reason -> return Error reason
+            | Ok detected, Ok files ->
+                return!
+                    AnalyzerSetup.run host root files detected.Solution (fun path installed ->
+                        async {
+                            let! written =
+                                runWith (fun _ -> async.Return(Some path)) host.Find repo solution force
+
+                            return written |> Result.map (fun lines -> installed @ lines)
+                        })
     }
 
 /// Writes the files, with the analyzers for F# that are in the packages of the user.

@@ -126,7 +126,8 @@ let isTestProject (text: string) : bool =
 let private hasExtension (extension: string) (path: string) =
     path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
-let private runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) =
+/// Runs a program of .NET at the top of the repository, without build servers that stay.
+let runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) =
     let spec = Process.spec executable args root
 
     Process.run
@@ -140,7 +141,7 @@ let private runDotnet root (timeout: TimeSpan) (executable: string) (args: strin
         }
 
 /// The F# projects of the solution, as full paths. Without a solution, what `dotnet build` would find.
-let private findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
+let findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
     let list (args: string list) (directory: string) =
         async {
             match! runDotnet root (TimeSpan.FromMinutes 2.0) "dotnet" ([ "sln" ] @ args @ [ "list" ]) with

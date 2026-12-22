@@ -21,12 +21,15 @@ type OutputFormat =
 type InitArguments =
     | Solution of path: string
     | Force
+    | [<CustomCommandLine "--fsharp-analyzers">] Fsharp_Analyzers
 
     interface IArgParserTemplate with
         member this.Usage =
             match this with
             | Solution _ -> "solution or project to build, from the top of the repository."
             | Force -> "replace a gate.json that is there."
+            | Fsharp_Analyzers ->
+                $"install the tool fsharp-analyzers {AnalyzerSetup.toolVersion}, add {FSharpAnalyzersStep.package} {AnalyzerSetup.packageVersion} to an F# project, and write the step for them."
 
 /// Command-line arguments.
 type Arguments =
@@ -549,8 +552,13 @@ let private runCommand (host: Host) directory (out: TextWriter) (args: ParseResu
 
                             0)
                 | None, Some options ->
-                    let! lines =
-                        Init.run (Tools.find root) repo (options.TryGetResult Solution) (options.Contains Force)
+                    let init =
+                        if options.Contains Fsharp_Analyzers then
+                            Init.runWithAnalyzers (AnalyzerSetup.hostFor root)
+                        else
+                            Init.run (Tools.find root)
+
+                    let! lines = init repo (options.TryGetResult Solution) (options.Contains Force)
 
                     return
                         lines

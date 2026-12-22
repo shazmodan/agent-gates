@@ -7,7 +7,7 @@
 | Command | What it does |
 |---|---|
 | `dotnet gate` | Run the steps of the mode `fast`. `--full` runs those of `full`. |
-| `dotnet gate init` | Write a first `gate.json`. `--force` replaces one, `--solution <path>` chooses between several solutions. Steps whose tool is not installed are left out, and the output says how to install it. |
+| `dotnet gate init` | Write a first `gate.json`. `--force` replaces one, `--solution <path>` chooses between several solutions. Steps whose tool is not installed are left out, and the output says how to install it. `--fsharp-analyzers` installs the [analyzers for F#](#analyzers-for-f). |
 | `dotnet gate explain <rule>` | Print the text about a rule: one of the gate, one of change-guard, or one that a tool described in the last run. |
 | `dotnet gate doctor` | Look for what keeps the gate from working. Ends with 2 when there is a problem. |
 
@@ -103,6 +103,14 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
   "dependsOn": ["build"]
 }
 ```
+
+`dotnet gate init --fsharp-analyzers` sets all of this up:
+
+- It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.1.1 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
+- It uses the first project of the solution without tests, the nearest to the top. All F# projects are analyzed, also without the package.
+- It needs the sources of packages of the repository. When anything fails, it puts all files back as they were.
+
+To do it yourself:
 
 - Put the tool in the tool manifest (`dotnet tool install fsharp-analyzers`), and the package in a project with `PrivateAssets="all"`, so that `dotnet restore` gets it. The version in `analyzers` has to be the same.
 - Findings of FCC001 to FCC004 have a measured value. A function that was above the limit already is only a regression when its value got worse.
