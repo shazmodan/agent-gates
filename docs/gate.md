@@ -14,7 +14,7 @@
 | Option | Meaning |
 |---|---|
 | `--fast`, `--full` | The mode (default `--fast`). |
-| `--since <ref>` | The base: its merge-base with `HEAD` is used (default: `since` in `gate.json`, or `main`). |
+| `--since <ref>` | The base: its merge-base with `HEAD` is used (default: `since` in `gate.json`, or `main`). `--since HEAD` checks only what is not committed. In a repository without a remote, the gate stops when `main` is the commit of `HEAD` and `--since` was not given, because commits on `main` would not be checked. |
 | `--format text\|agent\|sarif\|markdown` | The report (default `text`). `agent` is compact JSON. |
 | `--output <path>` | Write the report to a file instead of the standard output. |
 | `--only <step>` | Run one step, in any mode; repeatable. What it depends on is not run. |

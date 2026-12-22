@@ -37,11 +37,14 @@ For F#, install `fantomas` before `dotnet gate init`. Look at `gate.json`, and c
 
 ```
 dotnet gate                              # fast: build, format and change-guard, while you work
+dotnet gate --since HEAD                 # only what is not committed yet
 dotnet gate --full                       # also tests, coverage of changed lines and vulnerable packages
 dotnet gate --full --since origin/main   # in CI
 dotnet gate explain CG001                # what a rule is about, and how to fix it
 dotnet gate doctor                       # why does it not work?
 ```
+
+In a repository without a remote, `dotnet gate` stops with `'main' is the same commit as HEAD` until your branch has a commit of its own. Commit on a branch first, or use `--since HEAD`.
 
 ```
 FAIL (fast, base 4f2a91c; compared with the base)
