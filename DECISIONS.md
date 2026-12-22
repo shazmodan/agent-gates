@@ -1,5 +1,16 @@
 # Decisions
 
+## ADR-032 — Releases are published by a workflow that the owner approves (2026-12-22)
+Context: packages were only tagged, and the shared workflow (§6.3) says that tags trigger nothing beyond CI and that publishing stays manual. The owner asked for a pipeline on 2026-12-22, as in fsharp-cognitive-complexity (ADR-014 there).
+Decision:
+- `.github/workflows/publish.yml` runs on the version tags of the four packages: tests on Windows and Linux, the package of the tag, the push to nuget.org, a GitHub release. The start of the tag chooses the package. Setup and use are in `docs/publishing.md`.
+- Trusted Publishing instead of an API key. Only the publish job can request the token, and it runs no code of the repository. The environment `nuget` needs the approval of the owner and accepts only these tags; a tag ruleset lets only administrators create, change or delete them.
+- The publish job gets the artifact by the ID that the build job reported and compares the file name, and the ID and version in the `.nuspec`, with the tag. It pushes that one file, and a version that exists already fails the run.
+- Runs are kept apart for each tag, not in one group: GitHub cancels a waiting run when a newer one of its group comes, and a run waits as long as it takes to approve it.
+- Agents still publish nothing: they push no version tag unless the owner asks for that release, and never approve a run.
+- The first versions are 0.1.1: the commits of the 0.1.0 tags have no workflow, and a public tag is not moved.
+Deviation from plan: yes (00 §6.3: a tag starts a release here; the rest of the shared file holds).
+
 ## ADR-031 — One git process reads the files of commits (2026-12-21)
 Context: change-guard started `git cat-file blob` for every file of a commit, which took most of the time of a run on Windows.
 Decision:

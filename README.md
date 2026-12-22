@@ -27,8 +27,8 @@ Then, in the repository that you want to check:
 
 ```
 dotnet new tool-manifest
-dotnet tool install AgentGates.Gate --prerelease --add-source <path to agent-gates>/artifacts/packages
-dotnet tool install AgentGates.ChangeGuard --prerelease --add-source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.Gate --prerelease --source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.ChangeGuard --prerelease --source <path to agent-gates>/artifacts/packages
 dotnet gate init
 ```
 
@@ -64,7 +64,7 @@ The package is not on nuget.org yet. Build it and install it from the directory:
 ```
 dotnet pack src/AgentGates.FsMutate -c Release -o artifacts/packages
 dotnet new tool-manifest
-dotnet tool install AgentGates.FsMutate --prerelease --add-source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.FsMutate --prerelease --source <path to agent-gates>/artifacts/packages
 ```
 
 Then, in the repository that you want to check:
@@ -92,7 +92,7 @@ The package is not on nuget.org yet. Build it and install it from the directory:
 ```
 dotnet pack src/AgentGates.ChangeGuard -c Release -o artifacts/packages
 dotnet new tool-manifest
-dotnet tool install AgentGates.ChangeGuard --prerelease --add-source <path to agent-gates>/artifacts/packages
+dotnet tool install AgentGates.ChangeGuard --prerelease --source <path to agent-gates>/artifacts/packages
 ```
 
 Run the last two in the repository that you want to check. It needs git and the .NET 8 or 10 runtime.
@@ -239,4 +239,4 @@ The change as a whole is checked too: `--scope` says where it is expected (CG050
 
 Shared library: `AgentGates.Core`.
 
-See `docs/plan.md` for the plan. Licensed under MIT.
+How releases are made is in [docs/publishing.md](docs/publishing.md). See `docs/plan.md` for the plan. Licensed under MIT.
