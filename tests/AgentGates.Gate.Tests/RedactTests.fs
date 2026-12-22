@@ -51,6 +51,12 @@ let tests =
                     "a bearer", "bearer-value-1", "***"
                     "a signature", "signature-value-1", "***"
                     "a password in an address", "get https://user:pass-1@example.org/feed", "get ***"
+                    "a password in an address of a file",
+                    "get https://me:other@example.net/x",
+                    "get https://***@example.net/x"
+                    "a token in an address of a file",
+                    "get https://token@example.net/x",
+                    "get https://***@example.net/x"
                     "an address without one", "get https://example.org/feed", "get https://example.org/feed"
                 ] do
                 testCase name <| fun () -> Expect.equal (redact text) expected name

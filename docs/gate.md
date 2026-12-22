@@ -7,7 +7,7 @@
 | Command | What it does |
 |---|---|
 | `dotnet gate` | Run the steps of the mode `fast`. `--full` runs those of `full`. |
-| `dotnet gate init` | Write a first `gate.json`. `--force` replaces one, `--solution <path>` chooses between several solutions. Steps whose tool is not installed are left out, and the output says how to install it. |
+| `dotnet gate init` | Write a first `gate.json`. `--force` replaces one, `--solution <path>` chooses between several solutions. Steps whose tool is not installed are left out, and the output says how to install it. `--fsharp-analyzers` installs the [analyzers for F#](#analyzers-for-f). |
 | `dotnet gate explain <rule>` | Print the text about a rule: one of the gate, one of change-guard, or one that a tool described in the last run. |
 | `dotnet gate doctor` | Look for what keeps the gate from working. Ends with 2 when there is a problem. |
 
@@ -104,12 +104,22 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 }
 ```
 
+`dotnet gate init --fsharp-analyzers` sets all of this up:
+
+- It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.1.1 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
+- It uses the first project of the solution without tests, the nearest to the top. The analyzers look at the other F# projects without tests too.
+- Packages come from the sources that the repository has set (`dotnet nuget list source`), and it prints them. Look at them first in a repository that you do not trust: a source can have another package under the same name.
+- With a tool manifest or a package that is there already, it restores all tools of the manifest, or the project.
+- When anything fails, it puts all files back as they were. It refuses to go on when central package versions are in a file outside of the repository.
+
+To do it yourself:
+
 - Put the tool in the tool manifest (`dotnet tool install fsharp-analyzers`), and the package in a project with `PrivateAssets="all"`, so that `dotnet restore` gets it. The version in `analyzers` has to be the same.
 - Findings of FCC001 to FCC004 have a measured value. A function that was above the limit already is only a regression when its value got worse.
 - Two functions with the same name in a file, for example in two modules, are compared by their values only: when one gets better and the other gets as bad as that one was, nothing is reported.
 - The step fails when an analyzer crashes, and when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
 - A project with tests is one that refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`, in the project file itself.
-- A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). Nothing reports a comment that silences an analyzer (`// fsharpanalyzer: ignore-line`).
+- A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). A new comment that silences an analyzer (`// fsharpanalyzer: ignore-line`) is reported by change-guard ([CG001](rules/CG001.md)).
 
 ### Architecture with Floorplan
 

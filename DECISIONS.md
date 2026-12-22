@@ -1,5 +1,25 @@
 # Decisions
 
+## ADR-034 — Comments that silence F# analyzers are CG001 (2026-12-22)
+Context: `// fsharpanalyzer: ignore-line FCC001` silences an analyzer (ADR-023), and nothing reported it.
+Decision:
+- They are new suppressions like `#nowarn`: one occurrence for each command and code, so that moved ones are not new, and another command for the same code is.
+- The reader does what the SDK of the analyzers does (0.43.1, module `Ignore`), also where that is unexpected: it looks at the whole line of a `//` comment, also at a string in it, tries the commands in a fixed order, and looks lines up in a text where a lone `\r` ends one, which is not so for the compiler. A stray `\r` could silence a whole file unseen otherwise. All forms were compared with the real tool.
+- A region counts when it has an end. These comments are therefore also reported on a line that did not change, as CG014 is: the end, or a `\r`, can be added somewhere else. Not when the old version of the file could not be read completely.
+- Accepted: a suppression that is removed in one place and added in another with the same code is not new, as for every rule. Neither is a region whose end moves down.
+Deviation from plan: yes (plan 01 names only `#pragma` and `#nowarn` for CG001).
+
+## ADR-033 — `gate init` can install the analyzers for F# (2026-12-22)
+Context: the step `fsharp-analyzers` needs a tool, a package in a project and a path with the version of the package. Doing that by hand took four steps, and a wrong combination of versions finds nothing.
+Decision:
+- `dotnet gate init --fsharp-analyzers` does all of it. Without the option `gate init` installs nothing, as before.
+- The versions of the tool and the package are constants of the gate, because analyzers only load in a tool with the same version of their SDK. Another version in the repository is refused, not changed. A new release of the analyzers therefore needs a new release of the gate.
+- `dotnet add package` and `dotnet tool install` change the files, not the gate: they know central package versions and set `PrivateAssets`. The names and versions are constants.
+- The package sources are those of the repository, and are printed: private feeds and mirrors have to work, and a person who runs the gate already runs code of the repository.
+- `gate init` without the option now uses the version of the package that a project names, and not the newest one that is on the computer.
+- The files that can change are read first, and put back when anything fails or the command is cancelled. Links are refused. The printed address of a source keeps its path, which some feeds need to be told apart. A lock file with a name of its own (`NuGetLockFilePath`) is not put back. A process that is killed can still leave the tool or the package behind.
+Deviation from plan: yes (plan 05 has no option that installs).
+
 ## ADR-032 — Releases are published by a workflow that the owner approves (2026-12-22)
 Context: packages were only tagged, and the shared workflow (§6.3) says that tags trigger nothing beyond CI and that publishing stays manual. The owner asked for a pipeline on 2026-12-22, as in fsharp-cognitive-complexity (ADR-014 there).
 Decision:
@@ -150,7 +170,7 @@ Decision:
 - A project has tests when its file refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`. A change can do that to a project to hide it; a person sees it in the diff.
 - `fcc.json` is one of the files of GATE003: it has the limits.
 - The tests use a program that stands in for the tool, with its exit codes and SARIF. The real one was run by hand on 2026-12-21: a function from 9 to 14 was one regression "was 9 on the base". A test with it needs the package on nuget.org.
-Consequences: a comment `// fsharpanalyzer: ignore-line` silences an analyzer, and nothing reports it yet (follow-up for change-guard). Deviation from plan: yes (one run for all projects; the stand-in).
+Consequences: a comment `// fsharpanalyzer: ignore-line` silences an analyzer; change-guard reports it since ADR-034. Deviation from plan: yes (one run for all projects; the stand-in).
 
 ## ADR-022 — Agents and the gate on itself (2026-12-21)
 Context: plan 05 M6. The hooks of Claude Code were read at https://code.claude.com/docs/en/hooks on 2026-12-21.

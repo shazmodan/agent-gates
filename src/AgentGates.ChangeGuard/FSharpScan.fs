@@ -6,6 +6,7 @@ module AgentGates.ChangeGuard.FSharpScan
 open System
 open System.Collections.Generic
 open System.Text
+open System.Text.RegularExpressions
 open System.Threading
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Syntax
@@ -194,6 +195,64 @@ let private nowarnCodes (directive: string) : string list =
     |> function
         | [] -> [ "(no code)" ]
         | codes -> codes
+
+/// What a comment tells F# analyzers to ignore.
+type private Ignoring =
+    /// One text for each code: the command and the code.
+    | Codes of string list
+    /// The same, but only when the region has an end.
+    | RegionStart of string list
+    | RegionEnd
+
+/// The commands of the SDK of the analyzers (0.43), with its white space and case, in the order in which it looks for
+/// them anywhere in a line.
+let private ignoreCommands =
+    [ "ignore-line-next"; "ignore-line"; "ignore-file"; "ignore-region-start" ]
+    |> List.map (fun command ->
+        command,
+        Regex($@"fsharpanalyzer:\s{command}\s(.*)", RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking))
+
+let private ignoreRegionEnd =
+    Regex(@"fsharpanalyzer:\signore-region-end", RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking)
+
+let private ignorePrefix = "fsharpanalyzer: "
+
+/// Whether an occurrence is a comment that silences F# analyzers.
+let isAnalyzerComment (o: Occurrence) : bool =
+    o.RuleId = "CG001"
+    && o.Snippet.StartsWith(ignorePrefix, StringComparison.Ordinal)
+
+let private ignoringOf (line: string) : Ignoring option =
+    let codes (command: string) (text: string) =
+        text.Split(',', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
+        |> Seq.distinct
+        |> Seq.map (fun code -> $"{ignorePrefix}{command} {code}")
+        |> List.ofSeq
+
+    ignoreCommands
+    |> List.tryPick (fun (command, pattern) ->
+        let found = pattern.Match line
+
+        if not found.Success then
+            None
+        elif command = "ignore-region-start" then
+            Some(RegionStart(codes command found.Groups[1].Value))
+        else
+            Some(Codes(codes command found.Groups[1].Value)))
+    |> Option.orElseWith (fun () ->
+        if ignoreRegionEnd.IsMatch line then
+            Some RegionEnd
+        else
+            None)
+
+/// The lines of a text as the SDK looks them up. A lone '\r' ends one here, but not for the compiler, whose line
+/// numbers it uses, so it can take another line for that of a comment.
+let private linesOfSdk (text: string) : string array =
+    use reader = new IO.StringReader(text)
+
+    Seq.initInfinite (fun _ -> reader.ReadLine())
+    |> Seq.takeWhile (isNull >> not)
+    |> Array.ofSeq
 
 // ---- Tests ----
 
@@ -1562,6 +1621,18 @@ let private scanTree
 
     let intern = interner ()
 
+    let suppression start last (what: string) =
+        let snippet = intern (prefix maxSnippet what)
+
+        {
+            RuleId = "CG001"
+            Location = locate path starts start last
+            Snippet = snippet
+            EnclosingSymbol = ""
+            CountOnly = false
+            Message = intern ("new suppression: " + truncate maxExcerpt snippet)
+        }
+
     let directives =
         [
             for directive in trivia.WarnDirectives do
@@ -1572,17 +1643,31 @@ let private scanTree
 
                     // One occurrence per code, so that editing a list reports only the added codes.
                     for code in nowarnCodes (slice start last) do
-                        let snippet = intern ("#nowarn " + prefix maxSnippet code)
-
-                        {
-                            RuleId = "CG001"
-                            Location = locate path starts start last
-                            Snippet = snippet
-                            EnclosingSymbol = ""
-                            CountOnly = false
-                            Message = intern ("new suppression: " + truncate maxExcerpt snippet)
-                        }
+                        suppression start last ("#nowarn " + code)
         ]
+
+    // Comments that silence analyzers, with the place where they start.
+    let ignoring =
+        let lines = lazy (linesOfSdk text)
+        let found = List<Occurrence>()
+        let regions = Stack<Occurrence list>()
+
+        for comment in trivia.CodeComments do
+            match comment with
+            | CommentTrivia.BlockComment _ -> ()
+            | CommentTrivia.LineComment range ->
+                let report = List.map (suppression (offset range.Start) (offset range.End))
+
+                match Array.tryItem (range.StartLine - 1) lines.Value |> Option.bind ignoringOf with
+                | None -> ()
+                | Some(Codes codes) -> found.AddRange(report codes)
+                | Some(RegionStart codes) -> regions.Push(report codes)
+                | Some RegionEnd ->
+                    match regions.TryPop() with
+                    | true, region -> found.AddRange region
+                    | false, _ -> ()
+
+        List.ofSeq found
 
     let contents = walk cancellation file roots (fun a b -> slice (offset a) (offset b))
 
@@ -1637,7 +1722,7 @@ let private scanTree
                 }
         ]
 
-    merge directives occurrences
+    merge (directives @ ignoring) occurrences
 
 /// One checker serves all scans: it holds no state that matters for parsing without a cache.
 let private checker = lazy (FSharpChecker.Create())

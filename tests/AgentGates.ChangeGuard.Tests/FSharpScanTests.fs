@@ -50,6 +50,52 @@ let countTests =
                     "text in a comment or string is ignored", "// #nowarn \"1\"\nlet s = \"\n#nowarn 1\n\"", 0
                     "in an inactive branch", "#if FOO\n#nowarn \"40\"\n#endif", 1
                     "a space after # makes it no directive, also for the compiler", "# nowarn \"40\"", 0
+                    // What the SDK of F# analyzers accepts.
+                    "an ignored line", "let a = 1 // fsharpanalyzer: ignore-line FCC001", 1
+                    "an ignored next line", "// fsharpanalyzer: ignore-line-next FCC001\nlet a = 1", 1
+                    "an ignored file", "// fsharpanalyzer: ignore-file FCC001", 1
+                    "an ignored region",
+                    "// fsharpanalyzer: ignore-region-start FCC001\nlet a = 1\n// fsharpanalyzer: ignore-region-end",
+                    1
+                    "one occurrence per ignored code", "// fsharpanalyzer: ignore-file FCC001, FCC002,FCC001,", 2
+                    "after other text in the comment", "//see #12 fsharpanalyzer: ignore-line FCC001", 1
+                    "in a string before a comment, which ignores too",
+                    "let a = \"fsharpanalyzer: ignore-line FCC001\" // why",
+                    1
+                    "in an inactive branch, ignored", "#if FOO\n// fsharpanalyzer: ignore-file FCC001\n#endif", 1
+                    // The compiler does not end a line at a lone \r, but the SDK looks lines up in a text that does.
+                    "the line that the SDK takes for that of the comment",
+                    "let s = \"\r\"\nlet a = \"fsharpanalyzer: ignore-file FCC001,\"\n// why",
+                    // The quote is a code for the SDK.
+                    2
+                    "the same after more of them, in block comments",
+                    "(* \rx\r *)\n(* fsharpanalyzer: ignore-file FCC001, *)\nlet b = 1\n// why",
+                    2
+                    "a region without an end, which ignores nothing", "// fsharpanalyzer: ignore-region-start FCC001", 0
+                    "an end without a start", "// fsharpanalyzer: ignore-region-end", 0
+                    "regions in each other",
+                    lines
+                        [
+                            "// fsharpanalyzer: ignore-region-start FCC001"
+                            "// fsharpanalyzer: ignore-region-start FCC002"
+                            "// fsharpanalyzer: ignore-region-end"
+                        ],
+                    1
+                    "an ignore comment that the analyzers do not take",
+                    lines
+                        [
+                            "// fsharpanalyzer: ignore-line"
+                            "// fsharpanalyzer:ignore-line FCC001"
+                            "// fsharpanalyzer:  ignore-line FCC001"
+                            "// FSharpAnalyzer: ignore-line FCC001"
+                            "// fsharpanalyzer: ignore-lines FCC001"
+                            "(* fsharpanalyzer: ignore-line FCC001 *)"
+                            "let a = \"fsharpanalyzer: ignore-line FCC001\""
+                            "let b = \"\"\""
+                            "// fsharpanalyzer: ignore-line FCC001"
+                            "\"\"\""
+                        ],
+                    0
                 ]
             counts
                 "CG002"
@@ -404,6 +450,22 @@ let detailTests =
 
                 for source in [ "#nowarn 25"; "#nowarn FS0025"; "#nowarn   \"FS25\"" ] do
                     Expect.equal (snippets source) expected source
+
+            testCase "of several commands in a line, the one that the SDK takes"
+            <| fun () ->
+                let snippets source =
+                    scanFor "CG001" source |> List.map (fun o -> o.Snippet)
+
+                for source, expected in
+                    [
+                        "// fsharpanalyzer: ignore-file A,B fsharpanalyzer: ignore-line C",
+                        "fsharpanalyzer: ignore-line C"
+                        "// fsharpanalyzer: ignore-line A fsharpanalyzer: ignore-line-next B",
+                        "fsharpanalyzer: ignore-line-next B"
+                        "// fsharpanalyzer: ignore-line A fsharpanalyzer: ignore-file B",
+                        "fsharpanalyzer: ignore-line A fsharpanalyzer: ignore-file B"
+                    ] do
+                    Expect.equal (snippets source) [ expected ] source
 
             testCase "enclosing symbols: namespace, module, type, member and binding"
             <| fun () ->

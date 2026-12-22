@@ -168,6 +168,7 @@ let private refusedByTool =
         "an id that is a device", steps "{ \"id\": \"com1\", \"builtin\": \"build\" }", [ "com1" ]
         "a solution outside of the repository", withTop "\"solution\": \"../a.sln\"", [ "solution" ]
         "a solution like an option", withTop "\"solution\": \"-a.sln\"", [ "solution" ]
+        "a solution like a response file", withTop "\"solution\": \"@a.sln\"", [ "solution" ]
         "a base like an option", withTop "\"since\": \"--output=x\"", [ "since" ]
         "a property that is there twice", withTop "\"since\": \"a\", \"since\": \"b\"", [ "'since'" ]
         "analyzers outside of the repository", analyzers "../x", [ "../x"; "steps[0].analyzers[0]" ]

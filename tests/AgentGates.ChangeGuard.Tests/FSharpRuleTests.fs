@@ -130,6 +130,55 @@ let fileTests =
 
                     Expect.equal (summary found) [ "CG001", 3 ] "the directive"
 
+            testCase "a comment that silences an analyzer: new, moved and widened"
+            <| fun () ->
+                let ignoring what =
+                    $"module Demo\n\nlet a = 1 // fsharpanalyzer: {what}\nlet b = 2\n"
+
+                let change (before: string) (after: string) =
+                    RuleMatrix.change "src/A.fs" before after |> summary
+
+                let line = ignoring "ignore-line FCC001"
+                Expect.equal (change "module Demo\n" line) [ "CG001", 3 ] "new"
+                Expect.equal (change line ("module Demo\n\nlet c = 3\n" + line.Substring 13)) [] "moved"
+                Expect.equal (change line (ignoring "ignore-file FCC001")) [ "CG001", 3 ] "for the whole file"
+                Expect.equal (change line (ignoring "ignore-line FCC001, FCC002")) [ "CG001", 3 ] "one more code"
+                Expect.equal (change line "module Demo\n\nlet a = 1\nlet b = 2\n") [] "removed"
+
+                let start =
+                    "module Demo\n\n// fsharpanalyzer: ignore-region-start FCC001\nlet a = 1\n"
+
+                Expect.equal
+                    (change start (start + "// fsharpanalyzer: ignore-region-end\n"))
+                    [ "CG001", 3 ]
+                    "the end makes the region"
+
+                let text returns =
+                    $"module Demo\n\nlet s = \"{returns}\"\nlet a = \"fsharpanalyzer: ignore-file FCC001,\"\n// why\n"
+
+                Expect.contains (change (text "") (text "\r")) ("CG001", 5) "a lone \\r above it activates it"
+
+                Expect.equal
+                    (RuleMatrix.change
+                        "src/A.fsi"
+                        "module Demo\n"
+                        "module Demo\n\n// fsharpanalyzer: ignore-file FCC001\n"
+                     |> summary)
+                    [ "CG001", 3 ]
+                    "in a signature file"
+
+            testCase "an old suppression is not new because the old file could not be read"
+            <| fun () ->
+                for suppression in [ "#nowarn \"40\""; "// fsharpanalyzer: ignore-file FCC001" ] do
+                    let text last =
+                        $"module Demo\n\n{suppression}\nlet a = 1\n{last}\n"
+
+                    let found =
+                        RuleMatrix.change "src/A.fs" (text "let b = (((") (text "let b = 2")
+                        |> List.filter (fun f -> f.RuleId = "CG001")
+
+                    Expect.isEmpty found suppression
+
             testCase "moving an exception out of a test project is reported"
             <| fun () ->
                 use repo = FixtureRepo.Create()
