@@ -230,6 +230,7 @@ let private stepTests =
                         "more lines for the compiler than for git", "/*" + String.replicate 100 "\u2028" + "*/\n"
                         "a next line", "// a\u0085// b\n"
                         "a carriage return", "// a\r// b\n"
+                        "a carriage return that a character nobody sees keeps from its line feed", "/*\r\u00ad\n*/\n"
                         "a directive after a mark that is no space", "\ufeff#line 5000\n"
                         "a directive after a control character", "\u001a # \u001a line 5000\n"
                         "a directive with a character in it that nobody sees", "#li\u200bne 5000\n"

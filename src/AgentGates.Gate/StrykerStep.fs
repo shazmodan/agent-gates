@@ -139,10 +139,13 @@ let private codeAt (lines: string array) (place: Place) : string option =
 let private quote (code: string) =
     Text.shorten 100 (Text.normalizeWhitespace (code.Substring(0, min maxCode code.Length)))
 
-/// What makes the line numbers of the compiler, and so of Stryker, other ones than those of git: a directive that sets
-/// them, and what ends a line only for the compiler. A directive is also seen where it is none, such as in a string.
+/// The line numbers of the compiler, and so of Stryker, are other ones than those of git after what ends a line only for
+/// the compiler, and after a directive that sets them. That is also seen where it is none, such as in a string.
 let private otherLines =
-    Regex(@"#[\s\u001A]*line\b|\r(?!\n)|[\u0085\u2028\u2029]", RegexOptions.CultureInvariant)
+    Regex(@"\r(?!\n)|[\u0085\u2028\u2029]", RegexOptions.CultureInvariant)
+
+let private lineDirective =
+    Regex(@"#[\s\u001A]*line\b", RegexOptions.CultureInvariant)
 
 let private lineEnd =
     Regex(@"\r\n|[\r\n\u0085\u2028\u2029]", RegexOptions.CultureInvariant)
@@ -150,7 +153,8 @@ let private lineEnd =
 let private directive =
     Regex(@"^[\s\u001A]*#[\s\u001A]*(if|elif|else|endif)\b", RegexOptions.CultureInvariant)
 
-/// Without the characters that nobody sees, which the compiler allows in a name and before a directive.
+/// Without the characters that nobody sees, which can be before a directive. Not for looking at the ends of lines: two
+/// that such a character keeps apart would become one.
 let private withoutFormatting (text: string) : string =
     let isFormatting (c: char) =
         c > '\127' && Char.GetUnicodeCategory c = Globalization.UnicodeCategory.Format
@@ -229,9 +233,9 @@ let private notLookedAt path line message : Finding =
 /// notes about added code that has no mutants because it depends on a symbol.
 let private judgeFile (added: Classify.AddedLines) (path: string) (file: JsonElement) =
     let source = file.GetProperty("source").GetString()
-    let visible = withoutFormatting source
     // The numbers cannot be compared with those of the change then, so everything in the file counts.
-    let isShifted = otherLines.IsMatch visible
+    let isShifted =
+        otherLines.IsMatch source || lineDirective.IsMatch(withoutFormatting source)
 
     let isGenuine =
         not (source.Contains(coveredBlock, StringComparison.OrdinalIgnoreCase))
@@ -284,7 +288,7 @@ let private judgeFile (added: Classify.AddedLines) (path: string) (file: JsonEle
                     outcome, Some(finding rule Severity.Warning (Some path) line column message)
         ]
 
-    let visibleLines = lineEnd.Split visible
+    let visibleLines = lineEnd.Split source |> Array.map withoutFormatting
 
     let isCode (line: int) =
         let text = visibleLines[line - 1].Trim()

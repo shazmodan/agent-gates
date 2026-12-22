@@ -214,7 +214,7 @@ The step `stryker` does the same for a C# project, with [Stryker.NET](https://st
 - Only `gate.json` decides. The gate writes the configuration of Stryker itself, and does not use a `stryker-config.json` of the repository.
 - Code that a comment (`// Stryker disable`) or `ExcludeFromCodeCoverage` hides counts as not noticed ([STK004](gate-rules/STK004.md)).
 - Changed files that the project gets from another directory count too. Nothing runs when only C# files in the directories of `tests` changed, and no file that builds a project did.
-- Code that Stryker does not look at does not fail the gate, but the report names it under "left out": a changed file that is not in its report, such as one that says that a tool wrote it, and new code in a branch of an `#if` where it tested nothing.
+- Code that Stryker does not look at does not fail the gate, but the report names it under "left out": a changed file in the directory of the project that is not in its report, one in another directory only when it says that a tool wrote it, and new code in a branch of an `#if` where it tested nothing.
 - The step fails when there is a `global.json` or `dotnet-tools.json` between the top of the repository and the project, because that could choose another Stryker, and only a change of those at the top is [GATE003](gate-rules/GATE003.md).
 - Stryker puts a changed assembly into the output of the test project, and the old one back at the end. When it is stopped, for example by `timeoutSeconds`, build the tests again with `--no-incremental`.
 
