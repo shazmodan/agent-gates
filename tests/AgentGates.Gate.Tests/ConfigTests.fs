@@ -34,6 +34,9 @@ let private withTop (text: string) = $"{{ {text}, \"steps\": [ {build} ] }}"
 let private command (more: string) =
     steps $"{{ \"id\": \"a\", \"command\": \"x\"{more} }}"
 
+let private stryker (more: string) =
+    steps $"{{ \"id\": \"a\", \"builtin\": \"stryker\", {more} }}"
+
 let private mutation (more: string) =
     steps $"{{ \"id\": \"a\", \"builtin\": \"fsmutate\", {more} }}"
 
@@ -146,6 +149,19 @@ let private refusedByBoth =
         "analyzers for fsmutate",
         mutation "\"project\": \"a.fsproj\", \"tests\": [\"t.fsproj\"], \"analyzers\": [\"a\"]",
         [ "steps[0].analyzers" ]
+        "stryker without tests", stryker "\"project\": \"a.csproj\"", [ "'tests' is missing" ]
+        "stryker on an F# project",
+        stryker "\"project\": \"a.fsproj\", \"tests\": [\"t.csproj\"]",
+        [ "steps[0].project"; "a.fsproj" ]
+        "fsmutate on a C# project",
+        mutation "\"project\": \"a.csproj\", \"tests\": [\"t.fsproj\"]",
+        [ "steps[0].project"; "a.csproj" ]
+        "stryker in the mode fast",
+        stryker "\"project\": \"a.csproj\", \"tests\": [\"t.csproj\"], \"modes\": [\"fast\"]",
+        [ "steps[0].modes" ]
+        "arguments for stryker",
+        stryker "\"project\": \"a.csproj\", \"tests\": [\"t.csproj\"], \"args\": [\"--break-at\", \"0\"]",
+        [ "steps[0].args" ]
         "arguments for the analyzers",
         steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"args\": [\"--exclude-files\"] }",
         [ "steps[0].args" ]
@@ -351,6 +367,13 @@ let tests =
                                 {
                                     Project = "src/a.fsproj"
                                     Tests = [ "t.fsproj"; "u.FSPROJ" ]
+                                }
+                        | Stryker _ ->
+                            ", \"project\": \"src/a.csproj\", \"tests\": [\"t.csproj\", \"u.CSPROJ\"]",
+                            Stryker
+                                {
+                                    Project = "src/a.csproj"
+                                    Tests = [ "t.csproj"; "u.CSPROJ" ]
                                 }
                         | builtin -> "", builtin
 

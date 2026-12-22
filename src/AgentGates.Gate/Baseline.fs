@@ -30,7 +30,8 @@ let hasBaseline (step: Step) : bool =
     | Builtin Test
     | Builtin DiffCoverage
     | Builtin ChangeGuard
-    | Builtin(Fsmutate _) -> false
+    | Builtin(Fsmutate _)
+    | Builtin(Stryker _) -> false
     | Command command -> command.Baseline
 
 /// How long the result of a step is kept.

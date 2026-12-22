@@ -246,6 +246,7 @@ let private stepTests =
                         Analyzers = FSharpAnalyzersStep.installed
                         Floorplan = FloorplanStep.installed
                         Fsmutate = FsmutateStep.installed
+                        Stryker = StrykerStep.installed
                     }
 
                 // There is no project, so the step fails without the network.

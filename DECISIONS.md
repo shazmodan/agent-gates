@@ -1,5 +1,21 @@
 # Decisions
 
+## ADR-037 — Mutation testing of C# is done by Stryker.NET (2026-12-22)
+Context: fsmutate is for F#. C# needed the same, with a tool of its own or an existing one.
+Decision:
+- Stryker.NET (tried with 5.2.0): free, open source (Apache-2.0), kept up to date, and it knows far more mutations than a new tool would. The builtin `stryker` is an adapter for it, as `fsharp-analyzers` is for that tool. fsmutate stays for F#, which Stryker does not support.
+- The gate writes the configuration, and passes it by name. One of the repository could leave code out, and a change of it is not GATE003.
+- Its option `--since` is not used, because the gate knows the added lines already, also of files that are not committed. Stryker gets the changed files as patterns, and the gate keeps the mutants that touch an added line. Its patterns can name parts of a file, but an expression that starts before the part would be left out.
+- The score is computed by the gate from the added lines. Killed and timed out mutants were noticed. Those that do not compile, or whose block is tested instead, do not count. A status that is not known fails the step.
+- Every other mutant that Stryker ignored is code that the change hides, by a comment or an attribute, and counts as not noticed (STK004). A reason that a later version adds is therefore counted too. The text of a comment is a reason as well, so the one of Stryker for blocks is only believed when the file does not have that text.
+- The line numbers of Stryker are those of the compiler. `#line`, a lone carriage return, U+0085, U+2028 and U+2029 make them other ones than those of git, which would move code out of the change. Everything in such a file counts. The search for `#line` also finds it where it is none, which only makes the step stricter.
+- A changed file that git takes for binary (`*.cs -diff`, a NUL, UTF-16) has no lines, and is now new as a whole for every step.
+- Stryker runs in the directory of the project, where a tool manifest or `global.json` wins over the one that GATE003 guards. The step fails when there is one, also one that git ignores or that is behind a link.
+- Notes about code that nobody looked at have the property `gate.leftOut`, and the reports name them. They do not fail the gate: generated files, such as migrations of a database, are common.
+- Accepted: files that say that a tool wrote them are not in the report, which the report names. A file in another directory is named only when it says so, because most of those are not in the project. A change of only tests runs nothing, unless a file that builds a project changed too. Code that Stryker cannot compile a mutant for has none that count.
+- The tests use a stand-in with reports in the form of the real ones. The real tool was run by hand on 2026-12-22 (55 s for a small change), because it needs a restore and minutes in CI.
+Deviation from plan: yes (new step).
+
 ## ADR-036 — The gate measures the complexity of C# itself (2026-12-22)
 Context: F# has analyzers for complexity (ADR-023), C# had nothing. The plan was SonarAnalyzer.CSharp.
 Decision:

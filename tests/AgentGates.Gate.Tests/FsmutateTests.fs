@@ -32,6 +32,7 @@ let private run (tool: string * string list) (repo: FixtureRepo) =
             Analyzers = FSharpAnalyzersStep.installed
             Floorplan = FloorplanStep.installed
             Fsmutate = tool
+            Stryker = StrykerStep.installed
         }
 
     let code =

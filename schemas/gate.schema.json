@@ -93,7 +93,8 @@
             "fsharp-analyzers",
             "csharp-complexity",
             "floorplan-diff",
-            "fsmutate"
+            "fsmutate",
+            "stryker"
           ]
         },
         "command": {
@@ -118,7 +119,7 @@
               "full"
             ]
           },
-          "description": "Default: both. fsmutate takes only full, which is its default.",
+          "description": "Default: both. fsmutate and stryker take only full, which is their default.",
           "maxItems": 1000
         },
         "dependsOn": {
@@ -139,7 +140,7 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 100,
-          "description": "In percent. For diff-coverage: least coverage of changed lines (default: policy.newCode.diffCoverage). For fsmutate: least mutation score (default: policy.newCode.mutationScore)."
+          "description": "In percent. For diff-coverage: least coverage of changed lines (default: policy.newCode.diffCoverage). For fsmutate and stryker: least mutation score (default: policy.newCode.mutationScore)."
         },
         "produces": {
           "type": "object",
@@ -219,8 +220,8 @@
         },
         "project": {
           "type": "string",
-          "pattern": "^[^-].*\\.[fF][sS][pP][rR][oO][jJ]$",
-          "description": "For fsmutate: the F# project with the code, from the top of the repository."
+          "pattern": "^[^-].*\\.[cCfF][sS][pP][rR][oO][jJ]$",
+          "description": "For fsmutate and stryker: the F# or C# project with the code, from the top of the repository."
         },
         "tests": {
           "type": "array",
@@ -228,9 +229,9 @@
           "maxItems": 1000,
           "items": {
             "type": "string",
-            "pattern": "^[^-].*\\.[fF][sS][pP][rR][oO][jJ]$"
+            "pattern": "^[^-].*\\.[cCfF][sS][pP][rR][oO][jJ]$"
           },
-          "description": "For fsmutate: the projects with tests of that code."
+          "description": "For fsmutate and stryker: the projects with tests of that code."
         }
       },
       "oneOf": [
@@ -288,7 +289,8 @@
           "builtin": {
             "enum": [
               "diff-coverage",
-              "fsmutate"
+              "fsmutate",
+              "stryker"
             ]
           }
         }
@@ -388,7 +390,10 @@
             ],
             "properties": {
               "builtin": {
-                "const": "fsmutate"
+                "enum": [
+                  "fsmutate",
+                  "stryker"
+                ]
               }
             }
           }
@@ -410,6 +415,47 @@
               "tests"
             ],
             "properties": {
+              "project": {
+                "pattern": "\\.[fF][sS][pP][rR][oO][jJ]$"
+              },
+              "tests": {
+                "items": {
+                  "pattern": "\\.[fF][sS][pP][rR][oO][jJ]$"
+                }
+              },
+              "modes": {
+                "items": {
+                  "const": "full"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "const": "stryker"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "project",
+              "tests"
+            ],
+            "properties": {
+              "project": {
+                "pattern": "\\.[cC][sS][pP][rR][oO][jJ]$"
+              },
+              "tests": {
+                "items": {
+                  "pattern": "\\.[cC][sS][pP][rR][oO][jJ]$"
+                }
+              },
               "modes": {
                 "items": {
                   "const": "full"

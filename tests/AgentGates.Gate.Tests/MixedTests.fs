@@ -69,6 +69,7 @@ let private withGate (work: (FixtureRepo -> int * (string * string) list * strin
                 Analyzers = FSharpAnalyzersStep.installed
                 Floorplan = FloorplanStep.installed
                 Fsmutate = FsmutateStep.installed
+                Stryker = StrykerStep.installed
             }
 
         let code =

@@ -151,6 +151,14 @@ let private otherCounts (report: GateReport) : int * int =
 
     legacy.Length, notes.Length
 
+/// The property of a note about code that a step did not look at. Such a note is shown, because the gate says nothing
+/// about that code.
+let leftOutProperty = "gate.leftOut"
+
+let private leftOut (report: GateReport) : Classified list =
+    report.Findings
+    |> List.filter (fun c -> c.Class = New && not c.Fails && c.Finding.Properties.ContainsKey leftOutProperty)
+
 let private fixedCount (report: GateReport) : int =
     report.Findings |> List.filter (fun c -> c.Class = Fixed) |> List.length
 
@@ -248,6 +256,29 @@ let agent (report: GateReport) : string =
         writer.WriteEndObject()
 
     writer.WriteEndArray()
+
+    match leftOut report with
+    | [] -> ()
+    | found ->
+        writer.WriteStartArray "leftOut"
+
+        for c in found |> List.truncate report.MaxFindings do
+            writer.WriteStartObject()
+            writer.WriteString("step", c.Step)
+            writer.WriteString("rule", clean c.Finding.RuleId)
+
+            c.Finding.Location
+            |> Option.iter (fun l ->
+                writer.WriteString("file", clean l.Path)
+
+                if l.StartLine > 0 then
+                    writer.WriteNumber("line", l.StartLine))
+
+            writer.WriteString("message", messageOf c.Finding)
+            writer.WriteEndObject()
+
+        writer.WriteEndArray()
+
     writer.WriteStartArray "failedSteps"
 
     for step, reason, output in failedSteps report do
@@ -305,18 +336,28 @@ let text (report: GateReport) : string =
     let result = if passes report then "PASS" else "FAIL"
     line $"{result} ({modeName report.Mode}, base {shortSha report.BaseSha}; {clean report.Classification})"
 
+    let placeOf (c: Classified) =
+        match c.Finding.Location with
+        | Some l when l.StartLine > 0 -> $" {clean l.Path}:{l.StartLine}:{max 1 l.StartColumn}"
+        | Some l -> $" {clean l.Path}"
+        | None -> ""
+
     for c in all |> List.truncate report.MaxFindings do
-        let place =
-            match c.Finding.Location with
-            | Some l when l.StartLine > 0 -> $" {clean l.Path}:{l.StartLine}:{max 1 l.StartColumn}"
-            | Some l -> $" {clean l.Path}"
-            | None -> ""
+        let place = placeOf c
 
         line $"{severityName c.Finding.Severity} {c.Step} {clean c.Finding.RuleId}{place}: {messageOf c.Finding}"
         c.Fix |> Option.iter (fun fix -> line $"    fix: {clean fix}")
 
     if all.Length > report.MaxFindings then
         line $"... and {all.Length - report.MaxFindings} more"
+
+    let unseen = leftOut report
+
+    for c in unseen |> List.truncate report.MaxFindings do
+        line $"left out {c.Step} {clean c.Finding.RuleId}{placeOf c}: {messageOf c.Finding}"
+
+    if unseen.Length > report.MaxFindings then
+        line $"... and {unseen.Length - report.MaxFindings} more left out"
 
     for step, reason, output in failedSteps report do
         line $"step {step} failed: {reason}"
@@ -407,6 +448,25 @@ let markdown (report: GateReport) : string =
 
         if all.Length > report.MaxFindings then
             line $"- and {all.Length - report.MaxFindings} more"
+
+    match leftOut report with
+    | [] -> ()
+    | found ->
+        line ""
+        line "### Left out"
+        line ""
+
+        for c in found |> List.truncate report.MaxFindings do
+            let place =
+                match c.Finding.Location with
+                | Some l when l.StartLine > 0 -> $" {literal l.Path}, line {l.StartLine}"
+                | Some l -> $" {literal l.Path}"
+                | None -> ""
+
+            line $"- **{literal c.Finding.RuleId}**{place}: {literal (messageOf c.Finding)}"
+
+        if found.Length > report.MaxFindings then
+            line $"- and {found.Length - report.MaxFindings} more"
 
     if unplaced report > 0 then
         line ""

@@ -66,14 +66,14 @@ Exit codes: `0` nothing got worse, `1` regressions or a step that could not do i
 | `steps[].modes` | `fast`, `full` or both (default: both). |
 | `steps[].dependsOn` | Steps that have to do their work first. If one fails, this one is skipped. |
 | `steps[].timeoutSeconds` | Default 600. |
-| `steps[].threshold` | For `diff-coverage` and `fsmutate`, in percent. |
-| `steps[].project`, `tests` | For `fsmutate`: the project with the code, and those with its tests. |
+| `steps[].threshold` | For `diff-coverage`, `fsmutate` and `stryker`, in percent. |
+| `steps[].project`, `tests` | For `fsmutate` (F#) and `stryker` (C#): the project with the code, and those with its tests. |
 | `steps[].analyzers` | For `fsharp-analyzers`: directories with analyzers, from the top of the repository, or in `{nuget}/`, the directory where NuGet keeps packages. |
 | `steps[].includeTests` | For `fsharp-analyzers`: whether it also looks at projects with tests (default: no). |
 | `steps[].limits`, `steps[].exclude` | For `csharp-complexity`, see [below](#complexity-of-c). |
 | `policy.failOn` | From which severity findings of change-guard and Floorplan fail the gate: `error` (default) or `warning`. |
 | `policy.newCode.diffCoverage` | The threshold for `diff-coverage` steps without their own (default 80). |
-| `policy.newCode.mutationScore` | The threshold for `fsmutate` steps without their own (default 70). |
+| `policy.newCode.mutationScore` | The threshold for `fsmutate` and `stryker` steps without their own (default 70). |
 
 The file is read strictly: an unknown property is an error. The schema is in [schemas/gate.schema.json](../schemas/gate.schema.json).
 
@@ -89,7 +89,8 @@ The file is read strictly: an unknown property is an error. The schema is in [sc
 | `fsharp-analyzers` | `dotnet fsharp-analyzers` on the F# projects, see below | Compared with the base. |
 | `csharp-complexity` | Nothing; measures the C# code itself, see below | Compared with the base. |
 | `floorplan-diff` | `dotnet floorplan`, see below | Compared with the base. |
-| `fsmutate` | `dotnet fsmutate`, see below | Only changed lines count. |
+| `fsmutate` | `dotnet fsmutate` for F#, see below | Only changed lines count. |
+| `stryker` | `dotnet stryker` for C#, see below | Only changed lines count. |
 | `nuget-audit` | `dotnet list package --vulnerable`, which needs the network | Compared with the base. |
 
 ### Analyzers for F#
@@ -191,6 +192,32 @@ The step `fsmutate` makes small changes in the added lines of an F# project, and
 - The messages have the code that was changed. A secret in the code would be in the report too, unless it is also in a variable of the environment.
 - Use a step for each project, each with its own `id`.
 
+### Mutation testing with Stryker.NET
+
+The step `stryker` does the same for a C# project, with [Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/), which is free and open source (Apache-2.0). Install it with `dotnet tool install dotnet-stryker`. `gate init` does not add the step, for the same reason:
+
+```json
+{
+  "id": "mutants-csharp",
+  "builtin": "stryker",
+  "project": "src/Lib/Lib.csproj",
+  "tests": ["tests/Lib.Tests/Lib.Tests.csproj"],
+  "threshold": 70,
+  "modes": ["full"],
+  "dependsOn": ["test"],
+  "timeoutSeconds": 3600
+}
+```
+
+- What is said above about the mode, the time, the threshold, the environment and the messages is true for this step too. The project has to be a C# project, and so do those with its tests.
+- Stryker tests all mutants of the changed files, and the gate counts those in added lines ([STK001](gate-rules/STK001.md) to [STK004](gate-rules/STK004.md)). An expression on several lines counts when one of them was added. Everything in a file counts when its lines have other numbers for the compiler than for git (`#line`, or characters such as U+2028), or when git takes it for a binary file.
+- Only `gate.json` decides. The gate writes the configuration of Stryker itself, and does not use a `stryker-config.json` of the repository.
+- Code that a comment (`// Stryker disable`) or `ExcludeFromCodeCoverage` hides counts as not noticed ([STK004](gate-rules/STK004.md)).
+- Changed files that the project gets from another directory count too. Nothing runs when only C# files in the directories of `tests` changed, and no file that builds a project did.
+- Code that Stryker does not look at does not fail the gate, but the report names it under "left out": a changed file in the directory of the project that is not in its report, one in another directory only when it says that a tool wrote it, and new code in a branch of an `#if` where it tested nothing.
+- The step fails when there is a `global.json` or `dotnet-tools.json` between the top of the repository and the project, because that could choose another Stryker, and only a change of those at the top is [GATE003](gate-rules/GATE003.md).
+- Stryker puts a changed assembly into the output of the test project, and the old one back at the end. When it is stopped, for example by `timeoutSeconds`, build the tests again with `--no-incremental`.
+
 ## What counts as new
 
 The steps that are compared also run on the merge-base, in a working tree in the directory of the user (`%LOCALAPPDATA%/agent-gates`, `$XDG_CACHE_HOME/agent-gates` or `~/.cache/agent-gates`). The results are remembered, so this happens once for a base and a configuration.
@@ -236,6 +263,8 @@ A step that cannot run on the base uses the changed lines, and the report says s
 
 `truncated` says how many regressions are not listed. `unplaced` are old findings about places outside of the repository, and `withoutPlace` those without any place.
 
+Code that a step did not look at is in `leftOut` (only when there is some), with `step`, `rule`, `file`, `line` and `message`.
+
 Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new`, `worsened`, `legacy` or `fixed`) and `gateStep`. In a GitHub workflow, every run also adds its report to the summary page.
 
 ## Rules
@@ -268,3 +297,7 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [FSM001](gate-rules/FSM001.md) | warning | No test notices a change of the code |
 | [FSM002](gate-rules/FSM002.md) | warning | No test reaches the code |
 | [FSM003](gate-rules/FSM003.md) | error | The tests notice too few changes of the code |
+| [STK001](gate-rules/STK001.md) | warning | No test notices a change that Stryker made |
+| [STK002](gate-rules/STK002.md) | warning | No test reaches the code that Stryker changed |
+| [STK003](gate-rules/STK003.md) | error | The tests notice too few of the changes that Stryker made |
+| [STK004](gate-rules/STK004.md) | warning or note | Code that Stryker leaves out |

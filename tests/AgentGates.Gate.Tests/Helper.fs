@@ -205,6 +205,29 @@ let main (args: string list) : int =
             )
 
             if mode = "low" || mode = "wrong-result" then 1 else 0
+    // Stands in for Stryker: writes a report that is given, with the directory that it runs in.
+    | "stryker" :: report :: exitCode :: log :: rest ->
+        let valueOf option =
+            (rest |> List.skipWhile ((<>) option))[1]
+
+        File.WriteAllText(log, File.ReadAllText(valueOf "--config-file"))
+
+        match exitCode with
+        | "missing" ->
+            Console.Error.WriteLine "dotnet-stryker does not exist."
+            1
+        | _ ->
+            if report <> "" then
+                let directory = Path.Combine(valueOf "--output", "reports")
+                Directory.CreateDirectory directory |> ignore
+                let here = JsonSerializer.Serialize(Directory.GetCurrentDirectory()).Trim '"'
+
+                File.WriteAllText(
+                    Path.Combine(directory, "stryker.json"),
+                    File.ReadAllText(report).Replace("{here}", here)
+                )
+
+            int exitCode
     | [ "sleep" ] ->
         Thread.Sleep(TimeSpan.FromMinutes 2.0)
         0

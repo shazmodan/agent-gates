@@ -45,6 +45,8 @@ let changesOf (ignoreCase: bool) (diff: Diff.FileChange list) (untracked: string
             match change.Status with
             | Diff.Deleted -> None
             | Diff.Added -> Some(change.Path, All)
+            // Git gives no lines for it. The change decides what git takes for binary (`.gitattributes`).
+            | _ when change.IsBinary -> Some(change.Path, All)
             | Diff.Modified
             | Diff.Renamed _ -> Some(change.Path, Lines change.AddedLines))
 

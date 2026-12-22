@@ -40,6 +40,11 @@ let ids: string list =
         "FSM001"
         "FSM002"
         "FSM003"
+        // Of the step stryker.
+        "STK001"
+        "STK002"
+        "STK003"
+        "STK004"
     ]
 
 /// The document of a rule. The case of the ID does not matter.

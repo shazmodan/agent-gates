@@ -20,7 +20,7 @@ type Analyzers =
         IncludeTests: bool
     }
 
-/// What fsmutate changes, and the tests that should notice. Paths from the top of the repository.
+/// What fsmutate or Stryker changes, and the tests that should notice. Paths from the top of the repository.
 type Mutation = { Project: string; Tests: string list }
 
 /// The highest values of a function that are fine.
@@ -56,6 +56,7 @@ type Builtin =
     | CSharpComplexity of Measures
     | FloorplanDiff
     | Fsmutate of Mutation
+    | Stryker of Mutation
 
 /// A program that the repository brings along.
 type Command =
@@ -82,7 +83,7 @@ type Step =
         Modes: Set<Mode>
         DependsOn: string list
         Timeout: TimeSpan
-        /// In percent: the least coverage of changed lines for `diff-coverage`, the least score for `fsmutate`.
+        /// In percent: the least coverage of changed lines for `diff-coverage`, the least score for `fsmutate` and `stryker`.
         Threshold: int option
     }
 
@@ -141,6 +142,7 @@ let builtins: (string * Builtin) list =
         "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
         "csharp-complexity", CSharpComplexity { Limits = defaultLimits; Exclude = [] }
         "fsmutate", Fsmutate { Project = ""; Tests = [] }
+        "stryker", Stryker { Project = ""; Tests = [] }
     ]
 
 /// Stands for the directory where NuGet keeps the packages of the user, at the start of a path to analyzers.
@@ -243,7 +245,7 @@ let private checkBuiltinArgs (reader: Config.Reader) place (builtin: Builtin) (a
     match builtin, args with
     | ChangeGuard, _ -> checkScopes args
     | _, [] -> ()
-    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | CSharpComplexity _ | FloorplanDiff | Fsmutate _),
+    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | CSharpComplexity _ | FloorplanDiff | Fsmutate _ | Stryker _),
       _ :: _ -> reader.Fail place "this builtin takes no arguments"
 
 let private readFlag (reader: Config.Reader) place (element: JsonElement) =
@@ -315,8 +317,8 @@ let private readAnalyzers (reader: Config.Reader) (place: string, element: JsonE
 
     text
 
-/// An F# project. It is an argument of a tool, which would take a `-` at the start for an option.
-let private readProject (reader: Config.Reader) place element =
+/// A project of a language. It is an argument of a tool, which would take a `-` at the start for an option.
+let private readProject (language: string, extension: string) (reader: Config.Reader) place element =
     let text = reader.Text place element
 
     match text, Paths.repoPath text with
@@ -327,8 +329,8 @@ let private readProject (reader: Config.Reader) place element =
     | _, Ok path ->
         if path.Value.StartsWith '-' then
             reader.Fail place "must not start with '-'"
-        elif not (path.Value.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase)) then
-            reader.Fail place $"'{text}' is not an F# project (.fsproj)"
+        elif not (path.Value.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) then
+            reader.Fail place $"'{text}' is not {language} project ({extension})"
 
         path.Value
 
@@ -411,15 +413,16 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
 
     let isMutation =
         match work with
-        | Builtin(Fsmutate _) -> true
+        | Builtin(Fsmutate _)
+        | Builtin(Stryker _) -> true
         | Builtin _
         | Command _ -> false
 
     if work <> Builtin DiffCoverage && not isMutation then
-        onlyFor "the builtins 'diff-coverage' and 'fsmutate'" [ "threshold" ]
+        onlyFor "the builtins 'diff-coverage', 'fsmutate' and 'stryker'" [ "threshold" ]
 
     if not isMutation then
-        onlyFor "the builtin 'fsmutate'" [ "project"; "tests" ]
+        onlyFor "the builtins 'fsmutate' and 'stryker'" [ "project"; "tests" ]
 
     let forAnalyzers () =
         onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
@@ -430,6 +433,23 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
     let forBoth () =
         forAnalyzers ()
         forCSharp ()
+
+    let mutation language : Mutation =
+        forBoth ()
+
+        for name in [ "project"; "tests" ] do
+            if not (properties.ContainsKey name) then
+                reader.Fail place $"'{name}' is missing"
+
+        {
+            Project = optional "project" (readProject language reader) |> Option.defaultValue ""
+            Tests =
+                match list "tests" (fun (place, item) -> readProject language reader place item) with
+                | Some [] ->
+                    reader.Fail (at "tests") "must have a project"
+                    []
+                | tests -> Option.defaultValue [] tests
+        }
 
     let work =
         match work with
@@ -455,25 +475,8 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
                         IncludeTests = optional "includeTests" (readFlag reader) |> Option.defaultValue false
                     }
             )
-        | Builtin(Fsmutate _) ->
-            forBoth ()
-
-            for name in [ "project"; "tests" ] do
-                if not (properties.ContainsKey name) then
-                    reader.Fail place $"'{name}' is missing"
-
-            Builtin(
-                Fsmutate
-                    {
-                        Project = optional "project" (readProject reader) |> Option.defaultValue ""
-                        Tests =
-                            match list "tests" (fun (place, item) -> readProject reader place item) with
-                            | Some [] ->
-                                reader.Fail (at "tests") "must have a project"
-                                []
-                            | tests -> Option.defaultValue [] tests
-                    }
-            )
+        | Builtin(Fsmutate _) -> Builtin(Fsmutate(mutation ("an F#", ".fsproj")))
+        | Builtin(Stryker _) -> Builtin(Stryker(mutation ("a C#", ".csproj")))
         | Builtin _
         | Command _ ->
             forBoth ()
@@ -495,7 +498,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
             Set.empty
         | Some modes ->
             if isMutation && List.contains (Some Fast) modes then
-                reader.Fail (at "modes") "'fsmutate' takes too long for the mode fast"
+                reader.Fail (at "modes") "mutation testing takes too long for the mode fast"
 
             modes |> List.choose id |> set
 

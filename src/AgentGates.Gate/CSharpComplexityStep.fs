@@ -235,12 +235,12 @@ let run (repo: Git.Repo) (measures: Measures) (step: Step) : Async<StepResult> =
             use timer = new CancellationTokenSource(step.Timeout)
             let found = List<Finding>()
 
+            // The timer can be late on a computer that is busy.
+            let isTimeUp () =
+                timer.IsCancellationRequested || clock.Elapsed >= step.Timeout
+
             for path in files do
-                if
-                    hasExtension ".cs" path
-                    && not (isExcluded path)
-                    && not timer.IsCancellationRequested
-                then
+                if hasExtension ".cs" path && not (isExcluded path) && not (isTimeUp ()) then
                     found.AddRange(judgeFile timer.Token root hasLink measures.Limits path)
 
             let placed =
@@ -256,8 +256,7 @@ let run (repo: Git.Repo) (measures: Measures) (step: Step) : Async<StepResult> =
                     ]
 
             match placed with
-            | _ when timer.IsCancellationRequested ->
-                return failed $"it took longer than {step.Timeout.TotalSeconds} seconds"
+            | _ when isTimeUp () -> return failed $"it took longer than {step.Timeout.TotalSeconds} seconds"
             | Error reason -> return failed reason
             | Ok placed ->
                 return
