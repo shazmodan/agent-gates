@@ -25,7 +25,8 @@ let hasBaseline (step: Step) : bool =
     | Builtin Builtin.Format
     | Builtin NugetAudit
     | Builtin FloorplanDiff
-    | Builtin(FSharpAnalyzers _) -> true
+    | Builtin(FSharpAnalyzers _)
+    | Builtin(CSharpComplexity _) -> true
     | Builtin Test
     | Builtin DiffCoverage
     | Builtin ChangeGuard

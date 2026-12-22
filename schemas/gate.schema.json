@@ -91,6 +91,7 @@
             "change-guard",
             "nuget-audit",
             "fsharp-analyzers",
+            "csharp-complexity",
             "floorplan-diff",
             "fsmutate"
           ]
@@ -171,7 +172,41 @@
         "includeTests": {
           "type": "boolean",
           "default": false,
-          "description": "For fsharp-analyzers: also look at projects with tests."
+          "description": "For fsharp-analyzers and csharp-complexity: also look at projects with tests."
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "For csharp-complexity: the highest values of a function that are fine.",
+          "properties": {
+            "complexity": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 15,
+              "description": "Cognitive complexity."
+            },
+            "nesting": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 3,
+              "description": "Statements that branch or repeat, in each other."
+            },
+            "parameters": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 7
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 60,
+              "description": "Lines with code."
+            }
+          }
         },
         "project": {
           "type": "string",
@@ -273,17 +308,8 @@
         },
         {
           "if": {
-            "anyOf": [
-              {
-                "required": [
-                  "analyzers"
-                ]
-              },
-              {
-                "required": [
-                  "includeTests"
-                ]
-              }
+            "required": [
+              "analyzers"
             ]
           },
           "then": {
@@ -293,6 +319,43 @@
             "properties": {
               "builtin": {
                 "const": "fsharp-analyzers"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "limits"
+            ]
+          },
+          "then": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "const": "csharp-complexity"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "includeTests"
+            ]
+          },
+          "then": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "enum": [
+                  "fsharp-analyzers",
+                  "csharp-complexity"
+                ]
               }
             }
           }

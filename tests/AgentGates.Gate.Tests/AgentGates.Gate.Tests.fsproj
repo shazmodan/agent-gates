@@ -21,6 +21,8 @@
     <Compile Include="BaselineTests.fs" />
     <Compile Include="NugetAuditTests.fs" />
     <Compile Include="FSharpAnalyzersTests.fs" />
+    <Compile Include="CSharpComplexityTests.fs" />
+    <Compile Include="CSharpComplexityStepTests.fs" />
     <Compile Include="FloorplanTests.fs" />
     <Compile Include="FsmutateTests.fs" />
     <Compile Include="CommandTests.fs" />

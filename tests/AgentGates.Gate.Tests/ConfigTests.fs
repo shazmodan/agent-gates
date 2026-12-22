@@ -96,6 +96,21 @@ let private refusedByBoth =
         steps "{ \"id\": \"a\", \"builtin\": \"build\", \"analyzers\": [\"a\"] }",
         [ "steps[0].analyzers"; "fsharp-analyzers" ]
         "tests to include for a command", command ", \"includeTests\": true", [ "includeTests" ]
+        "limits for another builtin",
+        steps "{ \"id\": \"a\", \"builtin\": \"build\", \"limits\": { \"length\": 5 } }",
+        [ "steps[0].limits"; "csharp-complexity" ]
+        "analyzers for the complexity of C#",
+        steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"analyzers\": [\"a\"] }",
+        [ "steps[0].analyzers" ]
+        "a limit that does not exist",
+        steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"limits\": { \"size\": 5 } }",
+        [ "size" ]
+        "a limit below 0",
+        steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"limits\": { \"length\": -1 } }",
+        [ "steps[0].limits.length" ]
+        "a limit that is no whole number",
+        steps "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\", \"limits\": { \"length\": 1.5 } }",
+        [ "steps[0].limits.length" ]
         "analyzers that are no list",
         steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": \"a\" }",
         [ "steps[0].analyzers" ]
@@ -261,6 +276,48 @@ let tests =
                             }
                     ))
                     "read"
+
+            testCase "the limits for C#"
+            <| fun () ->
+                let read more =
+                    let text = steps $"{{ \"id\": \"a\", \"builtin\": \"csharp-complexity\"{more} }}"
+
+                    Expect.isTrue (isValid text) "the schema"
+                    (accepted "limits" text).Steps[0].Work
+
+                let standard: Limits =
+                    {
+                        Complexity = 15
+                        Nesting = 3
+                        Parameters = 7
+                        Length = 60
+                    }
+
+                Expect.equal
+                    (read "")
+                    (Builtin(
+                        CSharpComplexity
+                            {
+                                Limits = standard
+                                IncludeTests = false
+                            }
+                    ))
+                    "without any"
+
+                Expect.equal
+                    (read ", \"limits\": { \"nesting\": 0, \"length\": 100000 }, \"includeTests\": true")
+                    (Builtin(
+                        CSharpComplexity
+                            {
+                                Limits =
+                                    { standard with
+                                        Nesting = 0
+                                        Length = 100000
+                                    }
+                                IncludeTests = true
+                            }
+                    ))
+                    "with some"
 
             testCase "a comment is not JSON"
             <| fun () -> Expect.isError (parse (steps build + " // x")) "accepted"

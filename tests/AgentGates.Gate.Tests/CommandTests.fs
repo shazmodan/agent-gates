@@ -145,6 +145,7 @@ let private initTests =
                         "build"
                         "format"
                         "change-guard"
+                        "csharp-complexity"
                         "test"
                         "diff-coverage"
                         "floorplan-diff"

@@ -15,6 +15,7 @@ type Detected =
         Solution: string
         HasFSharp: bool
         HasFSharpProject: bool
+        HasCSharpProject: bool
         HasTests: bool
         /// A test project collects coverage.
         HasCoverage: bool
@@ -99,6 +100,7 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                         Solution = solution
                         HasFSharp = files |> List.exists (hasExtension [ ".fs"; ".fsi"; ".fsx" ])
                         HasFSharpProject = files |> List.exists (hasExtension [ ".fsproj" ])
+                        HasCSharpProject = files |> List.exists (hasExtension [ ".csproj" ])
                         HasTests = isUsed tests
                         HasCoverage = isUsed tests && isUsed coverage
                         Since =
@@ -160,6 +162,9 @@ let write
 
      if hasChangeGuard then
          step "change-guard" always []
+
+     if detected.HasCSharpProject then
+         step "csharp-complexity" always []
 
      if detected.HasTests then
          step "test" whenDone [ "build" ]

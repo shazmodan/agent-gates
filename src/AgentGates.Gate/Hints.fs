@@ -24,6 +24,11 @@ let ids: string list =
         "FCC002"
         "FCC003"
         "FCC004"
+        // Of the step csharp-complexity.
+        "CSM001"
+        "CSM002"
+        "CSM003"
+        "CSM004"
         // Of Floorplan, those that can fail the gate.
         "FP001"
         "FP003"
