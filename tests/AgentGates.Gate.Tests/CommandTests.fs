@@ -141,7 +141,15 @@ let private initTests =
 
                 Expect.equal
                     (stepsOf repo)
-                    [ "build"; "format"; "change-guard"; "test"; "diff-coverage"; "nuget-audit" ]
+                    [
+                        "build"
+                        "format"
+                        "change-guard"
+                        "test"
+                        "diff-coverage"
+                        "floorplan-diff"
+                        "nuget-audit"
+                    ]
                     "all of them"
 
                 Expect.stringContains lines[0] "A.sln" "for what"

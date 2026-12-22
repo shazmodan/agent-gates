@@ -25,6 +25,7 @@
     <Compile Include="FsmutateTests.fs" />
     <Compile Include="CommandTests.fs" />
     <Compile Include="AnalyzerSetupTests.fs" />
+    <Compile Include="MixedTests.fs" />
     <Compile Include="DocsTests.fs" />
     <Compile Include="GateFilesTests.fs" />
     <Compile Include="GateTests.fs" />

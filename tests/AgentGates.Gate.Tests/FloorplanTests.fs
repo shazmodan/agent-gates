@@ -194,7 +194,7 @@ let private initTests =
         let withSolution = [ "A.sln", ""; "A.fsproj", "<Project />" ]
         Expect.isTrue (fst (init withSolution Tools.Available)) "there"
         Expect.isFalse (fst (init [ "A.fsproj", "<Project />" ] Tools.Available)) "no solution"
-        Expect.isFalse (fst (init [ "A.sln", ""; "A.csproj", "<Project />" ] Tools.Available)) "no F#"
+        Expect.isTrue (fst (init [ "A.sln", ""; "A.csproj", "<Project />" ] Tools.Available)) "with C# only, too"
 
         let isThere, lines =
             init withSolution (Tools.Missing(Tools.installCommands "none" Tools.floorplan))

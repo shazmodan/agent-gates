@@ -1,0 +1,6 @@
+<!-- The fixture is a repository of its own: nothing of the repository around it applies. -->
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="CsLib/CsLib.csproj" />
+  <Project Path="FsLib/FsLib.fsproj" />
+  <Project Path="CsApp/CsApp.csproj" />
+  <Project Path="CsApp.Tests/CsApp.Tests.csproj" />
+  <Project Path="FsLib.Tests/FsLib.Tests.fsproj" />
+</Solution>

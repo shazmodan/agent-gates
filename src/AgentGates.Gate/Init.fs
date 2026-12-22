@@ -267,8 +267,7 @@ let runWith
                     else
                         async.Return(Tools.Available, None)
 
-                let usesFloorplan =
-                    detected.HasFSharpProject && hasExtension [ ".sln"; ".slnx" ] detected.Solution
+                let usesFloorplan = hasExtension [ ".sln"; ".slnx" ] detected.Solution
 
                 let! floorplan =
                     if usesFloorplan then
