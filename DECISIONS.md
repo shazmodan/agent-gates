@@ -10,9 +10,9 @@ Decision:
 - Every other mutant that Stryker ignored is code that the change hides, by a comment or an attribute, and counts as not noticed (STK004). A reason that a later version adds is therefore counted too. The text of a comment is a reason as well, so the one of Stryker for blocks is only believed when the file does not have that text.
 - The line numbers of Stryker are those of the compiler. `#line`, a lone carriage return, U+0085, U+2028 and U+2029 make them other ones than those of git, which would move code out of the change. Everything in such a file counts. The search for `#line` also finds it where it is none, which only makes the step stricter.
 - A changed file that git takes for binary (`*.cs -diff`, a NUL, UTF-16) has no lines, and is now new as a whole for every step.
-- Stryker runs in the directory of the project, where a tool manifest or `global.json` wins over the one that GATE003 guards. The step fails when the change has one.
+- Stryker runs in the directory of the project, where a tool manifest or `global.json` wins over the one that GATE003 guards. The step fails when there is one, also one that git ignores or that is behind a link.
 - Notes about code that nobody looked at have the property `gate.leftOut`, and the reports name them. They do not fail the gate: generated files, such as migrations of a database, are common.
-- Accepted: files that say that a tool wrote them are not in the report, which the report names. A file in the directory of another project is only tested when a file of this project changes too. Code that Stryker cannot compile a mutant for has none that count.
+- Accepted: files that say that a tool wrote them are not in the report, which the report names. A file in another directory is named only when it says so, because most of those are not in the project. A change of only tests runs nothing, unless a file that builds a project changed too. Code that Stryker cannot compile a mutant for has none that count.
 - The tests use a stand-in with reports in the form of the real ones. The real tool was run by hand on 2026-12-22 (55 s for a small change), because it needs a restore and minutes in CI.
 Deviation from plan: yes (new step).
 

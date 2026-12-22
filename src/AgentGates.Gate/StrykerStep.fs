@@ -66,8 +66,8 @@ type private Outcome =
 let private coveredBlock = "Removed by block already covered filter"
 
 /// None for a mutant that says nothing about the tests. The text after a comment that disables Stryker is a reason too,
-/// so its own reason is only believed when `source` does not have it.
-let private outcomeOf (source: string) (mutant: JsonElement) : Outcome option =
+/// so its own reason is only believed (`isGenuine`) when the file does not have it.
+let private outcomeOf (isGenuine: bool) (mutant: JsonElement) : Outcome option =
     let text (name: string) =
         match mutant.TryGetProperty name with
         | true, value when value.ValueKind = JsonValueKind.String -> value.GetString()
@@ -81,11 +81,7 @@ let private outcomeOf (source: string) (mutant: JsonElement) : Outcome option =
     | "CompileError" -> None
     | "Ignored" ->
         match text "statusReason" with
-        | reason when
-            reason = coveredBlock
-            && not (source.Contains(coveredBlock, StringComparison.OrdinalIgnoreCase))
-            ->
-            None
+        | reason when isGenuine && reason = coveredBlock -> None
         | reason -> Some(Hidden reason)
     | other -> invalidOp $"it has a mutant with the status '{other}'"
 
@@ -146,15 +142,30 @@ let private quote (code: string) =
 /// What makes the line numbers of the compiler, and so of Stryker, other ones than those of git: a directive that sets
 /// them, and what ends a line only for the compiler. A directive is also seen where it is none, such as in a string.
 let private otherLines =
-    Regex(@"#\W*line\b|\r(?!\n)|[\u0085\u2028\u2029]", RegexOptions.CultureInvariant)
+    Regex(@"#[\s\u001A]*line\b|\r(?!\n)|[\u0085\u2028\u2029]", RegexOptions.CultureInvariant)
+
+let private lineEnd =
+    Regex(@"\r\n|[\r\n\u0085\u2028\u2029]", RegexOptions.CultureInvariant)
 
 let private directive =
-    Regex(@"^\W*#\W*(if|endif)\b", RegexOptions.CultureInvariant)
+    Regex(@"^[\s\u001A]*#[\s\u001A]*(if|elif|else|endif)\b", RegexOptions.CultureInvariant)
 
-/// The first and last line of each `#if` with its `#endif`, without those in another one.
-let private conditionalRegions (lines: string array) : (int * int) list =
+/// Without the characters that nobody sees, which the compiler allows in a name and before a directive.
+let private withoutFormatting (text: string) : string =
+    let isFormatting (c: char) =
+        c > '\127' && Char.GetUnicodeCategory c = Globalization.UnicodeCategory.Format
+
+    if text |> Seq.exists isFormatting then
+        text |> String.filter (isFormatting >> not)
+    else
+        text
+
+/// The first and last line of each part of the code that depends on a symbol: from one directive to the next.
+/// What looks like a directive in a comment or a string can only add parts. It can also make the depth too low, but not
+/// in code that is left out, where the compiler sees no comments, and each branch starts with a depth of 1 or more.
+let private conditionalParts (lines: string array) : (int * int) list =
     let mutable depth = 0
-    let mutable start = 0
+    let mutable start = 1
 
     [
         for index in 0 .. lines.Length - 1 do
@@ -165,16 +176,21 @@ let private conditionalRegions (lines: string array) : (int * int) list =
                 else
                     ""
 
-            if found = "if" then
-                if depth = 0 then
-                    start <- index + 1
+            if found <> "" then
+                if depth > 0 && start <= index then
+                    start, index
 
-                depth <- depth + 1
-            elif found = "endif" && depth > 0 then
-                depth <- depth - 1
+                start <- index + 2
 
-                if depth = 0 then
-                    start, index + 1
+                depth <-
+                    match found with
+                    | "if" -> depth + 1
+                    | "endif" -> max 0 (depth - 1)
+                    | _ -> max 1 depth
+
+        // Without an end when something else looked like a directive.
+        if depth > 0 && start <= lines.Length then
+            start, lines.Length
     ]
 
 /// Whether one of the numbers, which are sorted, is from `first` to `last`.
@@ -213,9 +229,14 @@ let private notLookedAt path line message : Finding =
 /// notes about added code that has no mutants because it depends on a symbol.
 let private judgeFile (added: Classify.AddedLines) (path: string) (file: JsonElement) =
     let source = file.GetProperty("source").GetString()
-    let lines = source.Split '\n' |> Array.map _.TrimEnd('\r')
+    let visible = withoutFormatting source
     // The numbers cannot be compared with those of the change then, so everything in the file counts.
-    let isShifted = otherLines.IsMatch source
+    let isShifted = otherLines.IsMatch visible
+
+    let isGenuine =
+        not (source.Contains(coveredBlock, StringComparison.OrdinalIgnoreCase))
+
+    let lines = source.Split '\n' |> Array.map _.TrimEnd('\r')
 
     let addedLines =
         match added with
@@ -236,7 +257,7 @@ let private judgeFile (added: Classify.AddedLines) (path: string) (file: JsonEle
     let judged =
         [
             for place, mutant in mutants do
-                match (if isAdded place then outcomeOf source mutant else None) with
+                match (if isAdded place then outcomeOf isGenuine mutant else None) with
                 | None -> ()
                 | Some Noticed -> Noticed, None
                 | Some outcome ->
@@ -263,35 +284,46 @@ let private judgeFile (added: Classify.AddedLines) (path: string) (file: JsonEle
                     outcome, Some(finding rule Severity.Warning (Some path) line column message)
         ]
 
-    let starts =
-        if isShifted then
-            [||]
-        else
-            mutants |> Array.map (fun (place, _) -> place.Line) |> Array.sort
+    let visibleLines = lineEnd.Split visible
 
     let isCode (line: int) =
-        let text = lines[line - 1].Trim()
+        let text = visibleLines[line - 1].Trim()
         text <> "" && not (text.StartsWith '#') && not (text.StartsWith "//")
 
     let withoutMutants =
-        [
-            for first, last in conditionalRegions lines do
-                if not (hasBetween first last starts) then
-                    let index = Array.BinarySearch(addedLines, first)
+        let parts = conditionalParts visibleLines
 
-                    let mutable next = if index < 0 then ~~~index else index
+        if isShifted then
+            [
+                if
+                    parts
+                    |> List.exists (fun (first, last) -> Seq.exists isCode (seq { first..last }))
+                then
+                    notLookedAt
+                        path
+                        0
+                        "The file has code in an #if, and nothing tells whether Stryker tested it, because the line numbers of the compiler are other ones."
+            ]
+        else
+            let starts = mutants |> Array.map (fun (place, _) -> place.Line) |> Array.sort
 
-                    while next < addedLines.Length
-                          && addedLines[next] <= last
-                          && not (isCode addedLines[next]) do
-                        next <- next + 1
+            [
+                for first, last in parts do
+                    if not (hasBetween first last starts) then
+                        let index = Array.BinarySearch(addedLines, first)
+                        let mutable next = if index < 0 then ~~~index else index
 
-                    if next < addedLines.Length && addedLines[next] <= last then
-                        notLookedAt
-                            path
-                            addedLines[next]
-                            "Stryker tested nothing in this #if: its build leaves the code out, or there is nothing to change in it."
-        ]
+                        while next < addedLines.Length
+                              && addedLines[next] <= last
+                              && not (isCode addedLines[next]) do
+                            next <- next + 1
+
+                        if next < addedLines.Length && addedLines[next] <= last then
+                            notLookedAt
+                                path
+                                addedLines[next]
+                                "Stryker tested nothing in this part of an #if: its build leaves the code out, or there is nothing to change in it."
+            ]
 
     judged, withoutMutants
 
@@ -300,46 +332,53 @@ type private Files =
     {
         /// In the directory of the project.
         Own: string list
-        /// In no directory of a project, so that any project can have them.
-        Shared: string list
-        /// All of them. Those of other projects are only tested when this one has them too.
-        Given: string list
+        /// In other directories. The project can have any of them.
+        Others: string list
+        /// Whether the project can have changed code.
+        CanMatter: bool
     }
 
-let private filesOf (root: string) (project: string) (changes: Classify.Changes) : Files =
-    let directory = (Path.GetDirectoryName project).Replace('\\', '/')
-    let prefix = if directory = "" then "" else directory + "/"
+let private filesOf (root: string) (mutation: Mutation) (changes: Classify.Changes) : Files =
+    let isIn (project: string) (path: string) =
+        let directory = (Path.GetDirectoryName project).Replace('\\', '/')
 
-    let given =
-        Classify.changedFiles changes
-        |> List.filter (fun path ->
-            path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
-            && Classify.addedLines changes path <> Some(Classify.Lines Set.empty)
-            && File.Exists(Path.Combine(root, path)))
+        directory = ""
+        || path.StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase)
 
-    let known = Dictionary<string, bool>()
+    let hasExtension (extensions: string list) (path: string) =
+        extensions
+        |> List.exists (fun e -> path.EndsWith(e, StringComparison.OrdinalIgnoreCase))
 
-    let rec isInProject (directory: string) =
-        match known.TryGetValue directory with
-        | true, result -> result
-        | _ ->
-            let result =
-                Directory.EnumerateFiles(Path.Combine(root, directory), "*.*proj")
-                |> Seq.isEmpty
-                |> not
-                || (directory <> "" && isInProject (Path.GetDirectoryName directory))
-
-            known[directory] <- result
-            result
+    let changed = Classify.changedFiles changes
 
     let own, others =
-        given |> List.partition _.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+        changed
+        |> List.filter (fun path ->
+            hasExtension [ ".cs" ] path
+            && Classify.addedLines changes path <> Some(Classify.Lines Set.empty)
+            && File.Exists(Path.Combine(root, path)))
+        |> List.partition (isIn mutation.Project)
+
+    let isTest path =
+        mutation.Tests |> List.exists (fun tests -> isIn tests path)
 
     {
         Own = own
-        Shared = others |> List.filter (Path.GetDirectoryName >> isInProject >> not)
-        Given = given
+        Others = others
+        // A change of only tests is common, and Stryker takes a while. The project gets their code only when a file
+        // that builds it says so.
+        CanMatter =
+            not own.IsEmpty
+            || others |> List.exists (isTest >> not)
+            || (not others.IsEmpty
+                && changed |> List.exists (hasExtension [ "proj"; ".props"; ".targets"; ".rsp" ]))
     }
+
+/// Whether Stryker can leave out a file because of what it says about itself.
+let private saysGenerated (root: string) (path: string) : bool =
+    match SarifInput.readOrdinary (Path.Combine(root, path)) with
+    | Ok text -> text.Contains("<auto", StringComparison.OrdinalIgnoreCase)
+    | Error _ -> true
 
 /// The findings of a report for the changed files, by their names in the repository.
 let private judge
@@ -364,7 +403,7 @@ let private judge
                 Path.GetRelativePath(root, full).Replace('\\', '/'), file.Value
         ]
 
-    let given = set files.Given
+    let given = set (files.Own @ files.Others)
 
     let results =
         [
@@ -381,7 +420,10 @@ let private judge
 
     let notInReport =
         [
-            for path in files.Own do
+            for path in
+                files.Own
+                @ (files.Others
+                   |> List.filter (fun path -> not (names.Contains path) && saysGenerated root path)) do
                 if not (names.Contains path) then
                     notLookedAt
                         path
@@ -417,19 +459,17 @@ let private judge
         yield! notInReport
     ]
 
-/// The changed files that make the directory of the project choose another tool or SDK than the top of the repository.
-let private choosesTool (project: string) (changes: Classify.Changes) : string list =
-    let above =
-        (Path.GetDirectoryName project).Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries)
-        |> Array.scan (fun parent name -> parent + name + "/") ""
-        |> Array.skip 1
-
-    Classify.changedFiles changes
-    |> List.filter (fun path ->
-        above
-        |> Array.exists (fun directory ->
-            [ ".config/dotnet-tools.json"; "dotnet-tools.json"; "global.json" ]
-            |> List.exists (fun name -> path.Equals(directory + name, StringComparison.OrdinalIgnoreCase))))
+/// The files that make the directory of the project choose another tool or SDK than the top of the repository, where a
+/// change of them is GATE003. Looked for on the disk, because git does not name those that it ignores or behind a link.
+let private choosesTool (root: string) (project: string) : string list =
+    (Path.GetDirectoryName project).Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries)
+    |> Array.scan (fun parent name -> parent + name + "/") ""
+    |> Array.skip 1
+    |> List.ofArray
+    |> List.collect (fun directory ->
+        [ ".config/dotnet-tools.json"; "dotnet-tools.json"; "global.json" ]
+        |> List.map (fun name -> directory + name))
+    |> List.filter (fun path -> File.Exists(Path.Combine(root, path)))
 
 /// Runs the tool on the changed files, and judges what it did with the added lines.
 let run
@@ -459,26 +499,26 @@ let run
             }
             |> redactResult redact
 
-        let files = filesOf root mutation.Project changes
+        let files = filesOf root mutation changes
         let directory = Path.Combine(root, Path.GetDirectoryName mutation.Project)
 
         match OutputDirectory.forStep root step.Id with
         | Error reason -> return failed reason []
         | Ok _ when not (File.Exists(Path.Combine(root, mutation.Project))) ->
             return failed $"there is no {mutation.Project}" []
-        | Ok _ when files.Own.IsEmpty && files.Shared.IsEmpty -> return finished [] 0 TimeSpan.Zero
-        | Ok _ when not (choosesTool mutation.Project changes).IsEmpty ->
-            let names = choosesTool mutation.Project changes |> String.concat ", "
+        | Ok _ when not files.CanMatter -> return finished [] 0 TimeSpan.Zero
+        | Ok _ when not (choosesTool root mutation.Project).IsEmpty ->
+            let names = choosesTool root mutation.Project |> String.concat ", "
 
             return
                 failed
-                    $"the change has {names}, which can choose another Stryker or SDK; only those at the top of the repository are used"
+                    $"{names} can choose another Stryker or SDK; only those at the top of the repository may do that"
                     []
         | Ok output ->
             let config = Path.Combine(output, "stryker-config.json")
 
             let inProject =
-                files.Given
+                files.Own @ files.Others
                 |> List.map (fun path -> Path.GetRelativePath(directory, Path.Combine(root, path)).Replace('\\', '/'))
 
             File.WriteAllText(config, configOf root mutation inProject)
