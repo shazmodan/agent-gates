@@ -215,11 +215,18 @@ let private ignoreCommands =
 let private ignoreRegionEnd =
     Regex(@"fsharpanalyzer:\signore-region-end", RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking)
 
+let private ignorePrefix = "fsharpanalyzer: "
+
+/// Whether an occurrence is a comment that silences F# analyzers.
+let isAnalyzerComment (o: Occurrence) : bool =
+    o.RuleId = "CG001"
+    && o.Snippet.StartsWith(ignorePrefix, StringComparison.Ordinal)
+
 let private ignoringOf (line: string) : Ignoring option =
     let codes (command: string) (text: string) =
         text.Split(',', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
         |> Seq.distinct
-        |> Seq.map (fun code -> $"fsharpanalyzer: {command} {code}")
+        |> Seq.map (fun code -> $"{ignorePrefix}{command} {code}")
         |> List.ofSeq
 
     ignoreCommands

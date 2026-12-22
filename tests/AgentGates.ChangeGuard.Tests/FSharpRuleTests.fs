@@ -167,6 +167,18 @@ let fileTests =
                     [ "CG001", 3 ]
                     "in a signature file"
 
+            testCase "an old suppression is not new because the old file could not be read"
+            <| fun () ->
+                for suppression in [ "#nowarn \"40\""; "// fsharpanalyzer: ignore-file FCC001" ] do
+                    let text last =
+                        $"module Demo\n\n{suppression}\nlet a = 1\n{last}\n"
+
+                    let found =
+                        RuleMatrix.change "src/A.fs" (text "let b = (((") (text "let b = 2")
+                        |> List.filter (fun f -> f.RuleId = "CG001")
+
+                    Expect.isEmpty found suppression
+
             testCase "moving an exception out of a test project is reported"
             <| fun () ->
                 use repo = FixtureRepo.Create()

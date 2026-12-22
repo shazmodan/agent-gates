@@ -5,7 +5,7 @@ Context: `// fsharpanalyzer: ignore-line FCC001` silences an analyzer (ADR-023),
 Decision:
 - They are new suppressions like `#nowarn`: one occurrence for each command and code, so that moved ones are not new, and another command for the same code is.
 - The reader does what the SDK of the analyzers does (0.43.1, module `Ignore`), also where that is unexpected: it looks at the whole line of a `//` comment, also at a string in it, tries the commands in a fixed order, and looks lines up in a text where a lone `\r` ends one, which is not so for the compiler. A stray `\r` could silence a whole file unseen otherwise. All forms were compared with the real tool.
-- A region counts when it has an end. CG001 is therefore also reported on a line that did not change, as CG014 is: the end, or a `\r`, can be added somewhere else.
+- A region counts when it has an end. These comments are therefore also reported on a line that did not change, as CG014 is: the end, or a `\r`, can be added somewhere else. Not when the old version of the file could not be read completely.
 - Accepted: a suppression that is removed in one place and added in another with the same code is not new, as for every rule. Neither is a region whose end moves down.
 Deviation from plan: yes (plan 01 names only `#pragma` and `#nowarn` for CG001).
 

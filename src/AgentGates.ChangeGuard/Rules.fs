@@ -161,9 +161,9 @@ let all: Rule list =
 
 let private severities = all |> List.map (fun r -> r.Id, r.Severity) |> Map.ofList
 
-/// Rules whose construct can appear on a line that did not change: removing the body of a catch block leaves an empty
-/// one (CG014), and the end of a region for F# analyzers makes its start ignore something (CG001).
-let private createdElsewhere = set [ "CG001"; "CG014" ]
+/// Rules whose construct can appear by only deleting lines: removing the body of a catch block
+/// leaves an empty one, but no added line.
+let private createdByDeletion = set [ "CG014" ]
 
 let private hasExtension (path: string) (extension: string) =
     path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
@@ -339,8 +339,15 @@ let private newOccurrences (grew: Occurrence -> bool) (file: ChangedFile) : Occu
 
     let isOnAddedLine = touchesAddedLine file.Change
 
+    // Another line can make a comment silence F# analyzers, such as the end of a region. When the base was not read
+    // completely, nothing says that the comment is new.
+    let isActivated (o: Occurrence) =
+        FSharpScan.isAnalyzerComment o
+        && file.Base.Skipped.IsNone
+        && file.Base.Invalid.IsNone
+
     let appeared (o: Occurrence) =
-        createdElsewhere.Contains o.RuleId
+        (createdByDeletion.Contains o.RuleId || isActivated o)
         && not (inBase.Value.Contains(struct (o.RuleId, baseLine.Value o.Location.StartLine, o.Snippet)))
 
     file.Head.Occurrences
