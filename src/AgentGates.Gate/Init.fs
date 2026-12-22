@@ -47,7 +47,7 @@ let chooseSolution (files: string list) : Result<string, string> =
         Error $"there is more than one to choose from ({names}); choose with --solution <path>"
 
 /// The files that git does not ignore.
-let private filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
+let filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
     async {
         let! tracked = Git.listFiles repo None
         let! untracked = Git.untrackedFiles repo
@@ -378,6 +378,20 @@ let runWith
                                     "There is no step for tests, because no project refers to Microsoft.NET.Test.Sdk."
                                 elif not detected.HasCoverage then
                                     "There is no step for the coverage of changed lines, because no test project refers to coverlet.collector."
+
+                                let docs = "https://github.com/shazmodan/agent-gates/blob/main/docs/gate.md"
+
+                                let mutation =
+                                    [
+                                        if detected.HasCSharpProject then
+                                            $"'stryker' for C# ({docs}#mutation-testing-with-strykernet)"
+                                        if detected.HasFSharpProject then
+                                            $"'fsmutate' for F# ({docs}#mutation-testing-with-fsmutate)"
+                                    ]
+                                    |> String.concat " and "
+
+                                if detected.HasTests && mutation <> "" then
+                                    $"There is no step for mutation tests, because nothing says which tests belong to which project. Add {mutation} yourself."
 
                                 $"Look at {defaultName} and commit it. The gate reports a change of it until it is on the main branch (`dotnet gate explain GATE003`)."
                             ])

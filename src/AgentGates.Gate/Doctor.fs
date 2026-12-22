@@ -42,7 +42,7 @@ let run
         let! git = ask root "git" [ "--version" ]
         let! sdk = ask root "dotnet" [ "--version" ]
         let! since = ChangeGuardStep.findBase repo None
-        let! files = Git.listFiles repo None
+        let! files = Init.filesOf repo
 
         let general =
             [
@@ -131,16 +131,43 @@ let run
                 else
                     async.Return []
 
-            let usesFsmutate =
+            let usesAny (isWanted: Config.Builtin -> bool) =
                 config.Steps
                 |> List.exists (fun step ->
                     match step.Work with
-                    | Builtin(Fsmutate _) -> true
-                    | Builtin _
+                    | Builtin builtin -> isWanted builtin
                     | Command _ -> false)
 
+            let hasProject (extension: string) =
+                files
+                |> Result.defaultValue []
+                |> List.exists _.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+
+            // Steps that work for one language, so that a repository can have the other one without them.
+            let missingSteps language extension (complexity, hasComplexity) (mutation, hasMutation) =
+                [
+                    if hasProject extension then
+                        if not hasComplexity then
+                            Advice $"no step has limits for the complexity of {language}: add '{complexity}'"
+
+                        if uses Builtin.Test && not hasMutation then
+                            Advice $"no step looks at how good the tests of {language} are: add '{mutation}'"
+                ]
+
+            let missingSteps =
+                missingSteps
+                    "C#"
+                    ".csproj"
+                    ("csharp-complexity", usesAny _.IsCSharpComplexity)
+                    ("stryker", usesAny _.IsStryker)
+                @ missingSteps
+                    "F#"
+                    ".fsproj"
+                    ("fsharp-analyzers", usesAny _.IsFSharpAnalyzers)
+                    ("fsmutate", usesAny _.IsFsmutate)
+
             let! fsmutate =
-                if usesFsmutate then
+                if usesAny _.IsFsmutate then
                     async {
                         let! state = find Tools.fsmutate
                         return [ describe "fsmutate" state ]
@@ -148,16 +175,8 @@ let run
                 else
                     async.Return []
 
-            let usesStryker =
-                config.Steps
-                |> List.exists (fun step ->
-                    match step.Work with
-                    | Builtin(Stryker _) -> true
-                    | Builtin _
-                    | Command _ -> false)
-
             let! stryker =
-                if usesStryker then
+                if usesAny _.IsStryker then
                     async {
                         let! state = find Tools.stryker
                         return [ describe "Stryker" state ]
@@ -180,6 +199,7 @@ let run
                     yield! floorplan
                     yield! fsmutate
                     yield! stryker
+                    yield! missingSteps
 
                     for step in config.Steps do
                         match step.Work with
