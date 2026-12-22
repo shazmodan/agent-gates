@@ -74,7 +74,7 @@ let private initTests =
                         "src/A.csproj", csharp
                         "src/A.cs", "public static class A\n{\n    public static int B => 1;\n}\n"
                     ],
-                    [ "build"; "format"; "nuget-audit" ]
+                    [ "build"; "format"; "csharp-complexity"; "nuget-audit" ]
                     "F#",
                     [
                         "dotnet-tools.json", ownFile "dotnet-tools.json"
