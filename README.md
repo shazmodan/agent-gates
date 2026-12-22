@@ -151,7 +151,7 @@ A hook in `.claude/settings.json`, which runs it after every edit. Exit code 2 s
 
 #### GitHub Copilot in VS Code
 
-A hook in `.github/hooks/change-guard.json`, which runs it when Copilot wants to finish. If there are findings, Copilot is told to run it and goes on:
+A hook in `.github/hooks/change-guard.json`, which runs it when Copilot wants to finish. If there are errors, Copilot is told to run it and goes on. Warnings let it finish, unless you add `--fail-on warning`:
 
 ```json
 {
@@ -160,8 +160,8 @@ A hook in `.github/hooks/change-guard.json`, which runs it when Copilot wants to
     "agentStop": [
       {
         "type": "command",
-        "bash": "dotnet change-guard --since main >&2; case $? in 0) ;; 1) echo '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}';; *) exit 2;; esac",
-        "powershell": "dotnet change-guard --since main > $null; if ($LASTEXITCODE -eq 1) { '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}' } elseif ($LASTEXITCODE -ne 0) { exit 2 }",
+        "bash": "dotnet tool restore >&2 || exit 2; dotnet change-guard --since main >&2; case $? in 0) ;; 1) echo '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}';; *) exit 2;; esac",
+        "powershell": "dotnet tool restore > $null; if ($LASTEXITCODE -ne 0) { exit 2 }; dotnet change-guard --since main > $null; if ($LASTEXITCODE -eq 1) { '{\"decision\":\"block\",\"reason\":\"Run dotnet change-guard --since main and fix what it reports.\"}' } elseif ($LASTEXITCODE -ne 0) { exit 2 }",
         "timeoutSec": 120
       }
     ]
@@ -169,9 +169,11 @@ A hook in `.github/hooks/change-guard.json`, which runs it when Copilot wants to
 }
 ```
 
-- Choose **Copilot** as the session target in the Chat view, and trust the folder: hooks of a repository only run in a trusted one. **Open Customizations > Hooks** shows whether the hook is found. It needs a version of VS Code with [agent hooks](https://code.visualstudio.com/docs/agent-customization/hooks).
-- The hook for Claude Code does not do the same here. Copilot reads `.claude/settings.json` too, but takes exit code 2 as a warning for you and goes on.
-- When change-guard itself cannot run, or the time is over, Copilot may finish although nothing was checked. After eight continuations in a row it may finish too.
+To turn it on, choose **Copilot** as the session target in the Chat view, trust the folder, and start a new session. **Open Customizations > Hooks** shows whether the hook is found. It needs a version of VS Code with [agent hooks](https://code.visualstudio.com/docs/agent-customization/hooks), and `chat.useHooks` must not be off in your settings.
+
+- The hook for Claude Code does not do the same in Copilot, although Copilot reads `.claude/settings.json` too: there, a hook after an edit cannot send its report to the agent with exit code 2.
+- When change-guard cannot run or the time is over, Copilot may finish although nothing was checked. VS Code only shows that when `chat.hooks.showWarnings` is on. After eight continuations in a row Copilot may finish too.
+- Copilot CLI and the cloud agent run the same hook. Where there is no local `main`, as in many fresh clones, nothing is checked; use `--since origin/main` there.
 
 #### CI
 
