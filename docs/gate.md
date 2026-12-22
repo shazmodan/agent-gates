@@ -123,7 +123,7 @@ To do it yourself:
 
 ### Architecture with Floorplan
 
-The step `floorplan-diff` makes a model of the solution with [Floorplan](https://github.com/shazmodan/floorplan), for the change and for the base, and compares them. `gate init` adds it to a solution with F# projects when the tool is installed.
+The step `floorplan-diff` makes a model of the solution with [Floorplan](https://github.com/shazmodan/floorplan), for the change and for the base, and compares them. `gate init` adds it to a solution when the tool is installed. It works for C#, F# and solutions with both.
 
 **The package `Floorplan` on nuget.org is another one, of somebody else.** Make the package from the repository, and name only its directory as the source:
 

@@ -170,7 +170,7 @@ let private stepTests =
         ]
 
 let private initTests =
-    testCase "gate init adds the step to a solution with F# when the tool is there"
+    testCase "gate init adds the step to a solution when the tool is there"
     <| fun () ->
         let init files state =
             use repo = FixtureRepo.CreateFrom files
@@ -194,7 +194,7 @@ let private initTests =
         let withSolution = [ "A.sln", ""; "A.fsproj", "<Project />" ]
         Expect.isTrue (fst (init withSolution Tools.Available)) "there"
         Expect.isFalse (fst (init [ "A.fsproj", "<Project />" ] Tools.Available)) "no solution"
-        Expect.isFalse (fst (init [ "A.sln", ""; "A.csproj", "<Project />" ] Tools.Available)) "no F#"
+        Expect.isTrue (fst (init [ "A.sln", ""; "A.csproj", "<Project />" ] Tools.Available)) "only C#"
 
         let isThere, lines =
             init withSolution (Tools.Missing(Tools.installCommands "none" Tools.floorplan))

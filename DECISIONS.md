@@ -1,5 +1,13 @@
 # Decisions
 
+## ADR-035 — The gates are for C# and F#, also in one solution (2026-12-22)
+Context: the steps were written for both languages, but only F# had a fixture, and `gate init` added `floorplan-diff` only with F# projects.
+Decision:
+- The fixture `tests/fixtures/Mixed` has C# and F# projects that call each other. One test plants a problem in each language and expects both from `build`, `format`, `test` and `diff-coverage`; another does it for change-guard. `nuget-audit` reads packages and not source, so it has no case there.
+- `gate init` adds `floorplan-diff` to every solution when the tool is installed, because Floorplan reads C# too.
+- `fsharp-analyzers` and `fsmutate` stay for F#. Complexity and mutation testing of C# get steps of their own.
+Deviation from plan: no.
+
 ## ADR-034 — Comments that silence F# analyzers are CG001 (2026-12-22)
 Context: `// fsharpanalyzer: ignore-line FCC001` silences an analyzer (ADR-023), and nothing reported it.
 Decision:
