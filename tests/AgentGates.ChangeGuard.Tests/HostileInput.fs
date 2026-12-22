@@ -35,14 +35,14 @@ let withStack (megabytes: int) (work: unit -> 'T) : 'T =
     thread.Start()
     completion.Task.GetAwaiter().GetResult()
 
-/// Scans with the real time limit and checks time and memory. Memory is counted on the scanning
-/// thread, because a count for the whole process would include other tests. `scanText` is the part
-/// of a scanner that runs on that thread.
-let expectBounded
+/// Scans with the real time limit, checks the time, and gives the memory that was allocated too.
+/// Memory is counted on the scanning thread, because a count for the whole process would include
+/// other tests. `scanText` is the part of a scanner that runs on that thread.
+let private scanInTime
     (scanText: string -> string -> CancellationToken -> (Occurrence list -> unit) -> FileScan)
     (path: string)
     (source: string)
-    : FileScan =
+    : FileScan * int64 =
     let allocated = ref 0L
     use finished = new ManualResetEventSlim()
     let watch = Stopwatch.StartNew()
@@ -60,5 +60,16 @@ let expectBounded
     Expect.isLessThan watch.Elapsed (TimeSpan.FromSeconds 25.0) "time"
     // After a timeout the thread ends as soon as it leaves the parser.
     Expect.isTrue (finished.Wait(TimeSpan.FromSeconds 60.0)) "the thread ended"
-    Expect.isLessThan allocated.Value maxAllocated "memory"
+    result, allocated.Value
+
+/// Scans with the real time limit and checks time and memory.
+let expectBounded scanText (path: string) (source: string) : FileScan =
+    let result, allocated = scanInTime scanText path source
+    Expect.isLessThan allocated maxAllocated "memory"
     result
+
+/// For input that only the time limit ends: checks that it does. What is allocated until then
+/// depends on the speed of the machine, so it is not checked.
+let expectTimedOut scanText (path: string) (source: string) : unit =
+    let result, _ = scanInTime scanText path source
+    Expect.isTrue result.TimedOut "the time limit ended it"

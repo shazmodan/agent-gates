@@ -951,12 +951,15 @@ let hostileInputTests =
 
                     "every combination of 16 symbols that give two",
                     repeat 10 ("#if " + String.Join("==", [ for i in 1..16 -> $"S{i}" ]) + "\n#endif\n")
-                    // Far too many sets to try, so the time limit ends it.
-                    "every combination of 32 symbols that give two",
-                    repeat 10 ("#if " + String.Join("==", [ for i in 1..32 -> $"S{i}" ]) + "\n#endif\n")
                 ] do
                 testCase $"#if in a hostile file takes bounded time and memory: {name}"
                 <| fun () -> expectBounded CSharpScan.scanText "src/A.cs" source |> ignore
+
+            // Far too many sets to try.
+            testCase "#if in a hostile file is given up on in time: every combination of 32 symbols that give two"
+            <| fun () ->
+                String.replicate 10 ("#if " + String.Join("==", [ for i in 1..32 -> $"S{i}" ]) + "\n#endif\n")
+                |> expectTimedOut CSharpScan.scanText "src/A.cs"
 
             testCase "what the first parse found is kept when a later one is refused"
             <| fun () ->
