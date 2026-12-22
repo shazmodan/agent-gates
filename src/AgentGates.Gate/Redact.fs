@@ -55,8 +55,15 @@ let create (variables: (string * string) list) : string -> string =
             else
                 text
 
-        (text, secrets)
-        ||> List.fold (fun text secret -> text.Replace(secret, mark, StringComparison.Ordinal))
+        let text =
+            (text, secrets)
+            ||> List.fold (fun text secret -> text.Replace(secret, mark, StringComparison.Ordinal))
+
+        // The address of a file, such as NuGet.config, is not in the environment.
+        if text.Contains '@' then
+            withPassword.Replace(text, $"://{mark}@")
+        else
+            text
 
     fun text ->
         let replaced = replace text

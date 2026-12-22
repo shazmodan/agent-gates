@@ -21,40 +21,58 @@ let private manifest version =
 
 let private oneProject = [ "src/A.fsproj", project ""; "src/A.fs", "module A\n" ]
 
-/// Stands in for `dotnet`: writes what the real one would, keeps the calls, and fails at one of them.
-type private FakeDotnet(repo: FixtureRepo, failAt: string) =
+/// Stands in for `dotnet`: writes what the real one would, keeps the calls that change something, and fails or
+/// throws at one of them. `centralFile` is where the project has its package versions.
+type private FakeDotnet(repo: FixtureRepo, failAt: string, ?throws: bool, ?centralFile: string) =
     let calls = ResizeArray<string>()
+
+    let write (args: string list) =
+        if args.Head = "new" then
+            repo.Write(".config/dotnet-tools.json", "{\"version\":1,\"tools\":{}}")
+        elif args.Head = "tool" && args[1] = "install" then
+            let path =
+                if File.Exists(repo.FullPath "dotnet-tools.json") then
+                    "dotnet-tools.json"
+                else
+                    ".config/dotnet-tools.json"
+
+            repo.Write(path, manifest "0.43.1")
+        elif args.Head = "add" then
+            repo.Write(args[1], project $"<PackageReference Include=\"{package}\" Version=\"0.1.1\" />")
+            repo.Write("src/packages.lock.json", "{}")
+
+            centralFile
+            |> Option.iter (fun file -> repo.Write(file, "<Project>changed</Project>"))
 
     member _.Calls = List.ofSeq calls
 
-    member _.Run(args: string list) : Async<Result<unit, string>> =
+    member _.Run(args: string list) : Async<Result<string, string>> =
         async {
             let call = String.concat " " args
-            calls.Add call
 
-            // The real one can fail after it wrote something.
-            match args with
-            | [ "new"; _ ] -> repo.Write(".config/dotnet-tools.json", "{\"version\":1,\"tools\":{}}")
-            | "tool" :: "install" :: _ ->
-                let path =
-                    if File.Exists(repo.FullPath "dotnet-tools.json") then
-                        "dotnet-tools.json"
-                    else
-                        ".config/dotnet-tools.json"
+            if args.Head = "msbuild" then
+                let isCentral, file =
+                    match centralFile with
+                    | Some file -> "true", Path.Combine(repo.Root, file).Replace('\\', '/')
+                    | None -> "", ""
 
-                repo.Write(path, manifest "0.43.1")
-            | "add" :: path :: _ ->
-                repo.Write(path, project $"<PackageReference Include=\"{package}\" Version=\"0.1.1\" />")
+                return
+                    Ok
+                        $"{{\"Properties\":{{\"ManagePackageVersionsCentrally\":\"{isCentral}\",\"DirectoryPackagesPropsPath\":\"{file}\"}}}}"
+            elif args.Head = "nuget" then
+                return Ok "E https://api.nuget.org/v3/index.json\nD https://off.example.org\nEM /machine\n"
+            else
+                calls.Add call
+                // The real one can fail after it wrote something.
+                write args
 
-                if File.Exists(repo.FullPath "Directory.Packages.props") then
-                    repo.Write("Directory.Packages.props", "<Project>changed</Project>")
-            | _ -> ()
-
-            return
                 if failAt <> "" && call.Contains failAt then
-                    Error "no network"
+                    if defaultArg throws false then
+                        invalidOp "stopped"
+
+                    return Error "no network"
                 else
-                    Ok()
+                    return Ok ""
         }
 
 let private setUpWith (dotnet: FakeDotnet) toolState hasAnalyzers (repo: FixtureRepo) force =
@@ -130,6 +148,37 @@ let tests =
                 Expect.stringContains lines "src/A.fsproj" "which project"
                 Expect.stringContains lines "fsharp-analyzers 0.43.1" "which tool"
 
+                Expect.stringContains
+                    lines
+                    "sources of this repository are https://api.nuget.org/v3/index.json, /machine."
+                    "from where"
+
+            testCase "a project with central package versions"
+            <| fun () ->
+                let central = "Directory.Packages.props"
+                use repo = FixtureRepo.CreateFrom((central, "<Project />") :: oneProject)
+                let dotnet = FakeDotnet(repo, "", centralFile = central)
+                Expect.isOk (setUp dotnet repo) "set up"
+                Expect.contains dotnet.Calls (addPackage "./src/A.fsproj") "added"
+                Expect.equal (stepOf repo) (Some [ path ]) "the step"
+
+            testCase "central package versions in a file that is not of the repository are refused"
+            <| fun () ->
+                for file in [ "../Directory.Packages.props"; "ignored.props" ] do
+                    use repo =
+                        FixtureRepo.CreateFrom(
+                            (".gitignore", "ignored.props")
+                            :: ("ignored.props", "<Project />")
+                            :: oneProject
+                        )
+
+                    let before = snapshot repo
+                    let dotnet = FakeDotnet(repo, "", centralFile = file)
+                    let reason = Expect.wantError (setUp dotnet repo) file
+                    Expect.stringContains reason "not a file of this repository" $"{file}: why"
+                    Expect.isEmpty dotnet.Calls $"{file}: nothing ran"
+                    Expect.equal (snapshot repo) before $"{file}: not touched"
+
             testCase "a tool manifest that is there is used"
             <| fun () ->
                 use repo =
@@ -150,8 +199,9 @@ let tests =
                         ]
 
                 let dotnet = FakeDotnet(repo, "")
-                Expect.isOk (setUp dotnet repo) "set up"
+                let lines = Expect.wantOk (setUp dotnet repo) "set up" |> String.concat "\n"
                 Expect.equal dotnet.Calls [ "tool restore"; "restore ./src/A.fsproj" ] "nothing installed"
+                Expect.stringContains lines "Restored the tools of the tool manifest." "all of them"
                 Expect.equal (stepOf repo) (Some [ path ]) "the step"
 
             testCase "other versions are refused, because the tool and the package have to fit together"
@@ -164,6 +214,17 @@ let tests =
                             "src/A.fsproj", project $"<PackageReference Include=\"{package}\" Version=\"0.9.0\" />"
                             "src/A.fs", "module A\n"
                         ]
+                        "the package, with its version in an element",
+                        [
+                            "src/A.fsproj",
+                            project
+                                $"<PackageReference Include=\"{package}\"><Version>0.9.0</Version></PackageReference>"
+                            "src/A.fs", "module A\n"
+                        ]
+                        "the package, for all projects",
+                        ("Directory.Packages.props",
+                         $"<Project><ItemGroup><GlobalPackageReference Include=\"{package}\" Version=\"0.9.0\" /></ItemGroup></Project>")
+                        :: oneProject
                         "the package, with central versions",
                         [
                             "Directory.Packages.props",
@@ -222,6 +283,97 @@ let tests =
                 Expect.isOk (setUpWith dotnet Tools.Available true repo true) "with --force"
                 Expect.equal (stepOf repo) (Some [ path ]) "replaced"
 
+            testCase "the version of something else is not that of the package"
+            <| fun () ->
+                let text =
+                    $"<Project><ItemGroup><PackageReference Include=\"{package}\" /><PackageReference Include=\"Other\"><Version>9.0.0</Version></PackageReference></ItemGroup><PropertyGroup><Version>3.0.0</Version></PropertyGroup></Project>"
+
+                use repo = FixtureRepo.CreateFrom [ "src/A.fsproj", text; "src/A.fs", "module A\n" ]
+                Expect.isOk (setUp (FakeDotnet(repo, "")) repo) "set up"
+
+            testCase "a failure after gate.json was written puts every file back"
+            <| fun () ->
+                // Too large to add to it, which is seen last.
+                let ignored = String('#', 1_000_001)
+                use repo = FixtureRepo.CreateFrom((".gitignore", ignored) :: oneProject)
+                let before = snapshot repo
+                let dotnet = FakeDotnet(repo, "")
+                let reason = Expect.wantError (setUp dotnet repo) "refused"
+                Expect.stringContains reason ".gitignore is too large" "why"
+                Expect.isNonEmpty dotnet.Calls "it installed"
+                Expect.equal (snapshot repo) before "as before"
+
+            testCase "something unexpected puts every file back"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom oneProject
+                let before = snapshot repo
+                let dotnet = FakeDotnet(repo, "add ", throws = true)
+                Expect.throws (fun () -> setUp dotnet repo |> ignore) "not hidden"
+                Expect.isNonEmpty dotnet.Calls "it started"
+                Expect.equal (snapshot repo) before "as before"
+
+            testCase "gate init without the option names it, and the version of the tool that fits"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom oneProject
+
+                let find (tool: Tools.Tool) =
+                    async.Return(Tools.Missing(Tools.installCommands repo.Root tool))
+
+                let lines =
+                    Init.run find (repo.Open()) None false
+                    |> Async.RunSynchronously
+                    |> fun result -> Expect.wantOk result "written"
+                    |> String.concat "\n"
+
+                Expect.stringContains lines "dotnet tool install fsharp-analyzers --version 0.43.1" "the version"
+                Expect.stringContains lines "`dotnet gate init --force --fsharp-analyzers`" "the option"
+
+            testCase "the option of the command line"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "A.csproj", "<Project />" ]
+                use out = new StringWriter()
+                use err = new StringWriter()
+
+                let host: Cli.Host =
+                    {
+                        CacheDirectory = Error "none"
+                        StepSummary = None
+                        Analyzers = FSharpAnalyzersStep.installed
+                        Floorplan = FloorplanStep.installed
+                        Fsmutate = FsmutateStep.installed
+                    }
+
+                let code =
+                    Cli.runWith
+                        host
+                        repo.Root
+                        Threading.CancellationToken.None
+                        out
+                        err
+                        [| "init"; "--fsharp-analyzers" |]
+
+                Expect.equal code 2 "refused"
+                Expect.stringContains (err.ToString()) "has no F# project" "by the setup"
+
+            testCase "gate init keeps the version that the project uses"
+            <| fun () ->
+                let packages = tempDirectory "agent-gates-packages"
+
+                try
+                    let at version =
+                        $"{{nuget}}/fsharp.cognitivecomplexity.analyzers/{version}/analyzers/dotnet/fs"
+
+                    for version in [ "0.1.1"; "0.2.0" ] do
+                        Directory.CreateDirectory((at version).Replace("{nuget}", packages)) |> ignore
+
+                    let used = FSharpAnalyzersStep.usedIn packages
+                    Expect.equal (used [ "0.1.1" ]) (Some(at "0.1.1")) "not the newest"
+                    Expect.equal (used [ "0.3.0" ]) None "it is not there"
+                    Expect.equal (used [ "../0.1.1" ]) (Some(at "0.2.0")) "no version"
+                    Expect.equal (used []) (Some(at "0.2.0")) "not known"
+                finally
+                    deleteTreeWithRetry packages
+
             testCase "a failure puts every file back"
             <| fun () ->
                 let files =
@@ -240,7 +392,7 @@ let tests =
                     ] do
                     use repo = FixtureRepo.CreateFrom files
                     let before = snapshot repo
-                    let dotnet = FakeDotnet(repo, failAt)
+                    let dotnet = FakeDotnet(repo, failAt, centralFile = "Directory.Packages.props")
                     Expect.isError (setUpWith dotnet toolState hasAnalyzers repo true) name
                     Expect.isNonEmpty dotnet.Calls $"{name}: it started"
                     Expect.equal (snapshot repo) before $"{name}: as before"

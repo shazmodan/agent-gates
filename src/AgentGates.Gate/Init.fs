@@ -320,6 +320,13 @@ let runWith
                                 yield! missing "change-guard" changeGuard
                                 yield! missing "format" fantomas
                                 yield! missing "fsharp-analyzers" (fst analyzers)
+
+                                match fst analyzers with
+                                | Tools.Missing _ ->
+                                    "  Or run `dotnet gate init --force --fsharp-analyzers`, which also adds the analyzers."
+                                | Tools.Available
+                                | Tools.Broken _ -> ()
+
                                 yield! missing "floorplan-diff" floorplan
 
                                 if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
@@ -364,6 +371,21 @@ let runWithAnalyzers
                         })
     }
 
-/// Writes the files, with the analyzers for F# that are in the packages of the user.
-let run (find: Tools.Tool -> Async<Tools.State>) =
-    runWith FSharpAnalyzersStep.findPackage find
+/// Writes the files, with the analyzers for F# that a project uses.
+let run
+    (find: Tools.Tool -> Async<Tools.State>)
+    (repo: Git.Repo)
+    (solution: string option)
+    (force: bool)
+    : Async<Result<string list, string>> =
+    let findAnalyzers (root: string) =
+        async {
+            let! files = filesOf repo
+
+            match files |> Result.map (AnalyzerSetup.usedVersions root) with
+            | Ok(Some versions) -> return! FSharpAnalyzersStep.findPackage versions root
+            | Ok None
+            | Error _ -> return None
+        }
+
+    runWith findAnalyzers find repo solution force

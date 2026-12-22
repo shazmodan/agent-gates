@@ -5,7 +5,9 @@ Context: the step `fsharp-analyzers` needs a tool, a package in a project and a 
 Decision:
 - `dotnet gate init --fsharp-analyzers` does all of it. Without the option `gate init` installs nothing, as before.
 - The versions of the tool and the package are constants of the gate, because analyzers only load in a tool with the same version of their SDK. Another version in the repository is refused, not changed. A new release of the analyzers therefore needs a new release of the gate.
-- `dotnet add package` and `dotnet tool install` change the files, not the gate: they know central package versions and set `PrivateAssets`. The names and versions are constants, and the sources are those of the repository.
+- `dotnet add package` and `dotnet tool install` change the files, not the gate: they know central package versions and set `PrivateAssets`. The names and versions are constants.
+- The package sources are those of the repository, and are printed: private feeds and mirrors have to work, and a person who runs the gate already runs code of the repository.
+- `gate init` without the option now uses the version of the package that a project names, and not the newest one that is on the computer.
 - The files that can change are read first, and put back when anything fails or the command is cancelled. Links are refused. A process that is killed can still leave the tool or the package behind.
 Deviation from plan: yes (plan 05 has no option that installs).
 

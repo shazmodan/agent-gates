@@ -8,16 +8,16 @@ open System.Xml
 open AgentGates.Core
 open AgentGates.Core.Process
 
-/// The versions that fit together: analyzers only load in a tool with the same version of their SDK.
-let toolVersion = "0.43.1"
+let toolVersion = Tools.fsharpAnalyzersVersion
 
+/// The version that fits the tool.
 let packageVersion = "0.1.1"
 
 /// What it uses of the computer.
 type Host =
     {
-        /// Runs `dotnet` with these arguments at the top of the repository.
-        Dotnet: string list -> Async<Result<unit, string>>
+        /// Runs `dotnet` with these arguments at the top of the repository, and gives its output.
+        Dotnet: string list -> Async<Result<string, string>>
         Find: Tools.Tool -> Async<Tools.State>
         /// Where the analyzers of `gate.json` are, or why they cannot be used.
         FindAnalyzers: string list -> Async<Result<string list, string>>
@@ -33,7 +33,7 @@ let hostFor (root: string) : Host =
                 async {
                     match! FSharpAnalyzersStep.runDotnet root (TimeSpan.FromMinutes 10.0) "dotnet" args with
                     | Error e -> return Error(Process.describe e)
-                    | Ok result when result.ExitCode = 0 -> return Ok()
+                    | Ok result when result.ExitCode = 0 -> return Ok(redact result.StdOut)
                     | Ok result ->
                         let command = String.concat " " args
 
@@ -155,26 +155,129 @@ let private toolVersionIn (root: string) (path: string) : Result<string option, 
 let private packageIn (text: string) : bool * string list =
     let mutable isUsed = false
     let versions = ResizeArray<string>()
+    // How deep the element for the package is, while the reader is in it.
+    let mutable inside: int option = None
+
+    let addVersion (version: string) =
+        // The same version, and no other one.
+        versions.Add(version.Trim().TrimStart('[').TrimEnd(']'))
+
+    let isPackage (value: string) =
+        not (isNull value)
+        && value.Split ';'
+           |> Array.exists (fun name ->
+               name.Trim().Equals(FSharpAnalyzersStep.package, StringComparison.OrdinalIgnoreCase))
 
     let visit (reader: XmlReader) =
-        let isReference = reader.LocalName = "PackageReference"
+        if inside |> Option.exists (fun depth -> reader.Depth <= depth) then
+            inside <- None
 
-        if
-            (isReference || reader.LocalName = "PackageVersion")
-            && FSharpAnalyzersStep.package.Equals(reader.GetAttribute "Include", StringComparison.OrdinalIgnoreCase)
-        then
-            isUsed <- isUsed || isReference
+        match reader.LocalName with
+        | "PackageReference"
+        | "GlobalPackageReference"
+        | "PackageVersion" when
+            isPackage (reader.GetAttribute "Include")
+            || isPackage (reader.GetAttribute "Update")
+            ->
+            if
+                reader.LocalName <> "PackageVersion"
+                && isPackage (reader.GetAttribute "Include")
+            then
+                isUsed <- true
+
+            inside <- Some reader.Depth
 
             [ "Version"; "VersionOverride" ]
             |> List.map reader.GetAttribute
             |> List.filter (isNull >> not)
-            |> List.iter versions.Add
+            |> List.iter addVersion
 
-        false
+            false
+        | "Version"
+        | "VersionOverride" when inside.IsSome ->
+            addVersion (reader.ReadElementContentAsString())
+            true
+        | _ -> false
 
     match XmlInput.read text visit with
     | Ok() -> isUsed, List.ofSeq versions
     | Error _ -> false, []
+
+let private isShared (path: string) =
+    hasExtension ".props" path || hasExtension ".targets" path
+
+/// The versions of the package that these files of the repository name, and the file that refers to it.
+let private packageUse (root: string) (files: string list) : string option * string list =
+    let uses =
+        files
+        |> List.map (fun path -> path, packageIn (File.ReadAllText(Path.Combine(root, path))))
+
+    uses |> List.tryFind (snd >> fst) |> Option.map fst, uses |> List.collect (snd >> snd) |> List.distinct
+
+/// The versions of the package that the repository uses; None when no project refers to it.
+let usedVersions (root: string) (files: string list) : string list option =
+    let user, versions =
+        files
+        |> List.filter (fun path -> isShared path || hasExtension ".fsproj" path)
+        |> packageUse root
+
+    user |> Option.map (fun _ -> versions)
+
+/// The file for central package versions, if the project uses one: `dotnet add package` writes to it. The project can
+/// name any file for it, and MSBuild also takes that of a directory above the repository.
+let private centralFile (host: Host) (project: string) : Async<Result<string option, string>> =
+    async {
+        match!
+            host.Dotnet
+                [
+                    "msbuild"
+                    $"./{project}"
+                    "-getProperty:ManagePackageVersionsCentrally"
+                    "-getProperty:DirectoryPackagesPropsPath"
+                ]
+        with
+        | Error reason -> return Error reason
+        | Ok output ->
+            try
+                use document = JsonDocument.Parse output
+                let properties = document.RootElement.GetProperty "Properties"
+
+                let value (name: string) =
+                    properties.GetProperty(name).GetString()
+
+                let isCentral =
+                    (value "ManagePackageVersionsCentrally").Equals("true", StringComparison.OrdinalIgnoreCase)
+
+                return
+                    Ok(
+                        if isCentral then
+                            Some(value "DirectoryPackagesPropsPath")
+                        else
+                            None
+                    )
+            with
+            | :? JsonException
+            | :? InvalidOperationException
+            | :? Collections.Generic.KeyNotFoundException ->
+                return Error $"dotnet msbuild does not say where {project} has its package versions"
+    }
+
+/// The package sources that are on, for the person who has to trust them.
+let private sources (host: Host) : Async<string> =
+    async {
+        match! host.Dotnet [ "nuget"; "list"; "source"; "--format"; "short" ] with
+        | Error _ -> return "Look at the package sources with `dotnet nuget list source`."
+        | Ok output ->
+            let names =
+                Text.splitLines output
+                |> List.map _.Trim()
+                // The marks before the address: enabled, and of the machine.
+                |> List.filter (fun line -> line.StartsWith("E ") || line.StartsWith("EM "))
+                |> List.map (fun line -> line.Substring(line.IndexOf ' ' + 1).Trim())
+                |> String.concat ", "
+
+            return $"The package sources of this repository are {names}."
+    }
 
 /// Installs the tool and the package, or restores them when they are there, then does the rest of the work with the
 /// path of the analyzers for `gate.json`, and what it did. `files` are those of the repository. When anything fails,
@@ -186,15 +289,18 @@ let run
     (solution: string)
     (rest: string -> string list -> Async<Result<'T, string>>)
     : Async<Result<'T, string>> =
-    let read (path: string) =
-        File.ReadAllText(Path.Combine(root, path))
+    let isTests (path: string) =
+        FSharpAnalyzersStep.isTestProject (File.ReadAllText(Path.Combine(root, path)))
 
-    let chooseProject (projects: string list) =
-        projects
-        |> List.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
-        |> List.filter (fun path -> List.contains path files && not (FSharpAnalyzersStep.isTestProject (read path)))
-        |> List.sortBy (fun path -> path |> Seq.filter ((=) '/') |> Seq.length, path)
-        |> List.tryHead
+    let shared = files |> List.filter isShared
+
+    /// Files that `dotnet` can make, too: a project that asks for a lock file gets one.
+    let lockFiles =
+        files
+        |> List.filter (fun path -> hasExtension ".fsproj" path || hasExtension ".csproj" path)
+        |> List.map (fun path -> Path.Combine(Path.GetDirectoryName path, "packages.lock.json").Replace('\\', '/'))
+        |> List.append (files |> List.filter (isNamed "packages.lock.json"))
+        |> List.distinct
 
     /// The one version, or why it is another.
     let checkVersion (what: string) (wanted: string) (found: string list) =
@@ -203,6 +309,48 @@ let run
         | Some version ->
             Error
                 $"{what} is there with version {version}, and this gate sets up {wanted}; change the version, or write the step yourself (docs/gate.md)"
+
+    let refuseLinks (paths: string list) =
+        match paths |> List.tryFind (fun path -> isLink (Path.Combine(root, path))) with
+        | Some link -> Error $"{link} is a symbolic link"
+        | None -> Ok()
+
+    let toolVersions () =
+        toolManifests
+        |> List.map (toolVersionIn root)
+        |> List.fold
+            (fun all version ->
+                all
+                |> Result.bind (fun all -> version |> Result.map (fun v -> all @ Option.toList v)))
+            (Ok [])
+
+    /// The project that has or gets the package, and whether the tool and the package are there.
+    let prepare (projects: string list) =
+        let projects =
+            projects
+            |> List.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
+            |> List.filter (fun path -> List.contains path files)
+
+        let chosen =
+            projects
+            |> List.filter (isTests >> not)
+            |> List.sortBy (fun path -> path |> Seq.filter ((=) '/') |> Seq.length, path)
+            |> List.tryHead
+
+        match chosen with
+        | None -> Error $"{solution} has no F# project without tests, which the analyzers need"
+        | Some chosen ->
+            let user, versions = packageUse root (projects @ shared)
+
+            let project =
+                user |> Option.filter (hasExtension ".fsproj") |> Option.defaultValue chosen
+
+            refuseLinks (project :: ".config" :: toolManifests @ lockFiles)
+            |> Result.bind toolVersions
+            |> Result.bind (fun toolVersions ->
+                checkVersion "the tool fsharp-analyzers" toolVersion toolVersions
+                |> Result.bind (fun () -> checkVersion FSharpAnalyzersStep.package packageVersion versions)
+                |> Result.map (fun () -> project, not toolVersions.IsEmpty, user.IsSome))
 
     let install (project: string) (hasTool: bool) (hasPackage: bool) =
         [
@@ -239,99 +387,79 @@ let run
             | command :: others ->
                 match! host.Dotnet command with
                 | Error reason -> return Error reason
-                | Ok() -> return! runAll others
+                | Ok _ -> return! runAll others
         }
 
+    let checkCentralFile (project: string) =
+        async {
+            match! centralFile host project with
+            | Error reason -> return Error reason
+            | Ok None -> return Ok()
+            | Ok(Some file) ->
+                let relative = Path.GetRelativePath(root, file).Replace('\\', '/')
+
+                return
+                    if List.contains relative files then
+                        refuseLinks [ relative ]
+                    else
+                        Error
+                            $"the package versions of {project} are in {relative}, which is not a file of this repository; add {FSharpAnalyzersStep.package} {packageVersion} yourself (docs/gate.md)"
+        }
+
+    let whatItDid (project: string) (hasTool: bool) (hasPackage: bool) (sources: string) =
+        [
+            if hasTool then
+                "Restored the tools of the tool manifest."
+            else
+                $"Installed the tool fsharp-analyzers {toolVersion}."
+
+            if hasPackage then
+                $"Restored {project}, which has {FSharpAnalyzersStep.package}."
+            else
+                $"Added {FSharpAnalyzersStep.package} {packageVersion} to {project}."
+
+            sources
+        ]
+
     async {
-        let! projects = FSharpAnalyzersStep.findProjects root (Some solution)
-
-        let shared =
-            files
-            |> List.filter (fun path -> hasExtension ".props" path || hasExtension ".targets" path)
-
-        let prepared =
-            projects
-            |> Result.map chooseProject
-            |> Result.bind (function
-                | Some project -> Ok project
-                | None -> Error $"{solution} has no F# project without tests, which the analyzers need")
-            |> Result.bind (fun project ->
-                let written =
-                    [
-                        project
-                        ".config"
-                        yield! toolManifests
-                        yield! files |> List.filter (isNamed "Directory.Packages.props")
-                        yield! files |> List.filter (isNamed "packages.lock.json")
-                    ]
-
-                match written |> List.tryFind (fun path -> isLink (Path.Combine(root, path))) with
-                | Some link -> Error $"{link} is a symbolic link"
-                | None -> Ok project)
-            |> Result.bind (fun project ->
-                toolManifests
-                |> List.map (toolVersionIn root)
-                |> List.fold
-                    (fun all version ->
-                        Result.bind (fun all -> version |> Result.map (fun v -> all @ Option.toList v)) all)
-                    (Ok [])
-                |> Result.map (fun toolVersions -> project, toolVersions))
-            |> Result.bind (fun (project, toolVersions) ->
-                let uses =
-                    files
-                    |> List.filter (hasExtension ".fsproj")
-                    |> List.append shared
-                    |> List.map (fun path -> path, packageIn (read path))
-
-                let holder = uses |> List.tryFind (snd >> fst) |> Option.map fst
-
-                checkVersion "the tool fsharp-analyzers" toolVersion toolVersions
-                |> Result.bind (fun () ->
-                    checkVersion FSharpAnalyzersStep.package packageVersion (uses |> List.collect (snd >> snd)))
-                |> Result.map (fun () ->
-                    let project =
-                        holder |> Option.filter (hasExtension ".fsproj") |> Option.defaultValue project
-
-                    project, not toolVersions.IsEmpty, holder.IsSome))
-
-        match prepared with
+        match! FSharpAnalyzersStep.findProjects root (Some solution) with
         | Error reason -> return Error reason
-        | Ok(project, hasTool, hasPackage) ->
-            let canChange =
-                [
-                    yield! toolManifests
-                    Config.defaultName
-                    ".gitignore"
-                    project
-                    yield! shared
-                    yield! files |> List.filter (isNamed "packages.lock.json")
-                ]
+        | Ok projects ->
+            match prepare projects with
+            | Error reason -> return Error reason
+            | Ok(project, hasTool, hasPackage) ->
+                match!
+                    (if hasPackage then
+                         async.Return(Ok())
+                     else
+                         checkCentralFile project)
+                with
+                | Error reason -> return Error reason
+                | Ok() ->
+                    let canChange =
+                        toolManifests
+                        @ [ Config.defaultName; ".gitignore"; project ]
+                        @ shared
+                        @ lockFiles
 
-            return!
-                orPutBack
-                    root
-                    canChange
-                    (async {
-                        match! runAll (install project hasTool hasPackage) with
-                        | Error reason -> return Error reason
-                        | Ok() ->
-                            let! tool = host.Find Tools.fsharpAnalyzers
-                            let! analyzers = host.FindAnalyzers [ path ]
+                    return!
+                        orPutBack
+                            root
+                            canChange
+                            (async {
+                                match! runAll (install project hasTool hasPackage) with
+                                | Error reason -> return Error reason
+                                | Ok() ->
+                                    let! tool = host.Find Tools.fsharpAnalyzers
+                                    let! analyzers = host.FindAnalyzers [ path ]
 
-                            match tool, analyzers with
-                            | Tools.Missing _, _ -> return Error "fsharp-analyzers is not there after it was installed"
-                            | Tools.Broken reason, _ -> return Error $"fsharp-analyzers does not work: {reason}"
-                            | _, Error reason -> return Error reason
-                            | Tools.Available, Ok _ ->
-                                return!
-                                    rest
-                                        path
-                                        [
-                                            if not hasTool then
-                                                $"Installed the tool fsharp-analyzers {toolVersion}."
-
-                                            if not hasPackage then
-                                                $"Added {FSharpAnalyzersStep.package} {packageVersion} to {project}."
-                                        ]
-                    })
+                                    match tool, analyzers with
+                                    | Tools.Missing _, _ ->
+                                        return Error "fsharp-analyzers is not there after it was installed"
+                                    | Tools.Broken reason, _ -> return Error $"fsharp-analyzers does not work: {reason}"
+                                    | _, Error reason -> return Error reason
+                                    | Tools.Available, Ok _ ->
+                                        let! sources = sources host
+                                        return! rest path (whatItDid project hasTool hasPackage sources)
+                            })
     }
