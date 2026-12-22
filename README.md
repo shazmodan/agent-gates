@@ -55,19 +55,22 @@ error change-guard CG001 src/Auth/TokenService.cs:42:1: new suppression: #pragma
 
 ### Languages
 
-The same `gate.json` works for C#, for F# and for a solution with both. Steps for one language ignore the projects of the other.
+The gate works for C#, for F# and for a solution with both. Leave out the steps of a language that the repository does not have.
 
-| What it checks | C# | F# | Installed by `gate init` |
+| What it checks | C# | F# | What to install |
 |---|---|---|---|
-| Build, tests, coverage of changed lines | `build`, `test`, `diff-coverage` | the same | nothing to install |
-| Packages with known vulnerabilities | `nuget-audit` | the same | nothing to install |
-| Format | `format` (`dotnet format`) | `format` (Fantomas) | no, it says how |
-| Ways around the checks, such as suppressed warnings and weaker tests | `change-guard` | the same | no, it says how |
-| Complexity of functions | `csharp-complexity` | `fsharp-analyzers` | C#: nothing to install. F#: with `--fsharp-analyzers` |
-| Mutation tests | `stryker` ([Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/)) | `fsmutate` | no, add the step yourself |
-| Architecture | `floorplan-diff` | the same | no |
+| Build and tests | `build`, `test` | the same | nothing |
+| Coverage of changed lines | `diff-coverage` | the same | the package `coverlet.collector` in the test projects |
+| Packages with known vulnerabilities | `nuget-audit` | the same | nothing |
+| Format | `format` (`dotnet format`) | `format` (Fantomas) | C#: nothing. F#: the tool `fantomas` |
+| Ways around the checks, such as suppressed warnings and weaker tests | `change-guard` | the same | the tool `AgentGates.ChangeGuard` |
+| Complexity of functions | `csharp-complexity` \* | `fsharp-analyzers` | C#: nothing. F#: `dotnet gate init --fsharp-analyzers` \* does it |
+| Mutation tests | `stryker` \* ([Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/)) | `fsmutate` | C#: the tool `dotnet-stryker`. F#: the tool `AgentGates.FsMutate` |
+| Architecture | `floorplan-diff` | the same | [Floorplan](docs/gate.md#architecture-with-floorplan) |
 
-`stryker` and `csharp-complexity` are in versions after 0.1.1. `dotnet gate doctor` says which of these steps a repository lacks for its languages.
+\* In versions after 0.1.1.
+
+`dotnet gate init` writes the steps that can run, and says how to install the tools of the others. Without Fantomas it leaves out `format` when there is any F# code, also for the C# code beside it. You add the steps for mutation tests yourself. In versions after 0.1.1, `dotnet gate doctor` says when a language has no step for complexity or mutation tests.
 
 Configuration, options and output are in [docs/gate.md](docs/gate.md). How to connect it to Claude Code, GitHub Copilot and GitHub Actions is in [docs/agents.md](docs/agents.md).
 

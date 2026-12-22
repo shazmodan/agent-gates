@@ -185,11 +185,20 @@ let private initTests =
                         Expect.wantOk (initWith (fun _ -> Tools.Available) repo None false) "written"
                         |> String.concat "\n"
 
+                    let links =
+                        Map.ofList
+                            [
+                                "'stryker'", "#mutation-testing-with-strykernet"
+                                "'fsmutate'", "#mutation-testing-with-fsmutate"
+                            ]
+
                     for name in expected do
                         Expect.stringContains text name $"{files}"
+                        Expect.stringContains text links[name] $"{name} has its own text"
 
                     for name in others do
                         Expect.isFalse (text.Contains name) $"{name} for {files}"
+                        Expect.isFalse (text.Contains links[name]) $"the text of {name} for {files}"
 
             testCase "tests beside other code are not left out"
             <| fun () ->
@@ -422,16 +431,38 @@ let private doctorTests =
 
                 Expect.equal (named [ "A.csproj", csharp ] $"{build}, {test}") [ "csharp-complexity"; "stryker" ] "C#"
 
-                let every =
+                for language, project, complexity, mutation in
                     [
-                        build
-                        test
-                        "{ \"id\": \"a\", \"builtin\": \"csharp-complexity\" }"
-                        "{ \"id\": \"m\", \"builtin\": \"stryker\", \"project\": \"A.csproj\", \"tests\": [\"T.csproj\"] }"
-                    ]
-                    |> String.concat ", "
+                        "C#", "A.csproj", "csharp-complexity", "stryker"
+                        "F#", "A.fsproj", "fsharp-analyzers", "fsmutate"
+                    ] do
+                    let every =
+                        [
+                            build
+                            test
+                            $"{{ \"id\": \"a\", \"builtin\": \"{complexity}\" }}"
+                            $"{{ \"id\": \"m\", \"builtin\": \"{mutation}\", \"project\": \"{project}\", \"tests\": [\"{project}\"] }}"
+                        ]
+                        |> String.concat ", "
 
-                Expect.equal (named [ "A.csproj", csharp ] every) [] "nothing is missing"
+                    let text, _ = textOf [ project, fsharp ] every
+                    Expect.isFalse (text.Contains "advice   no step") $"{language}: {text}"
+
+            testCase "gate doctor sees a project that git does not have yet, as gate init does"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom [ "a", "a" ]
+                repo.Write("B.fsproj", fsharp)
+
+                let text, _ =
+                    Doctor.run
+                        (fun _ -> async.Return Tools.Available)
+                        (Ok "x")
+                        (repo.Open())
+                        (parse "{ \"steps\": [ { \"id\": \"build\", \"builtin\": \"build\" } ] }")
+                    |> Async.RunSynchronously
+                    |> Doctor.report
+
+                Expect.stringContains text "'fsharp-analyzers'" text
 
             testCase "everything is there"
             <| fun () ->

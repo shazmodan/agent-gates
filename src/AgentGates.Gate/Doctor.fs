@@ -42,7 +42,7 @@ let run
         let! git = ask root "git" [ "--version" ]
         let! sdk = ask root "dotnet" [ "--version" ]
         let! since = ChangeGuardStep.findBase repo None
-        let! files = Git.listFiles repo None
+        let! files = Init.filesOf repo
 
         let general =
             [
