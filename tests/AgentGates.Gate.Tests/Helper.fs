@@ -115,11 +115,15 @@ let main (args: string list) : int =
             Console.Error.WriteLine "dotnet-sightlines does not exist."
             1
         | "crash" -> 2
-        | "stale" ->
+        | "stale"
+        | "stale-failed" ->
             Console.Error.WriteLine "[  5.4s] The build failed; locating MSBuild to load what did build"
+            // From the build, about another tool. It is also what `dotnet` says when Sightlines itself is missing.
+            Console.Error.WriteLine "Run \"dotnet tool restore\" to make the \"other\" command available."
             Directory.CreateDirectory output |> ignore
             File.WriteAllText(Path.Combine(output, "sightlines.json"), JsonSerializer.Serialize modules)
-            0
+            // Version 0.1.0 ends with 0 then, later ones with 1.
+            if mode = "stale" then 0 else 1
         | _ ->
             Directory.CreateDirectory output |> ignore
             File.WriteAllText(Path.Combine(output, "sightlines.json"), JsonSerializer.Serialize modules)

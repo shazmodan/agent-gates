@@ -24,6 +24,15 @@ let modelPath = "model/sightlines.json"
 /// Why a step could not do its work, with lines of the output of its program.
 type private Problem = string * string list
 
+/// Whether Sightlines said that it could not build the solution. It goes on with what an earlier build left then.
+/// Version 0.1.0 ends with 0, later ones with 1.
+let private buildFailed (result: Process.ProcessResult) =
+    let says (text: string) =
+        result.StdErr.Contains(text, StringComparison.Ordinal)
+        || result.StdOut.Contains(text, StringComparison.Ordinal)
+
+    says "The build failed"
+
 let private runTool redact (executable: string, firstArgs: string list) root (step: Step) (args: string list) =
     async {
         let spec = Process.spec executable (firstArgs @ args) root
@@ -42,7 +51,8 @@ let private runTool redact (executable: string, firstArgs: string list) root (st
         return
             match outcome with
             | Error e -> Error(Process.describe e, [])
-            | Ok result when isMissingTool Tools.sightlines.Command result ->
+            // The output of a failed build can say what `dotnet` says about a missing tool.
+            | Ok result when isMissingTool Tools.sightlines.Command result && not (buildFailed result) ->
                 Error(
                     "GATE002: Sightlines is not installed; use `dotnet tool restore` or `dotnet tool install Sightlines`",
                     lastLines redact result
@@ -63,15 +73,10 @@ let private analyze redact tool root (solution: string option) (step: Step) : As
         return
             result
             |> Result.bind (fun result ->
-                let says (text: string) =
-                    result.StdErr.Contains(text, StringComparison.Ordinal)
-                    || result.StdOut.Contains(text, StringComparison.Ordinal)
-
-                if result.ExitCode <> 0 then
-                    Error($"sightlines analyze ended with exit code {result.ExitCode}", lastLines redact result)
-                // It goes on with what an earlier build left then, and ends with 0.
-                elif says "The build failed" then
+                if buildFailed result then
                     Error("sightlines analyze could not build the solution", lastLines redact result)
+                elif result.ExitCode <> 0 then
+                    Error($"sightlines analyze ended with exit code {result.ExitCode}", lastLines redact result)
                 else
                     OutputDirectory.findResult root step.Id modelPath
                     |> Result.bind (fun path ->

@@ -1,5 +1,15 @@
 # Decisions
 
+## ADR-040 — Sightlines 0.1.1 (2026-12-23)
+Context: Sightlines 0.1.1 ends with exit code 1 when its build fails, and `analyze` also reads the `sightlines.json` of the current directory for a solution below it (ADR-008 of that repository). Both were follow-ups of this one.
+Decision:
+- The test with the real tool uses 0.1.1.
+- The step still looks for "The build failed" in the output, and does that before it looks at the exit code or for a missing tool, because the output of the build can say anything. A repository can have 0.1.0 in its manifest, which ends with 0 on the output of an earlier build. With both versions the reason is the same.
+- The step runs `analyze` at the top of the repository, so the file there now counts for `exclude` and `catalogs` too, as it did for the rules of `diff`. Nothing changes in the gate for that; it guards the file already (GATE003).
+- The test also runs in the build job of `publish.yml` (ADR-039). That was looked at again for 0.1.1 and is accepted for this version too: it has the same owner, was built by the `publish.yml` of its repository from a reviewed commit, and cannot be replaced on nuget.org.
+Consequences: a repository with such a file at its top can get another model when it updates the tool.
+Deviation from plan: no.
+
 ## ADR-039 — Sightlines comes from nuget.org (2026-12-23)
 Context: the owner published Sightlines 0.1.0 on nuget.org, which was the condition of ADR-038 for a release of the gate with `sightlines-diff`.
 Decision:

@@ -162,6 +162,7 @@ dotnet tool install Sightlines
 - A model has at most 100 MB. The step fails when that of the solution is larger.
 - Without the base (`--no-baseline`, or a base that cannot be built), only broken rules (FP010, FP013) in changed files are reported, by the first file of a module. The other rules need two models and find nothing.
 - Sightlines builds the solution itself. The step fails when that build fails, because the tool would go on with the output of an earlier one.
+- `exclude` and `catalogs` of a `sightlines.json` at the top of the repository need Sightlines 0.1.1 when the solution is in another directory. Version 0.1.0 reads them only from the directory of the solution.
 - A change of `sightlines.json` is [GATE003](gate-rules/GATE003.md). So is a change of the files with effect rules that it names (`catalogs`), and a link to one.
 
 ### Mutation testing with fsmutate

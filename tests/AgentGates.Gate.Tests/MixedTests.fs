@@ -106,7 +106,7 @@ let private withGate (work: (FixtureRepo -> int * (string * string) list * strin
 /// The rules of the architecture, with a module of each language that must stay pure.
 let private architectureFiles =
     let manifest =
-        "{ \"version\": 1, \"isRoot\": true, \"tools\": { \"sightlines\": { \"version\": \"0.1.0\", \"commands\": [ \"sightlines\" ] } } }"
+        "{ \"version\": 1, \"isRoot\": true, \"tools\": { \"sightlines\": { \"version\": \"0.1.1\", \"commands\": [ \"sightlines\" ] } } }"
 
     let step =
         "{ \"id\": \"arch\", \"builtin\": \"sightlines-diff\", \"modes\": [ \"full\" ] }"
