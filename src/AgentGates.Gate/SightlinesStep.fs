@@ -44,7 +44,7 @@ let private runTool redact (executable: string, firstArgs: string list) root (st
             | Error e -> Error(Process.describe e, [])
             | Ok result when isMissingTool Tools.sightlines.Command result ->
                 Error(
-                    "GATE002: Sightlines is not installed; use `dotnet tool restore`, or install it from a directory with its package, because it is not on nuget.org (docs/gate.md)",
+                    "GATE002: Sightlines is not installed; use `dotnet tool restore` or `dotnet tool install Sightlines`",
                     lastLines redact result
                 )
             | Ok result -> Ok result

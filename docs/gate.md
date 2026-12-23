@@ -152,15 +152,9 @@ The step `sightlines-diff` makes a model of the solution with [Sightlines](https
 
 Up to version 0.1.2 of the gate, the tool was called Floorplan, the step `floorplan-diff` and the file with the rules `floorplan.json`. Rename the step in `gate.json` and the file, and install the tool again under its new name. The step fails while there is a `floorplan.json` where the rules are read. Do this in a change of its own: the new tool is not in the manifest of the base, so that change is checked without a model of the base.
 
-**Sightlines is not on nuget.org yet, so do not install it from there: anybody could publish a package with that name.** Make the package from the repository, and name only its directory as the source:
-
 ```bash
-dotnet pack src/Sightlines.Cli -c Release -o packages   # in the repository of Sightlines
-dotnet tool install Sightlines --source <that directory>
+dotnet tool install Sightlines
 ```
-
-`dotnet tool restore` looks in the sources of `nuget.config`. Map the name to your own source there (`packageSourceMapping`), so that it never comes from nuget.org.
-
 
 - What breaks a rule of `sightlines.json` (FP010, FP013) fails the gate, unless the base breaks it too. The rules are those of the change, for both, from the directory of the solution or else from the top of the repository.
 - Other changes of the architecture, such as a module that got an effect (FP001), are warnings. They only fail the gate with `policy.failOn` set to `warning`.

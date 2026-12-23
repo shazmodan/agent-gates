@@ -1,5 +1,5 @@
-/// The analyzers for F#. A small program stands in for the tool: the analyzers are not on nuget.org yet, and no test
-/// needs the network. It reports the comments that start with `// FCC` in the files next to a project.
+/// The analyzers for F#. A small program stands in for the tool: no test here needs the network.
+/// It reports the comments that start with `// FCC` in the files next to a project.
 module AgentGates.Gate.Tests.FSharpAnalyzersTests
 
 open System
