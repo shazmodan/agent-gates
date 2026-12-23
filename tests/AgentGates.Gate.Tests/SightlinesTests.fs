@@ -153,6 +153,7 @@ let private stepTests =
                             "missing", "GATE002: Sightlines is not installed"
                             "crash", "sightlines analyze ended with exit code 2"
                             "stale", "sightlines analyze could not build the solution"
+                            "stale-failed", "sightlines analyze could not build the solution"
                             "wrong-code", "does not fit its result"
                         ] do
                         let code, output, _ = gate mode repo [ "--refresh-baseline" ]
