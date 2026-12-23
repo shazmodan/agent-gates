@@ -16,8 +16,9 @@ type Analyzers =
     {
         /// Directories with analyzers, from the top of the repository or with `{nuget}`.
         Paths: string list
-        /// Whether projects with tests are looked at too.
-        IncludeTests: bool
+        /// Globs of projects that are not looked at, such as those with tests. Nothing else leaves out a project: what
+        /// it says about itself is part of the change.
+        Exclude: string list
     }
 
 /// What fsmutate or Stryker changes, and the tests that should notice. Paths from the top of the repository.
@@ -139,7 +140,7 @@ let builtins: (string * Builtin) list =
         "change-guard", ChangeGuard
         "nuget-audit", NugetAudit
         "sightlines-diff", SightlinesDiff
-        "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
+        "fsharp-analyzers", FSharpAnalyzers { Paths = []; Exclude = [] }
         "csharp-complexity", CSharpComplexity { Limits = defaultLimits; Exclude = [] }
         "fsmutate", Fsmutate { Project = ""; Tests = [] }
         "stryker", Stryker { Project = ""; Tests = [] }
@@ -172,7 +173,6 @@ module internal Properties =
             "produces"
             "baseline"
             "analyzers"
-            "includeTests"
             "limits"
             "exclude"
             "project"
@@ -363,6 +363,13 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
     let properties = reader.Object place Properties.step element
     let at name = $"{place}.{name}"
 
+    // It was there until 0.2.0. Its default left out what a project called a test.
+    if
+        element.ValueKind = JsonValueKind.Object
+        && fst (element.TryGetProperty "includeTests")
+    then
+        reader.Fail (at "includeTests") "was removed; 'exclude' has globs of the projects to leave out"
+
     let optional name read =
         properties.TryFind name |> Option.map (read (at name))
 
@@ -433,14 +440,19 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
         onlyFor "the builtins 'fsmutate' and 'stryker'" [ "project"; "tests" ]
 
     let forAnalyzers () =
-        onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers"; "includeTests" ]
+        onlyFor "the builtin 'fsharp-analyzers'" [ "analyzers" ]
 
     let forCSharp () =
-        onlyFor "the builtin 'csharp-complexity'" [ "limits"; "exclude" ]
+        onlyFor "the builtin 'csharp-complexity'" [ "limits" ]
 
     let forBoth () =
         forAnalyzers ()
         forCSharp ()
+        onlyFor "the builtins 'fsharp-analyzers' and 'csharp-complexity'" [ "exclude" ]
+
+    let exclude () =
+        list "exclude" (fun (place, item) -> reader.Glob place item)
+        |> Option.defaultValue []
 
     let mutation language : Mutation =
         forBoth ()
@@ -468,9 +480,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
                 CSharpComplexity
                     {
                         Limits = optional "limits" (readLimits reader) |> Option.defaultValue defaultLimits
-                        Exclude =
-                            list "exclude" (fun (place, item) -> reader.Glob place item)
-                            |> Option.defaultValue []
+                        Exclude = exclude ()
                     }
             )
         | Builtin(FSharpAnalyzers _) ->
@@ -480,7 +490,7 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
                 FSharpAnalyzers
                     {
                         Paths = list "analyzers" (readAnalyzers reader) |> Option.defaultValue []
-                        IncludeTests = optional "includeTests" (readFlag reader) |> Option.defaultValue false
+                        Exclude = exclude ()
                     }
             )
         | Builtin(Fsmutate _) -> Builtin(Fsmutate(mutation ("an F#", ".fsproj")))

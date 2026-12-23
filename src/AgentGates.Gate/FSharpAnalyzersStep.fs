@@ -101,7 +101,8 @@ let isComplete (sarif: string) : bool =
     | :? InvalidOperationException
     | :? Collections.Generic.KeyNotFoundException -> false
 
-/// Whether the text of a project says that it has tests. One that cannot be read has none, so that it is analyzed.
+/// Whether the text of a project says that it has tests. Only for `gate init`, which a person runs: a change can say it
+/// of any project. One that cannot be read has none.
 let isTestProject (text: string) : bool =
     let mutable found = false
 
@@ -140,22 +141,69 @@ let runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) 
                 }
         }
 
+/// Whether the names in a solution can be read from `dotnet sln list`, which prints one on each line: a line break in a
+/// name would make another name of its end. Only XML can write one, also as a default value in a document type.
+let private checkNames (solution: string) : Result<unit, string> =
+    if not (File.Exists solution) then
+        Error "it does not exist"
+    elif hasExtension ".slnx" solution then
+        let mutable found = false
+
+        let visit (reader: XmlReader) =
+            match reader.GetAttribute "Path" with
+            | null -> ()
+            | path -> found <- found || Seq.exists Char.IsControl path
+
+            false
+
+        SarifInput.readOrdinary solution
+        |> Result.bind (fun text ->
+            if text.Contains("<!DOCTYPE", StringComparison.Ordinal) then
+                Error "it has a document type"
+            else
+                XmlInput.read text visit)
+        |> Result.bind (fun () ->
+            if found then
+                Error "it has a path with a control character"
+            else
+                Ok())
+    else
+        Ok()
+
 /// The F# projects of the solution, as full paths. Without a solution, what `dotnet build` would find.
 let findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
-    let list (args: string list) (directory: string) =
+    let listNames (args: string list) (directory: string) =
         async {
             match! runDotnet root (TimeSpan.FromMinutes 2.0) "dotnet" ([ "sln" ] @ args @ [ "list" ]) with
             | Error e -> return Error(Process.describe e)
             | Ok result when result.ExitCode <> 0 ->
                 return Error $"dotnet sln list ended with exit code {result.ExitCode}"
             | Ok result ->
-                return
+                // A space at the start or the end of a name makes it another one, but not on every system.
+                let names =
                     Text.splitLines result.StdOut
-                    |> List.map _.Trim()
-                    |> List.filter (hasExtension ".fsproj")
-                    |> List.map (fun path -> Path.GetFullPath(Path.Combine(directory, path.Replace('\\', '/'))))
-                    |> Ok
+                    |> List.filter (fun name -> hasExtension ".fsproj" (name.TrimEnd()))
+
+                return
+                    match names |> List.tryFind (fun name -> name.Trim() <> name) with
+                    | Some name -> Error $"the solution has a path with a space at its start or end: '{name}'"
+                    | None ->
+                        names
+                        |> List.map (fun path -> Path.GetFullPath(Path.Combine(directory, path.Replace('\\', '/'))))
+                        |> Ok
         }
+
+    let list args directory (files: string list) =
+        let problem =
+            files
+            |> List.tryPick (fun file ->
+                match checkNames file with
+                | Ok() -> None
+                | Error reason -> Some $"{Path.GetFileName file} cannot be used: {reason}")
+
+        match problem with
+        | Some reason -> async.Return(Error reason)
+        | None -> listNames args directory
 
     match solution with
     | Some path when hasExtension ".fsproj" path -> async.Return(Ok [ Path.Combine(root, path) ])
@@ -163,14 +211,15 @@ let findProjects (root: string) (solution: string option) : Async<Result<string 
     | Some path when hasExtension ".slnf" path ->
         async.Return(Error "this step cannot read a solution filter; use a solution or a project")
     // A name can start with '@', which `dotnet` would take for a file with arguments.
-    | Some path -> list [ $"./{path}" ] (Path.GetDirectoryName(Path.Combine(root, path)))
+    | Some path ->
+        let file = Path.Combine(root, path)
+        list [ $"./{path}" ] (Path.GetDirectoryName file) [ file ]
     | None ->
         let files = Directory.GetFiles root |> List.ofArray
 
-        if files |> List.exists (fun f -> hasExtension ".sln" f || hasExtension ".slnx" f) then
-            list [] root
-        else
-            async.Return(Ok(files |> List.filter (hasExtension ".fsproj")))
+        match files |> List.filter (fun f -> hasExtension ".sln" f || hasExtension ".slnx" f) with
+        | _ :: _ as solutions -> list [] root solutions
+        | [] -> async.Return(Ok(files |> List.filter (hasExtension ".fsproj")))
 
 /// The directory where NuGet keeps the packages of the user.
 let private globalPackages (root: string) : Async<Result<string, string>> =
@@ -331,7 +380,12 @@ let private readResult (root: string) (step: Step) (result: ProcessResult) : Res
                 }
         | None, None -> Error "it gave no error that explains its exit code")
 
-/// Runs the analyzers on every F# project, except those with tests. `top` is the working tree of the change.
+/// Whether globs leave out a project, by its path from the top of the repository. One that is too long to look at is
+/// analyzed.
+let isExcluded (globs: Globs.Globs) (path: string) : bool =
+    Globs.isWithinLimits path && Globs.isMatch globs path
+
+/// Runs the analyzers on every F# project, except those that `gate.json` leaves out. `top` is the working tree of the change.
 let run
     (executable: string, firstArgs: string list)
     (top: string)
@@ -353,18 +407,20 @@ let run
             | Error reason -> async.Return(Error reason)
             | Ok _ -> findProjects root solution
 
+        let excluded = Globs.create analyzers.Exclude
+
+        // One that is not there stays in, so that the tool fails: its name was not read as it is.
         let isAnalyzed (project: string) =
-            analyzers.IncludeTests
-            || not (
-                File.Exists project
-                && SarifInput.readOrdinary project |> Result.exists isTestProject
-            )
+            let path = Path.GetRelativePath(root, project).Replace('\\', '/')
+            not (File.Exists project && isExcluded excluded path)
 
         match directories, projects |> Result.map (List.filter isAnalyzed), OutputDirectory.forStep root step.Id with
         | Error reason, _, _
         | _, Error reason, _
         | _, _, Error reason -> return failed reason []
-        | _, Ok [], _ -> return failed "the solution has no F# project to look at" []
+        | _, Ok [], _ ->
+            return
+                failed "the solution has no F# project to look at, or 'exclude' in gate.json leaves out all of them" []
         | Ok directories, Ok projects, Ok _ ->
             let args =
                 firstArgs

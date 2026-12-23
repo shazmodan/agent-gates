@@ -101,7 +101,18 @@ let private refusedByBoth =
         "analyzers for another builtin",
         steps "{ \"id\": \"a\", \"builtin\": \"build\", \"analyzers\": [\"a\"] }",
         [ "steps[0].analyzers"; "fsharp-analyzers" ]
-        "tests to include for a command", command ", \"includeTests\": true", [ "includeTests" ]
+        "projects to leave out for a command",
+        command ", \"exclude\": [\"a/**\"]",
+        [ "steps[0].exclude"; "fsharp-analyzers" ]
+        "projects to leave out that are no glob",
+        steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"exclude\": [\"\"] }",
+        [ "steps[0].exclude[0]" ]
+        "limits for the analyzers for F#",
+        steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"limits\": { \"length\": 5 } }",
+        [ "steps[0].limits"; "csharp-complexity" ]
+        "the tests to include of 0.2.0",
+        steps "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"includeTests\": false }",
+        [ "steps[0].includeTests: was removed"; "'exclude'" ]
         "limits for another builtin",
         steps "{ \"id\": \"a\", \"builtin\": \"build\", \"limits\": { \"length\": 5 } }",
         [ "steps[0].limits"; "csharp-complexity" ]
@@ -290,7 +301,7 @@ let tests =
             <| fun () ->
                 let text =
                     steps
-                        "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [\"{nuget}/a.b/1.0.0-x.1/fs\", \"tools/x\"], \"includeTests\": true }"
+                        "{ \"id\": \"a\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [\"{nuget}/a.b/1.0.0-x.1/fs\", \"tools/x\"], \"exclude\": [\"tests/**\"] }"
 
                 Expect.isTrue (isValid text) "the schema"
 
@@ -300,7 +311,7 @@ let tests =
                         FSharpAnalyzers
                             {
                                 Paths = [ "{nuget}/a.b/1.0.0-x.1/fs"; "tools/x" ]
-                                IncludeTests = true
+                                Exclude = [ "tests/**" ]
                             }
                     ))
                     "read"
