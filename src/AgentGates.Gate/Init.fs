@@ -18,6 +18,8 @@ type Detected =
         HasCSharpProject: bool
         /// Directories with C# projects that have tests, and whether all projects in them do.
         CSharpTests: (string * bool) list
+        /// F# projects that have tests.
+        FSharpTests: string list
         HasTests: bool
         /// A test project collects coverage.
         HasCoverage: bool
@@ -121,6 +123,14 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
 
                                 // One at the top would leave out everything.
                                 directory, directory <> "" && others.IsEmpty)
+                        FSharpTests =
+                            files
+                            |> List.filter (fun path ->
+                                hasExtension [ ".fsproj" ] path
+                                && SarifInput.readOrdinary (Path.Combine(Git.repoRoot repo, path))
+                                   |> Result.exists FSharpAnalyzersStep.isTestProject)
+                            |> List.distinct
+                            |> List.sort
                         HasTests = isUsed tests
                         HasCoverage = isUsed tests && isUsed coverage
                         Since =
@@ -129,6 +139,17 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                             | _ -> None
                     })
     }
+
+/// Whether a glob made of a path, perhaps with `/**` after it, only matches that path. A name can have a `*` in it on
+/// Linux, which would match other names too.
+let private isWritable (glob: string) =
+    let path =
+        if glob.EndsWith("/**", StringComparison.Ordinal) then
+            glob.Substring(0, glob.Length - 3)
+        else
+            glob
+
+    not (path.Contains '*') && Result.isOk (Globs.validate glob)
 
 /// The text of `gate.json`, with the steps that can run. `analyzers` is the directory of those for F#.
 let write
@@ -164,6 +185,12 @@ let write
          writer.WriteEndObject()
 
      let step id modes dependsOn = stepWith id modes dependsOn ignore
+
+     let exclude (globs: string list) =
+         match globs |> List.filter isWritable with
+         | [] -> ()
+         | globs -> list "exclude" globs
+
      let always, whenDone = [ "fast"; "full" ], [ "full" ]
      writer.WriteStartObject()
 
@@ -188,11 +215,8 @@ let write
              detected.CSharpTests
              |> List.filter snd
              |> List.map (fun (directory, _) -> $"{directory}/**")
-             |> List.filter (Globs.validate >> Result.isOk)
 
-         stepWith "csharp-complexity" always [] (fun () ->
-             if not excluded.IsEmpty then
-                 list "exclude" excluded)
+         stepWith "csharp-complexity" always [] (fun () -> exclude excluded)
 
      if detected.HasTests then
          step "test" whenDone [ "build" ]
@@ -201,7 +225,10 @@ let write
          step "diff-coverage" whenDone [ "test" ]
 
      analyzers
-     |> Option.iter (fun path -> stepWith "fsharp-analyzers" whenDone [ "build" ] (fun () -> list "analyzers" [ path ]))
+     |> Option.iter (fun path ->
+         stepWith "fsharp-analyzers" whenDone [ "build" ] (fun () ->
+             list "analyzers" [ path ]
+             exclude detected.FSharpTests))
 
      if hasSightlines then
          step "sightlines-diff" whenDone [ "build" ]
@@ -363,6 +390,15 @@ let runWith
 
                                 if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
                                     $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`. Or run `dotnet gate init --force --fsharp-analyzers`, which does all of it."
+
+                                for step in config.Steps do
+                                    match step.Work with
+                                    | Builtin(FSharpAnalyzers analyzers) when not analyzers.Exclude.IsEmpty ->
+                                        let names = analyzers.Exclude |> String.concat ", "
+
+                                        $"The step '{step.Id}' leaves out {names}, because they say that they have tests. Look at 'exclude' in {defaultName}."
+                                    | Builtin _
+                                    | Command _ -> ()
 
                                 match detected.CSharpTests |> List.filter (snd >> not) with
                                 | [] -> ()

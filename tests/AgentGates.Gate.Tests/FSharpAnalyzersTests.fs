@@ -132,6 +132,18 @@ let private pureTests =
                     ] do
                     Expect.isFalse (FSharpAnalyzersStep.isTestProject (project content)) content
 
+            testCase "a path that is too long or too deep is not left out"
+            <| fun () ->
+                let globs = Globs.create [ "**" ]
+                Expect.isTrue (FSharpAnalyzersStep.isExcluded globs "tests/T.fsproj") "an ordinary one"
+
+                for path in
+                    [
+                        String('a', Globs.maxLength) + ".fsproj"
+                        String.replicate (Globs.maxDepth + 1) "a/" + "T.fsproj"
+                    ] do
+                    Expect.isFalse (FSharpAnalyzersStep.isExcluded globs path) "analyzed"
+
             testCase "the newest version of the package"
             <| fun () ->
                 let packages = tempDirectory "agent-gates-packages"
@@ -171,7 +183,7 @@ let private solution =
     + "Global\nEndGlobal\n"
 
 let private config =
-    "{ \"solution\": \"All.sln\", \"steps\": [ { \"id\": \"fcc\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [ \"analyzers\" ] } ] }"
+    "{ \"solution\": \"All.sln\", \"steps\": [ { \"id\": \"fcc\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [ \"analyzers\" ], \"exclude\": [ \"tests/**\" ] } ] }"
 
 let private files =
     [
@@ -240,7 +252,7 @@ let private runStep mode analyzers (repo: FixtureRepo) : StepResult =
 let private inRepository =
     {
         Paths = [ "analyzers" ]
-        IncludeTests = false
+        Exclude = [ "tests/**" ]
     }
 
 let private reasonOf (result: StepResult) =
@@ -291,6 +303,25 @@ let private stepTests =
                     [ "GATE003", "src/fcc.json" ]
                     "reported"
 
+            testCase "a change cannot hide a project by calling it a test"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+
+                repo.Write(
+                    "src/A.fsproj",
+                    project "<PackageReference Include=\"Microsoft.NET.Test.Sdk\" />"
+                    |> _.Replace("</PropertyGroup>", "<IsTestProject>true</IsTestProject></PropertyGroup>")
+                )
+
+                repo.Write("src/A.fs", "module A\n// FCC001 f 23\nlet f = 1\n")
+                let code, output = gate "ok" repo []
+                Expect.equal code 1 output
+
+                Expect.equal
+                    (regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    [ "FCC001", "src/A.fs" ]
+                    "still seen"
+
             testCase "projects with tests, when they are wanted"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom files
@@ -300,15 +331,77 @@ let private stepTests =
                     |> List.map (fun f -> f.Properties["metric.subject"])
                     |> List.sort
 
-                Expect.equal (namesOf inRepository) [ "f" ] "without"
+                for exclude, expected in
+                    [
+                        [], [ "f"; "inTests" ]
+                        [ "tests/**" ], [ "f" ]
+                        [ "tests/T.fsproj" ], [ "f" ]
+                        [ "Tests/t.FSPROJ" ], [ "f" ]
+                        [ "**/A.fsproj" ], [ "inTests" ]
+                        // They are globs of projects, not of their files.
+                        [ "tests/*.fs" ], [ "f"; "inTests" ]
+                    ] do
+                    Expect.equal (namesOf { inRepository with Exclude = exclude }) expected $"{exclude}"
+
+                Expect.stringContains
+                    (reasonOf (runStep "ok" { inRepository with Exclude = [ "**" ] } repo))
+                    "'exclude' in gate.json leaves out all of them"
+                    "nothing is left"
+
+            testCase "a name in the solution is not taken for another one"
+            <| fun () ->
+                let find name text =
+                    use repo = FixtureRepo.CreateFrom [ name, text ]
+
+                    FSharpAnalyzersStep.findProjects repo.Root (Some name)
+                    |> Async.RunSynchronously
+                    |> Result.map (List.map (fun path -> Path.GetRelativePath(repo.Root, path).Replace('\\', '/')))
+
+                for name in [ " tests\\T.fsproj"; "tests\\T.fsproj "; "tests\\T.fsproj\t" ] do
+                    Expect.stringContains
+                        (Expect.wantError (find "All.sln" (solution.Replace("tests\\T.fsproj", name))) "refused")
+                        "a space at its start or end"
+                        $"'{name}'"
+
+                let slnx path =
+                    $"<Solution><Project Path=\"src/A.fsproj\" /><Project Path=\"{path}\" /></Solution>"
 
                 Expect.equal
-                    (namesOf
-                        { inRepository with
-                            IncludeTests = true
-                        })
-                    [ "f"; "inTests" ]
-                    "with"
+                    (find "All.slnx" (slnx "tests/T.fsproj") |> Result.map List.sort)
+                    (Ok [ "src/A.fsproj"; "tests/T.fsproj" ])
+                    "an ordinary one"
+
+                // `dotnet` takes such spaces away itself.
+                Expect.equal
+                    (find "All.slnx" (slnx " tests/T.fsproj ") |> Result.map List.sort)
+                    (Ok [ "src/A.fsproj"; "tests/T.fsproj" ])
+                    "spaces"
+
+                let byDefault =
+                    "<!DOCTYPE Solution [<!ATTLIST Project Path CDATA \"x&#10;tests/T.fsproj\">]><Solution><Project /></Solution>"
+
+                for text, expected in
+                    [
+                        slnx "x&#10;tests/T.fsproj", "control character"
+                        byDefault, "document type"
+                        "<Solution>", "not valid XML"
+                    ] do
+                    Expect.stringContains (Expect.wantError (find "All.slnx" text) "refused") expected text
+
+                use repo = FixtureRepo.CreateFrom [ "a.txt", "" ]
+
+                for name in [ "No.sln"; "No.slnx" ] do
+                    Expect.equal
+                        (FSharpAnalyzersStep.findProjects repo.Root (Some name) |> Async.RunSynchronously)
+                        (Error $"{name} cannot be used: it does not exist")
+                        name
+
+            testCase "a project that is not there is not left out"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+                File.Delete(repo.FullPath "tests/T.fsproj")
+                let result = runStep "ok" { inRepository with Exclude = [ "**" ] } repo
+                Expect.isFalse ((string result.Outcome).Contains "leaves out all of them") "the tool gets it"
 
             testCase "errors of an analyzer are findings"
             <| fun () ->
@@ -345,7 +438,7 @@ let private stepTests =
                         [ "empty" ]
                         [ "analyzers"; "{nuget}/no.such.package/1.0" ]
                     ] do
-                    let reason = reasonOf (runStep "ok" { Paths = paths; IncludeTests = false } repo)
+                    let reason = reasonOf (runStep "ok" { Paths = paths; Exclude = [] } repo)
 
                     Expect.stringStarts reason "GATE002: " $"{paths}"
 
@@ -424,17 +517,54 @@ let private initTests =
 
         Expect.equal
             (step |> Option.map (fun s -> s.Work, s.DependsOn))
+            (Some(Builtin(FSharpAnalyzers { Paths = [ path ]; Exclude = [] }), [ "build" ]))
+            "the step"
+
+        let step, lines =
+            initIn
+                [
+                    "All.sln", solution
+                    "src/A.fsproj", project ""
+                    "src/A.fs", "module A"
+                    // A project in the same directory stays in.
+                    "src/A.Tests.fsproj", project "<PackageReference Include=\"Microsoft.NET.Test.Sdk\" />"
+                    "tests/T.fsproj",
+                    "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>"
+                ]
+                (Some path)
+                (fun _ -> Tools.Available)
+
+        Expect.equal
+            (step |> Option.map _.Work)
             (Some(
                 Builtin(
                     FSharpAnalyzers
                         {
                             Paths = [ path ]
-                            IncludeTests = false
+                            Exclude = [ "src/A.Tests.fsproj"; "tests/T.fsproj" ]
                         }
-                ),
-                [ "build" ]
+                )
             ))
-            "the step"
+            "the projects with tests are left out, by their names"
+
+        Expect.stringContains lines "leaves out src/A.Tests.fsproj, tests/T.fsproj" "and it says so"
+
+        // Windows has no such names.
+        if not (OperatingSystem.IsWindows()) then
+            let step, _ =
+                initIn
+                    [
+                        "src/A.fsproj", project ""
+                        "src/*.fsproj", project "<PackageReference Include=\"Microsoft.NET.Test.Sdk\" />"
+                        "All.sln", solution
+                    ]
+                    (Some path)
+                    (fun _ -> Tools.Available)
+
+            Expect.equal
+                (step |> Option.map _.Work)
+                (Some(Builtin(FSharpAnalyzers { Paths = [ path ]; Exclude = [] })))
+                "a name that would match others is not written"
 
         let step, lines = init None (fun _ -> Tools.Available)
         Expect.isNone step "no analyzers"

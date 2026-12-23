@@ -170,11 +170,6 @@
           },
           "description": "For fsharp-analyzers: directories with analyzers, from the top of the repository, or in {nuget}/, the directory where NuGet keeps packages."
         },
-        "includeTests": {
-          "type": "boolean",
-          "default": false,
-          "description": "For fsharp-analyzers: also look at projects with tests."
-        },
         "exclude": {
           "type": "array",
           "maxItems": 1000,
@@ -182,7 +177,7 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "For csharp-complexity: globs of files that are not measured, from the top of the repository."
+          "description": "From the top of the repository. For csharp-complexity: globs of files that are not measured. For fsharp-analyzers: globs of project files that are not looked at."
         },
         "limits": {
           "type": "object",
@@ -319,17 +314,8 @@
         },
         {
           "if": {
-            "anyOf": [
-              {
-                "required": [
-                  "analyzers"
-                ]
-              },
-              {
-                "required": [
-                  "includeTests"
-                ]
-              }
+            "required": [
+              "analyzers"
             ]
           },
           "then": {
@@ -345,17 +331,8 @@
         },
         {
           "if": {
-            "anyOf": [
-              {
-                "required": [
-                  "limits"
-                ]
-              },
-              {
-                "required": [
-                  "exclude"
-                ]
-              }
+            "required": [
+              "limits"
             ]
           },
           "then": {
@@ -365,6 +342,26 @@
             "properties": {
               "builtin": {
                 "const": "csharp-complexity"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "exclude"
+            ]
+          },
+          "then": {
+            "required": [
+              "builtin"
+            ],
+            "properties": {
+              "builtin": {
+                "enum": [
+                  "fsharp-analyzers",
+                  "csharp-complexity"
+                ]
               }
             }
           }

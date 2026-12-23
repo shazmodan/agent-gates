@@ -521,7 +521,7 @@ let private worktreeTests =
                         Builtin ChangeGuard, false
                         Builtin NugetAudit, true
                         Builtin SightlinesDiff, true
-                        Builtin(FSharpAnalyzers { Paths = []; IncludeTests = false }), true
+                        Builtin(FSharpAnalyzers { Paths = []; Exclude = [] }), true
                         Builtin(Fsmutate { Project = "a.fsproj"; Tests = [] }), false
                         command true, true
                         command false, false

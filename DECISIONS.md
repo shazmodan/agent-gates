@@ -1,5 +1,17 @@
 # Decisions
 
+## ADR-041 — Only `gate.json` leaves projects out of `fsharp-analyzers` (2026-12-23)
+Context: the step left out projects that refer to `Microsoft.NET.Test.Sdk` or set `IsTestProject` (ADR-023). A change could do that to any project, and none of its code was looked at. `csharp-complexity` never had this (ADR-036).
+Decision:
+- `exclude` of the step has globs of project files. They are for projects and not for source files, because the tool runs on projects.
+- `includeTests` is removed. Its default cannot stay, and `true` is what happens without `exclude`. The error for it names `exclude`, so that nobody has to guess.
+- `gate init` writes the paths of the projects with tests, not their directories: another project in the same directory is still looked at, so it needs no message for that as `csharp-complexity` does.
+- Accepted: a file that moves to a project in `exclude`, or a new project that a glob there matches, is not looked at. A person sees that in the diff, and with the paths that `gate init` writes a new project only matches when its path differs in nothing but case, which Linux allows: globs ignore case everywhere, so that every computer gives the same result.
+- `gate init` does not write a path with `*`, because it would match other projects, and it names the projects that it leaves out: a project can say that it has tests when it has none.
+- Names come from `dotnet sln list`, one on each line. The step fails when a name has a space at its start or end, and when a `.slnx` has a control character in a path or a document type, and a project that is not there is never left out. Otherwise the name of one project could be read as that of another in `exclude`.
+Consequences: a `gate.json` with `includeTests` stops with an error, and one without `exclude` gets findings in tests. Old ones are compared with the base as always. The next release of the gate is therefore 0.3.0.
+Deviation from plan: no.
+
 ## ADR-040 — Sightlines 0.1.1 (2026-12-23)
 Context: Sightlines 0.1.1 ends with exit code 1 when its build fails, and `analyze` also reads the `sightlines.json` of the current directory for a solution below it (ADR-008 of that repository). Both were follow-ups of this one.
 Decision:
@@ -238,7 +250,7 @@ Decision:
 - **Functions with the same name in a file** (in two modules, or values without a name) cannot be told apart, as other equal findings (ADR-020): the worst is compared with the worst. When one gets better and the other gets as bad, nothing is new. The message has only the name, and its format is a contract, so the repair is a longer name there (follow-up). Failing for such files would be wrong for overloads, which are common.
 - What is remembered of the base depends on the content of the analyzers, also for a package: one can be built again with the same version.
 - FCC001 to FCC004 have documents in `docs/gate-rules`, because the tool describes no rules in its SARIF.
-- A project has tests when its file refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`. A change can do that to a project to hide it; a person sees it in the diff.
+- A project has tests when its file refers to `Microsoft.NET.Test.Sdk` or sets `IsTestProject`. A change can do that to a project to hide it; a person sees it in the diff. (Replaced by ADR-041.)
 - `fcc.json` is one of the files of GATE003: it has the limits.
 - The tests use a program that stands in for the tool, with its exit codes and SARIF. The real one was run by hand on 2026-12-21: a function from 9 to 14 was one regression "was 9 on the base". A test with it needs the package on nuget.org.
 Consequences: a comment `// fsharpanalyzer: ignore-line` silences an analyzer; change-guard reports it since ADR-034. Deviation from plan: yes (one run for all projects; the stand-in).
