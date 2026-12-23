@@ -1,5 +1,5 @@
-/// Compares the architecture of the change with that of the base, with Floorplan (ADR-024).
-module AgentGates.Gate.FloorplanStep
+/// Compares the architecture of the change with that of the base, with Sightlines (ADR-024).
+module AgentGates.Gate.SightlinesStep
 
 open System
 open System.IO
@@ -13,13 +13,13 @@ open AgentGates.Gate.Step
 let private maxOutput = 20 * 1024 * 1024
 
 /// The program and first arguments of the installed tool.
-let installed: string * string list = "dotnet", [ Tools.floorplan.Command ]
+let installed: string * string list = "dotnet", [ Tools.sightlines.Command ]
 
 /// The rules that can fail the gate. The others are notes.
 let private explained = [ "FP001"; "FP003"; "FP010"; "FP012"; "FP013"; "FP021" ]
 
 /// The model that a step made, in its output directory.
-let modelPath = "model/floorplan.json"
+let modelPath = "model/sightlines.json"
 
 /// Why a step could not do its work, with lines of the output of its program.
 type private Problem = string * string list
@@ -42,9 +42,9 @@ let private runTool redact (executable: string, firstArgs: string list) root (st
         return
             match outcome with
             | Error e -> Error(Process.describe e, [])
-            | Ok result when isMissingTool Tools.floorplan.Command result ->
+            | Ok result when isMissingTool Tools.sightlines.Command result ->
                 Error(
-                    "GATE002: Floorplan is not installed; use `dotnet tool restore`, or install it from a directory with its package, because the one with this name on nuget.org is another one (docs/gate.md)",
+                    "GATE002: Sightlines is not installed; use `dotnet tool restore`, or install it from a directory with its package, because it is not on nuget.org (docs/gate.md)",
                     lastLines redact result
                 )
             | Ok result -> Ok result
@@ -68,10 +68,10 @@ let private analyze redact tool root (solution: string option) (step: Step) : As
                     || result.StdOut.Contains(text, StringComparison.Ordinal)
 
                 if result.ExitCode <> 0 then
-                    Error($"floorplan analyze ended with exit code {result.ExitCode}", lastLines redact result)
+                    Error($"sightlines analyze ended with exit code {result.ExitCode}", lastLines redact result)
                 // It goes on with what an earlier build left then, and ends with 0.
                 elif says "The build failed" then
-                    Error("floorplan analyze could not build the solution", lastLines redact result)
+                    Error("sightlines analyze could not build the solution", lastLines redact result)
                 else
                     OutputDirectory.findResult root step.Id modelPath
                     |> Result.bind (fun path ->
@@ -80,7 +80,7 @@ let private analyze redact tool root (solution: string option) (step: Step) : As
                         else
                             Ok())
                     |> Result.mapError (fun reason ->
-                        $"floorplan analyze gave no model: {reason}", lastLines redact result))
+                        $"sightlines analyze gave no model: {reason}", lastLines redact result))
     }
 
 let private directoryOf (solution: string option) =
@@ -90,6 +90,11 @@ let private directoryOf (solution: string option) =
         match path.LastIndexOf '/' with
         | -1 -> ""
         | index -> path.Substring(0, index + 1)
+
+/// Where the rules can be: beside the solution, or else at the top of the repository.
+let private rulesFile root (solution: string option) (name: string) =
+    [ directoryOf solution + name; name ]
+    |> List.tryFind (fun path -> File.Exists(Path.Combine(root, path)))
 
 /// Compares two models. Its places are relative to the directory of the solution.
 let private compareModels
@@ -106,9 +111,7 @@ let private compareModels
         let start = directoryOf solution
 
         // Always that of the change, also for what the base has, and never one that the tool finds itself.
-        let configuration =
-            [ start + "floorplan.json"; "floorplan.json" ]
-            |> List.tryFind (fun path -> File.Exists(Path.Combine(root, path)))
+        let configuration = rulesFile root solution "sightlines.json"
 
         let args =
             [
@@ -141,11 +144,11 @@ let private compareModels
                     Ok found
                 | (0 | 1), Ok _ ->
                     Error(
-                        $"floorplan diff ended with exit code {result.ExitCode}, which does not fit its result",
+                        $"sightlines diff ended with exit code {result.ExitCode}, which does not fit its result",
                         lastLines redact result
                     )
-                | (0 | 1), Error reason -> Error($"floorplan diff gave no result: {reason}", lastLines redact result)
-                | code, _ -> Error($"floorplan diff ended with exit code {code}", lastLines redact result))
+                | (0 | 1), Error reason -> Error($"sightlines diff gave no result: {reason}", lastLines redact result)
+                | code, _ -> Error($"sightlines diff ended with exit code {code}", lastLines redact result))
     }
 
 /// The tool reads solutions only.
@@ -157,8 +160,14 @@ let private checkSolution (solution: string option) =
             || path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)
         )
         ->
-        Error $"Floorplan needs a solution (.sln or .slnx), but 'solution' of gate.json is {path}"
+        Error $"Sightlines needs a solution (.sln or .slnx), but 'solution' of gate.json is {path}"
     | Some _
+    | None -> Ok()
+
+/// The tool does not read the name that the file with the rules had before (ADR-038).
+let private checkRules root (solution: string option) =
+    match rulesFile root solution "floorplan.json" with
+    | Some path -> Error($"{path} is not read any more: move its rules to sightlines.json", [])
     | None -> Ok()
 
 let private prepare redact tool root solution (step: Step) : Async<Result<unit, Problem>> =
@@ -217,7 +226,10 @@ let run
                 FailOn = Some failOn
             }
 
-        let! model = prepare redact tool root solution step
+        let! model =
+            match checkRules root solution with
+            | Error problem -> async.Return(Error problem)
+            | Ok() -> prepare redact tool root solution step
 
         match model, baseModel with
         | Error problem, _ -> return finish redact step (Error problem)

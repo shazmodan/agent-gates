@@ -45,12 +45,12 @@ let fsharpAnalyzers =
         InstallOptions = $" --version {fsharpAnalyzersVersion}"
     }
 
-let floorplan =
+let sightlines =
     {
-        Command = "floorplan"
-        Package = "Floorplan"
+        Command = "sightlines"
+        Package = "Sightlines"
         Probe = "--version"
-        // The package with this name on nuget.org is another one, of somebody else.
+        // It is not on nuget.org: a package with this name there would be of somebody else.
         InstallOptions = " --source <directory with its package>"
     }
 

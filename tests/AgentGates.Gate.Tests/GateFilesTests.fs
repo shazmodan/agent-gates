@@ -64,7 +64,8 @@ let tests =
                     Expect.isTrue (GateFiles.isGuarded path) path
 
                 Expect.isTrue (GateFiles.isGuarded "src/fcc.json") "the limits of the analyzers"
-                Expect.isTrue (GateFiles.isGuarded "src/floorplan.json") "the rules of Floorplan"
+                Expect.isTrue (GateFiles.isGuarded "src/sightlines.json") "the rules of Sightlines"
+                Expect.isTrue (GateFiles.isGuarded "src/floorplan.json") "the same with the name that they had before"
 
                 for path in [ "src/gate.json"; "src/global.json"; "a-nuget.config"; "src/A.cs" ] do
                     Expect.isFalse (GateFiles.isGuarded path) path
@@ -168,16 +169,16 @@ let tests =
                 let code, output = gate repo []
                 Expect.equal code 2 output
 
-            testCase "the files with rules that floorplan.json names"
+            testCase "the files with rules that sightlines.json names"
             <| fun () ->
                 use repo =
                     FixtureRepo.CreateFrom
                         [
-                            "app/floorplan.json",
+                            "app/sightlines.json",
                             "// rules\n{ \"catalogs\": [ \"rules/ours.json\", \"./hidden.json\", \"../../out.json\" ] }"
                             "app/rules/ours.json", "{}"
                             "app/other.json", "{}"
-                            "lib/floorplan.json", "{ \"catalogs\": 1 }"
+                            "lib/sightlines.json", "{ \"catalogs\": 1 }"
                             ".gitignore", "hidden.json\n"
                         ]
 
@@ -194,10 +195,10 @@ let tests =
                 // Windows needs a right for it that not everybody has.
                 if not (System.OperatingSystem.IsWindows()) then
                     use repo = FixtureRepo.CreateFrom [ "rules.json", "{}" ]
-                    File.CreateSymbolicLink(repo.FullPath "floorplan.json", "rules.json") |> ignore
+                    File.CreateSymbolicLink(repo.FullPath "sightlines.json", "rules.json") |> ignore
                     git repo [ "add"; "-A" ]
                     git repo [ "commit"; "-q"; "-m"; "link" ]
-                    Expect.equal (touched repo) [ "floorplan.json" ] "its text is in another file"
+                    Expect.equal (touched repo) [ "sightlines.json" ] "its text is in another file"
 
             testCase "an ignored file that differs in case from a tracked one"
             <| fun () ->

@@ -169,8 +169,8 @@ type private Plan =
         GateFiles: StepResult option
         /// The program and first arguments that run the analyzers for F#.
         Analyzers: string * string list
-        /// The program and first arguments that run Floorplan.
-        Floorplan: string * string list
+        /// The program and first arguments that run Sightlines.
+        Sightlines: string * string list
         /// The program and first arguments that run fsmutate.
         Fsmutate: string * string list
         /// The program and first arguments that run Stryker.
@@ -237,7 +237,7 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
     | Builtin(FSharpAnalyzers analyzers) ->
         FSharpAnalyzersStep.run plan.Analyzers plan.Root plan.Root plan.Config.Solution analyzers step
     | Builtin(CSharpComplexity measures) -> CSharpComplexityStep.run plan.Repo measures step
-    | Builtin FloorplanDiff ->
+    | Builtin SightlinesDiff ->
         let isChanged path =
             (Classify.addedLines plan.Changes path).IsSome
 
@@ -246,7 +246,7 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
             | true, path -> Some path
             | false, _ -> None
 
-        FloorplanStep.run plan.Floorplan plan.Root plan.Config.Solution plan.Config.Policy.FailOn isChanged model step
+        SightlinesStep.run plan.Sightlines plan.Root plan.Config.Solution plan.Config.Policy.FailOn isChanged model step
     | Builtin(Builtin.Fsmutate mutation) ->
         let threshold =
             step.Threshold |> Option.defaultValue plan.Config.Policy.MutationScore
@@ -270,7 +270,7 @@ let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<Ste
     | Builtin(FSharpAnalyzers analyzers) ->
         FSharpAnalyzersStep.run plan.Analyzers plan.Root root plan.Config.Solution analyzers step
     | Builtin(CSharpComplexity measures) -> CSharpComplexityStep.run tree measures step
-    | Builtin FloorplanDiff -> FloorplanStep.runOnBase plan.Floorplan root plan.Config.Solution step
+    | Builtin SightlinesDiff -> SightlinesStep.runOnBase plan.Sightlines root plan.Config.Solution step
     | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])
 
 type private Baselines = Map<string, Baseline.StepBaseline>
@@ -333,7 +333,7 @@ let private describeClassification (plan: Plan) (baselines: Baselines option) : 
                 | Command command -> command.Sarif.IsSome
                 | Builtin Build
                 | Builtin Builtin.Format
-                | Builtin FloorplanDiff
+                | Builtin SightlinesDiff
                 | Builtin(FSharpAnalyzers _)
                 | Builtin(CSharpComplexity _) -> true
                 | Builtin _ -> false)
@@ -363,8 +363,8 @@ type Host =
         StepSummary: string option
         /// The program and first arguments that run the analyzers for F#.
         Analyzers: string * string list
-        /// The program and first arguments that run Floorplan.
-        Floorplan: string * string list
+        /// The program and first arguments that run Sightlines.
+        Sightlines: string * string list
         /// The program and first arguments that run fsmutate.
         Fsmutate: string * string list
         /// The program and first arguments that run Stryker.
@@ -442,7 +442,7 @@ let private makePlan (host: Host) (directory: string) (args: ParseResults<Argume
                                 RefreshBaseline = args.Contains Refresh_Baseline
                                 GateFiles = gateFiles
                                 Analyzers = host.Analyzers
-                                Floorplan = host.Floorplan
+                                Sightlines = host.Sightlines
                                 Fsmutate = host.Fsmutate
                                 Stryker = host.Stryker
                                 Models = Dictionary()
@@ -675,7 +675,7 @@ let runIn (directory: string) (cancel: CancellationToken) (out: TextWriter) (err
                 | "" -> None
                 | path -> Some path
             Analyzers = FSharpAnalyzersStep.installed
-            Floorplan = FloorplanStep.installed
+            Sightlines = SightlinesStep.installed
             Fsmutate = FsmutateStep.installed
             Stryker = StrykerStep.installed
         }

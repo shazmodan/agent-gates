@@ -30,7 +30,7 @@ let private run (tool: string * string list) (repo: FixtureRepo) =
             CacheDirectory = Error "nothing runs on the base"
             StepSummary = None
             Analyzers = FSharpAnalyzersStep.installed
-            Floorplan = FloorplanStep.installed
+            Sightlines = SightlinesStep.installed
             Fsmutate = tool
             Stryker = StrykerStep.installed
         }

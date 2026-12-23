@@ -21,7 +21,7 @@ let private gateWith summary (repo: FixtureRepo) (args: string list) =
             CacheDirectory = Ok cache
             StepSummary = summary
             Analyzers = FSharpAnalyzersStep.installed
-            Floorplan = FloorplanStep.installed
+            Sightlines = SightlinesStep.installed
             Fsmutate = FsmutateStep.installed
             Stryker = StrykerStep.installed
         }
@@ -149,7 +149,7 @@ let private initTests =
                         "csharp-complexity"
                         "test"
                         "diff-coverage"
-                        "floorplan-diff"
+                        "sightlines-diff"
                         "nuget-audit"
                     ]
                     "all of them"

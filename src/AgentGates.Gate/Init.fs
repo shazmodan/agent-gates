@@ -136,7 +136,7 @@ let write
     (hasChangeGuard: bool)
     (hasFormat: bool)
     (analyzers: string option)
-    (hasFloorplan: bool)
+    (hasSightlines: bool)
     : string =
     use stream = new MemoryStream()
 
@@ -203,8 +203,8 @@ let write
      analyzers
      |> Option.iter (fun path -> stepWith "fsharp-analyzers" whenDone [ "build" ] (fun () -> list "analyzers" [ path ]))
 
-     if hasFloorplan then
-         step "floorplan-diff" whenDone [ "build" ]
+     if hasSightlines then
+         step "sightlines-diff" whenDone [ "build" ]
 
      step "nuget-audit" whenDone [ "build" ]
      writer.WriteEndArray()
@@ -300,11 +300,11 @@ let runWith
                     else
                         async.Return(Tools.Available, None)
 
-                let usesFloorplan = hasExtension [ ".sln"; ".slnx" ] detected.Solution
+                let usesSightlines = hasExtension [ ".sln"; ".slnx" ] detected.Solution
 
-                let! floorplan =
-                    if usesFloorplan then
-                        find Tools.floorplan
+                let! sightlines =
+                    if usesSightlines then
+                        find Tools.sightlines
                     else
                         async.Return Tools.Available
 
@@ -314,7 +314,7 @@ let runWith
                         (changeGuard = Tools.Available)
                         (fantomas = Tools.Available)
                         (snd analyzers)
-                        (usesFloorplan && floorplan = Tools.Available)
+                        (usesSightlines && sightlines = Tools.Available)
 
                 // A path can have something that the configuration does not allow.
                 match parse text with
@@ -359,7 +359,7 @@ let runWith
                                 | Tools.Available
                                 | Tools.Broken _ -> ()
 
-                                yield! missing "floorplan-diff" floorplan
+                                yield! missing "sightlines-diff" sightlines
 
                                 if detected.HasFSharpProject && analyzers = (Tools.Available, None) then
                                     $"The step 'fsharp-analyzers' is left out, because there are no analyzers. Add {FSharpAnalyzersStep.package} to a project with PrivateAssets=\"all\", run `dotnet restore`, then `dotnet gate init --force`. Or run `dotnet gate init --force --fsharp-analyzers`, which does all of it."

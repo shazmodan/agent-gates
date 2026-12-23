@@ -76,7 +76,7 @@ let private gate (exitCode: string) (report: string) (config: string) (change: F
                 CacheDirectory = Error "nothing runs on the base"
                 StepSummary = None
                 Analyzers = FSharpAnalyzersStep.installed
-                Floorplan = FloorplanStep.installed
+                Sightlines = SightlinesStep.installed
                 Fsmutate = FsmutateStep.installed
                 Stryker = Helper.command [ "stryker"; reportFile; exitCode; log ]
             }

@@ -278,7 +278,7 @@ let tests =
                                 CacheDirectory = Ok cache
                                 StepSummary = None
                                 Analyzers = FSharpAnalyzersStep.installed
-                                Floorplan = FloorplanStep.installed
+                                Sightlines = SightlinesStep.installed
                                 Fsmutate = FsmutateStep.installed
                                 Stryker = StrykerStep.installed
                             }

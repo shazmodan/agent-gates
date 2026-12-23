@@ -29,7 +29,7 @@ let ids: string list =
         "CSM002"
         "CSM003"
         "CSM004"
-        // Of Floorplan, those that can fail the gate.
+        // Of Sightlines, those that can fail the gate.
         "FP001"
         "FP003"
         "FP010"

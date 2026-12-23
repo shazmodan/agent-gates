@@ -36,7 +36,7 @@
     <Compile Include="FSharpAnalyzersStep.fs" />
     <Compile Include="CSharpComplexity.fs" />
     <Compile Include="CSharpComplexityStep.fs" />
-    <Compile Include="FloorplanStep.fs" />
+    <Compile Include="SightlinesStep.fs" />
     <Compile Include="Report.fs" />
     <Compile Include="FsmutateStep.fs" />
     <Compile Include="StrykerStep.fs" />

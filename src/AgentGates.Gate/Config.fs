@@ -54,7 +54,7 @@ type Builtin =
     | NugetAudit
     | FSharpAnalyzers of Analyzers
     | CSharpComplexity of Measures
-    | FloorplanDiff
+    | SightlinesDiff
     | Fsmutate of Mutation
     | Stryker of Mutation
 
@@ -138,7 +138,7 @@ let builtins: (string * Builtin) list =
         "diff-coverage", DiffCoverage
         "change-guard", ChangeGuard
         "nuget-audit", NugetAudit
-        "floorplan-diff", FloorplanDiff
+        "sightlines-diff", SightlinesDiff
         "fsharp-analyzers", FSharpAnalyzers { Paths = []; IncludeTests = false }
         "csharp-complexity", CSharpComplexity { Limits = defaultLimits; Exclude = [] }
         "fsmutate", Fsmutate { Project = ""; Tests = [] }
@@ -245,7 +245,7 @@ let private checkBuiltinArgs (reader: Config.Reader) place (builtin: Builtin) (a
     match builtin, args with
     | ChangeGuard, _ -> checkScopes args
     | _, [] -> ()
-    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | CSharpComplexity _ | FloorplanDiff | Fsmutate _ | Stryker _),
+    | (Build | Format | Test | DiffCoverage | NugetAudit | FSharpAnalyzers _ | CSharpComplexity _ | SightlinesDiff | Fsmutate _ | Stryker _),
       _ :: _ -> reader.Fail place "this builtin takes no arguments"
 
 let private readFlag (reader: Config.Reader) place (element: JsonElement) =
@@ -383,6 +383,14 @@ let private readStep (reader: Config.Reader) (place: string, element: JsonElemen
 
             match builtins |> List.tryFind (fun (known, _) -> known = name) with
             | Some(_, known) -> Builtin known
+            // Versions up to 0.1.2 knew it. It is no other name for the step: the file with the rules has a new name
+            // too, and those of the old one would be left out without a word (ADR-038).
+            | None when name = "floorplan-diff" ->
+                reader.Fail
+                    (at "builtin")
+                    "'floorplan-diff' is called 'sightlines-diff' now; install the tool Sightlines, and rename floorplan.json to sightlines.json"
+
+                Builtin Build
             | None ->
                 let known = builtins |> List.map fst |> String.concat ", "
                 reader.Fail (at "builtin") $"there is no builtin '{name}' (known: {known})"

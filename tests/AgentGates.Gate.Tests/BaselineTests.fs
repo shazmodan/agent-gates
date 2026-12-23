@@ -326,7 +326,7 @@ let private worktreeTests =
 
                     let step =
                         { step with
-                            Work = Builtin FloorplanDiff
+                            Work = Builtin SightlinesDiff
                         }
 
                     /// With the text of the model that the step makes.
@@ -337,7 +337,7 @@ let private worktreeTests =
                             match model with
                             | None -> async.Return(failed "s" "broken" [])
                             | Some text ->
-                                let file = Path.Combine(Git.repoRoot tree, ".gate/run/s", FloorplanStep.modelPath)
+                                let file = Path.Combine(Git.repoRoot tree, ".gate/run/s", SightlinesStep.modelPath)
                                 Directory.CreateDirectory(Path.GetDirectoryName file) |> ignore
 
                                 if text <> "" then
@@ -520,7 +520,7 @@ let private worktreeTests =
                         Builtin DiffCoverage, false
                         Builtin ChangeGuard, false
                         Builtin NugetAudit, true
-                        Builtin FloorplanDiff, true
+                        Builtin SightlinesDiff, true
                         Builtin(FSharpAnalyzers { Paths = []; IncludeTests = false }), true
                         Builtin(Fsmutate { Project = "a.fsproj"; Tests = [] }), false
                         command true, true
@@ -542,7 +542,7 @@ let private host cacheDirectory : Cli.Host =
         CacheDirectory = cacheDirectory
         StepSummary = None
         Analyzers = FSharpAnalyzersStep.installed
-        Floorplan = FloorplanStep.installed
+        Sightlines = SightlinesStep.installed
         Fsmutate = FsmutateStep.installed
         Stryker = StrykerStep.installed
     }
