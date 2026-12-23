@@ -1,5 +1,17 @@
 # Decisions
 
+## ADR-038 — The step `floorplan-diff` is `sightlines-diff` (2026-12-23)
+Context: Floorplan is called Sightlines now, with another command, package and file with rules (ADR-007 of that repository). Versions 0.1.1 and 0.1.2 of the gate have the step under the old name.
+Decision:
+- The step is `sightlines-diff`. It runs `dotnet sightlines` and reads `sightlines.json`, which is guarded (GATE003). The rule ids (`FP001` and so on) stay.
+- `floorplan-diff` in `gate.json` is an error that says the new name. It is not another name for the step: the tool does not read `floorplan.json` any more, so its rules would be left out without a word.
+- `floorplan.json` stays guarded (GATE003), and the step fails while there is one beside the solution or at the top of the repository. A change of the gate that forgets the file would turn its rules off for every later change.
+- The change that updates the gate has no model of the base, because the tool in the manifest of the base has the old name. Accepted: without a base only broken rules in changed files count, as before, but that change is always GATE003. The documentation says to do it in a change of its own.
+- Anybody can register the free name `Sightlines` on nuget.org, and `dotnet tool restore` could take that package. No version of the gate with this step is released before the owner has published the package there.
+- The package is not on nuget.org yet, so the hints still name a directory as the only source (ADR-024).
+Consequences: a repository with the step changes `gate.json`, the tool manifest and the name of the file with the rules when it updates the gate. That is GATE003, so a person looks at it. Decisions before this one keep the old name.
+Deviation from plan: yes (the plan names the step `floorplan-diff`).
+
 ## ADR-037 — Mutation testing of C# is done by Stryker.NET (2026-12-22)
 Context: fsmutate is for F#. C# needed the same, with a tool of its own or an existing one.
 Decision:

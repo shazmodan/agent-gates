@@ -67,7 +67,7 @@ let private withGate (work: (FixtureRepo -> int * (string * string) list * strin
                 CacheDirectory = Ok cache
                 StepSummary = None
                 Analyzers = FSharpAnalyzersStep.installed
-                Floorplan = FloorplanStep.installed
+                Sightlines = SightlinesStep.installed
                 Fsmutate = FsmutateStep.installed
                 Stryker = StrykerStep.installed
             }

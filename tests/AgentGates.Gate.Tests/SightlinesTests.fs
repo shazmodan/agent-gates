@@ -1,6 +1,6 @@
-/// The step that compares the architecture. A small program stands in for Floorplan, which is not on nuget.org yet
+/// The step that compares the architecture. A small program stands in for Sightlines, which is not on nuget.org yet
 /// (see `Helper.main`).
-module AgentGates.Gate.Tests.FloorplanTests
+module AgentGates.Gate.Tests.SightlinesTests
 
 open System
 open System.IO
@@ -12,13 +12,13 @@ open AgentGates.Gate.Config
 open AgentGates.TestSupport.FixtureRepo
 
 let private configWith (policy: string) =
-    $"{{ \"solution\": \"app/All.sln\", {policy} \"steps\": [ {{ \"id\": \"arch\", \"builtin\": \"floorplan-diff\", \"modes\": [ \"full\" ] }} ] }}"
+    $"{{ \"solution\": \"app/All.sln\", {policy} \"steps\": [ {{ \"id\": \"arch\", \"builtin\": \"sightlines-diff\", \"modes\": [ \"full\" ] }} ] }}"
 
 let private files =
     [
         "gate.json", configWith ""
         "app/All.sln", ""
-        "app/floorplan.json", "{ \"pure\": [ \"Clean\", \"Old\" ] }"
+        "app/sightlines.json", "{ \"pure\": [ \"Clean\", \"Old\" ] }"
         "app/src/Clean.fs", "module Clean\nlet f x = x\n"
         "app/src/Free.fs", "module Free\nlet f x = x\n"
         "app/src/Old.fs", "module Old\n// effect\n"
@@ -39,7 +39,7 @@ let private withGate (work: (string -> FixtureRepo -> string list -> int * strin
                 CacheDirectory = Ok cache
                 StepSummary = None
                 Analyzers = FSharpAnalyzersStep.installed
-                Floorplan = Helper.command [ "floorplan"; mode; log ]
+                Sightlines = Helper.command [ "sightlines"; mode; log ]
                 Fsmutate = FsmutateStep.installed
                 Stryker = StrykerStep.installed
             }
@@ -123,15 +123,15 @@ let private stepTests =
                 withGate (fun gate ->
                     let before =
                         files
-                        |> List.map (fun (path, text) -> path, (if path = "app/floorplan.json" then "{ }" else text))
+                        |> List.map (fun (path, text) -> path, (if path = "app/sightlines.json" then "{ }" else text))
 
                     use repo = FixtureRepo.CreateFrom before
-                    repo.Write("app/floorplan.json", "{ \"pure\": [ \"Clean\", \"Old\" ] }")
+                    repo.Write("app/sightlines.json", "{ \"pure\": [ \"Clean\", \"Old\" ] }")
                     let code, output, _ = gate "ok" repo []
 
                     Expect.equal
                         (code, regressions output)
-                        (1, [ "GATE003", "app/floorplan.json" ])
+                        (1, [ "GATE003", "app/sightlines.json" ])
                         "only the change of the rules")
 
             testCase "without the base, broken rules in changed files"
@@ -150,15 +150,28 @@ let private stepTests =
 
                     for mode, expected in
                         [
-                            "missing", "GATE002: Floorplan is not installed"
-                            "crash", "floorplan analyze ended with exit code 2"
-                            "stale", "floorplan analyze could not build the solution"
+                            "missing", "GATE002: Sightlines is not installed"
+                            "crash", "sightlines analyze ended with exit code 2"
+                            "stale", "sightlines analyze could not build the solution"
                             "wrong-code", "does not fit its result"
                         ] do
                         let code, output, _ = gate mode repo [ "--refresh-baseline" ]
                         Expect.equal code 1 output
                         Expect.stringContains (failures output) expected mode
-                        Expect.isFalse (output.Contains "dotnet tool install Floorplan") "that is another package")
+                        Expect.isFalse (output.Contains "dotnet tool install Sightlines") "it is not on nuget.org")
+
+            testCase "rules in a file with the name that it had before are not left out without a word"
+            <| fun () ->
+                withGate (fun gate ->
+                    for path in [ "app/floorplan.json"; "floorplan.json" ] do
+                        use repo = FixtureRepo.CreateFrom((path, "{ \"pure\": [ \"Clean\" ] }") :: files)
+                        let code, output, _ = gate "ok" repo []
+                        Expect.equal code 1 output
+                        Expect.stringContains (failures output) $"{path} is not read any more" path
+
+                        File.Delete(repo.FullPath path)
+                        let code, output, _ = gate "ok" repo []
+                        Expect.equal (code, regressions output) (1, [ "GATE003", path ]) "a person looks at it")
 
             testCase "a project is not a solution"
             <| fun () ->
@@ -167,7 +180,7 @@ let private stepTests =
                     use repo = FixtureRepo.CreateFrom [ "gate.json", config; "app/A.fsproj", "" ]
                     let code, output, _ = gate "ok" repo []
                     Expect.equal code 1 output
-                    Expect.stringContains (failures output) "Floorplan needs a solution" "said")
+                    Expect.stringContains (failures output) "Sightlines needs a solution" "said")
         ]
 
 let private initTests =
@@ -179,7 +192,7 @@ let private initTests =
             let result =
                 Init.runWith
                     (fun _ -> async.Return None)
-                    (fun tool -> async.Return(if tool = Tools.floorplan then state else Tools.Available))
+                    (fun tool -> async.Return(if tool = Tools.sightlines then state else Tools.Available))
                     (repo.Open())
                     None
                     false
@@ -190,7 +203,7 @@ let private initTests =
             let config =
                 Expect.wantOk (parse (File.ReadAllText(repo.FullPath "gate.json"))) "valid"
 
-            config.Steps |> List.exists (fun s -> s.Work = Builtin FloorplanDiff), lines
+            config.Steps |> List.exists (fun s -> s.Work = Builtin SightlinesDiff), lines
 
         let withSolution = [ "A.sln", ""; "A.fsproj", "<Project />" ]
         Expect.isTrue (fst (init withSolution Tools.Available)) "there"
@@ -198,10 +211,10 @@ let private initTests =
         Expect.isTrue (fst (init [ "A.sln", ""; "A.csproj", "<Project />" ] Tools.Available)) "with C# only, too"
 
         let isThere, lines =
-            init withSolution (Tools.Missing(Tools.installCommands "none" Tools.floorplan))
+            init withSolution (Tools.Missing(Tools.installCommands "none" Tools.sightlines))
 
         Expect.isFalse isThere "no tool"
-        Expect.stringContains lines "  dotnet tool install Floorplan --source <" "never from nuget.org"
+        Expect.stringContains lines "  dotnet tool install Sightlines --source <" "never from nuget.org"
 
 [<Tests>]
-let tests = testSequenced (testList "Floorplan" [ stepTests; initTests ])
+let tests = testSequenced (testList "Sightlines" [ stepTests; initTests ])

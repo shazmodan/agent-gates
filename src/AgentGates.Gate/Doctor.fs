@@ -122,11 +122,11 @@ let run
                             ]
                     }
 
-            let! floorplan =
-                if uses FloorplanDiff then
+            let! sightlines =
+                if uses SightlinesDiff then
                     async {
-                        let! state = find Tools.floorplan
-                        return [ describe "Floorplan" state ]
+                        let! state = find Tools.sightlines
+                        return [ describe "Sightlines" state ]
                     }
                 else
                     async.Return []
@@ -196,7 +196,7 @@ let run
 
                     yield! fantomas
                     yield! analyzers
-                    yield! floorplan
+                    yield! sightlines
                     yield! fsmutate
                     yield! stryker
                     yield! missingSteps

@@ -244,7 +244,7 @@ let private stepTests =
                         CacheDirectory = Error "not used"
                         StepSummary = None
                         Analyzers = FSharpAnalyzersStep.installed
-                        Floorplan = FloorplanStep.installed
+                        Sightlines = SightlinesStep.installed
                         Fsmutate = FsmutateStep.installed
                         Stryker = StrykerStep.installed
                     }

@@ -24,13 +24,15 @@ let private atTop =
     ]
 
 /// Files in any directory: arguments of the build, what Fantomas does not look at, and the limits of the analyzers
-/// for F#, and the rules of Floorplan.
+/// for F#, and the rules of Sightlines.
 let private anywhere =
     [
         "directory.build.rsp"
         "msbuild.rsp"
         ".fantomasignore"
         "fcc.json"
+        "sightlines.json"
+        // Its name up to version 0.1.2 (ADR-038): without this, rules could go away when it is renamed.
         "floorplan.json"
     ]
 
@@ -86,8 +88,8 @@ let private onDisk (root: string) (known: string list) : string list =
 /// Whether names that differ in case only mean one file, as these systems commonly have it.
 let ignoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
 
-/// The files with effect rules (`catalogs`) that a `floorplan.json` names: they can take rules away. Nothing for a file
-/// that cannot be read, because Floorplan refuses it too.
+/// The files with effect rules (`catalogs`) that a `sightlines.json` names: they can take rules away. Nothing for a file
+/// that cannot be read, because Sightlines refuses it too.
 let private catalogsOf (root: string) (config: string) : string list =
     let directory = Path.Combine(root, config.Substring(0, config.LastIndexOf '/' + 1))
 
@@ -104,7 +106,7 @@ let private catalogsOf (root: string) (config: string) : string list =
                     for name in names.EnumerateArray() do
                         match Paths.toRepoPath root (Path.GetFullPath(Path.Combine(directory, name.GetString()))) with
                         | Ok path -> path.Value
-                        // Floorplan refuses those outside of the directory.
+                        // Sightlines refuses those outside of the directory.
                         | Error _ -> ()
                 ]
             | false, _ -> []
@@ -156,7 +158,7 @@ let check (repo: Git.Repo) (chosen: string option) : Async<Result<StepResult opt
                 // Those of the change are enough: another list of them is a change of the file with the list.
                 let catalogs =
                     known
-                    |> List.filter (fun path -> Path.GetFileName(path).ToLowerInvariant() = "floorplan.json")
+                    |> List.filter (fun path -> Path.GetFileName(path).ToLowerInvariant() = "sightlines.json")
                     |> List.collect (catalogsOf root)
                     |> List.distinct
 

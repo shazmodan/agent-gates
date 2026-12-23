@@ -24,7 +24,7 @@ let hasBaseline (step: Step) : bool =
     | Builtin Build
     | Builtin Builtin.Format
     | Builtin NugetAudit
-    | Builtin FloorplanDiff
+    | Builtin SightlinesDiff
     | Builtin(FSharpAnalyzers _)
     | Builtin(CSharpComplexity _) -> true
     | Builtin Test
@@ -330,8 +330,8 @@ let private runOnBase (setting: Setting) (steps: Step list) : Async<Result<(Step
 
                         // Before the working tree is removed.
                         let model =
-                            if step.Work = Builtin FloorplanDiff && result.Outcome = Finished then
-                                SarifInput.readText (Git.repoRoot tree) step.Id FloorplanStep.modelPath
+                            if step.Work = Builtin SightlinesDiff && result.Outcome = Finished then
+                                SarifInput.readText (Git.repoRoot tree) step.Id SightlinesStep.modelPath
                                 |> Result.map (fun text -> setting.Models[step.Id] <- text)
                                 |> Result.mapError (fun reason -> $"its model cannot be read: {reason}")
                             else
@@ -363,7 +363,7 @@ let private runOrRemember (setting: Setting) (steps: Step list) : Async<Result<M
             let tryRemember (step: Step, file: string) =
                 let findings = tryRead file
 
-                if step.Work = Builtin FloorplanDiff then
+                if step.Work = Builtin SightlinesDiff then
                     Option.map2 (fun findings model -> step, findings, Some model) findings (tryReadModel file)
                 else
                     findings |> Option.map (fun findings -> step, findings, None)

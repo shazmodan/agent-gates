@@ -48,6 +48,9 @@ let private refusedByBoth =
         "an unknown property", withTop "\"solutions\": \"a.sln\"", [ "solutions" ]
         "an unknown property of a step", command ", \"timeout\": 3", [ "timeout"; "steps[0]" ]
         "an unknown builtin", steps "{ \"id\": \"a\", \"builtin\": \"biuld\" }", [ "biuld"; "steps[0].builtin" ]
+        "the builtin with the name that it had before",
+        steps "{ \"id\": \"a\", \"builtin\": \"floorplan-diff\" }",
+        [ "steps[0].builtin"; "is called 'sightlines-diff' now"; "sightlines.json" ]
         "a step without an id", steps "{ \"builtin\": \"build\" }", [ "id"; "steps[0]" ]
         "a step without work", steps "{ \"id\": \"a\" }", [ "builtin"; "command" ]
         "a step with two kinds of work", command ", \"builtin\": \"build\"", [ "builtin"; "command" ]

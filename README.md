@@ -66,7 +66,7 @@ The gate works for C#, for F# and for a solution with both. Leave out the steps 
 | Ways around the checks, such as suppressed warnings and weaker tests | `change-guard` | the same | the tool `AgentGates.ChangeGuard` |
 | Complexity of functions | `csharp-complexity` \* | `fsharp-analyzers` | C#: nothing. F#: `dotnet gate init --fsharp-analyzers` \* does it |
 | Mutation tests | `stryker` \* ([Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/)) | `fsmutate` | C#: the tool `dotnet-stryker`. F#: the tool `AgentGates.FsMutate` |
-| Architecture | `floorplan-diff` | the same | [Floorplan](docs/gate.md#architecture-with-floorplan) |
+| Architecture | `sightlines-diff` (up to 0.1.2: `floorplan-diff`) | the same | [Sightlines](docs/gate.md#architecture-with-sightlines) |
 
 \* In versions after 0.1.1.
 

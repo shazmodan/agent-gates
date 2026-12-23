@@ -92,7 +92,7 @@
             "nuget-audit",
             "fsharp-analyzers",
             "csharp-complexity",
-            "floorplan-diff",
+            "sightlines-diff",
             "fsmutate",
             "stryker"
           ]

@@ -71,7 +71,7 @@ Exit codes: `0` nothing got worse, `1` regressions or a step that could not do i
 | `steps[].analyzers` | For `fsharp-analyzers`: directories with analyzers, from the top of the repository, or in `{nuget}/`, the directory where NuGet keeps packages. |
 | `steps[].includeTests` | For `fsharp-analyzers`: whether it also looks at projects with tests (default: no). |
 | `steps[].limits`, `steps[].exclude` | For `csharp-complexity`, see [below](#complexity-of-c). |
-| `policy.failOn` | From which severity findings of change-guard and Floorplan fail the gate: `error` (default) or `warning`. |
+| `policy.failOn` | From which severity findings of change-guard and Sightlines fail the gate: `error` (default) or `warning`. |
 | `policy.newCode.diffCoverage` | The threshold for `diff-coverage` steps without their own (default 80). |
 | `policy.newCode.mutationScore` | The threshold for `fsmutate` and `stryker` steps without their own (default 70). |
 
@@ -88,7 +88,7 @@ The file is read strictly: an unknown property is an error. The schema is in [sc
 | `diff-coverage` | Nothing; reads the coverage of the `test` step. Test projects need `coverlet.collector`. | Only changed lines count. |
 | `fsharp-analyzers` | `dotnet fsharp-analyzers` on the F# projects, see below | Compared with the base. |
 | `csharp-complexity` | Nothing; measures the C# code itself, see below | Compared with the base. |
-| `floorplan-diff` | `dotnet floorplan`, see below | Compared with the base. |
+| `sightlines-diff` | `dotnet sightlines`, see below | Compared with the base. |
 | `fsmutate` | `dotnet fsmutate` for F#, see below | Only changed lines count. |
 | `stryker` | `dotnet stryker` for C#, see below | Only changed lines count. |
 | `nuget-audit` | `dotnet list package --vulnerable`, which needs the network | Compared with the base. |
@@ -146,27 +146,29 @@ The step `csharp-complexity` measures the functions of C# code, as the analyzers
 - A file that cannot be measured is a warning, and a new one each time that it changes: a link, a file larger than 2 MB, one with more than 25 symbols in its `#if` or more than 2,000 functions above a limit, or code that is nested too deeply.
 - The score follows the paper "Cognitive Complexity" of SonarSource, with their examples as tests. Other tools can differ by a few points.
 
-### Architecture with Floorplan
+### Architecture with Sightlines
 
-The step `floorplan-diff` makes a model of the solution with [Floorplan](https://github.com/shazmodan/floorplan), for the change and for the base, and compares them. `gate init` adds it to a solution when the tool is installed. It works for C#, F# and solutions with both.
+The step `sightlines-diff` makes a model of the solution with [Sightlines](https://github.com/shazmodan/sightlines), for the change and for the base, and compares them. `gate init` adds it to a solution when the tool is installed. It works for C#, F# and solutions with both.
 
-**The package `Floorplan` on nuget.org is another one, of somebody else.** Make the package from the repository, and name only its directory as the source:
+Up to version 0.1.2 of the gate, the tool was called Floorplan, the step `floorplan-diff` and the file with the rules `floorplan.json`. Rename the step in `gate.json` and the file, and install the tool again under its new name. The step fails while there is a `floorplan.json` where the rules are read. Do this in a change of its own: the new tool is not in the manifest of the base, so that change is checked without a model of the base.
+
+**Sightlines is not on nuget.org yet, so do not install it from there: anybody could publish a package with that name.** Make the package from the repository, and name only its directory as the source:
 
 ```bash
-dotnet pack src/Floorplan.Cli -c Release -o packages   # in the repository of Floorplan
-dotnet tool install Floorplan --source <that directory>
+dotnet pack src/Sightlines.Cli -c Release -o packages   # in the repository of Sightlines
+dotnet tool install Sightlines --source <that directory>
 ```
 
 `dotnet tool restore` looks in the sources of `nuget.config`. Map the name to your own source there (`packageSourceMapping`), so that it never comes from nuget.org.
 
 
-- What breaks a rule of `floorplan.json` (FP010, FP013) fails the gate, unless the base breaks it too. The rules are those of the change, for both, from the directory of the solution or else from the top of the repository.
+- What breaks a rule of `sightlines.json` (FP010, FP013) fails the gate, unless the base breaks it too. The rules are those of the change, for both, from the directory of the solution or else from the top of the repository.
 - Other changes of the architecture, such as a module that got an effect (FP001), are warnings. They only fail the gate with `policy.failOn` set to `warning`.
 - A module that breaks the rule for pure modules already fails again when it gets a new kind of effect. That is decided by the file, so another module in the same file counts too. More of the same kind of effect is not reported.
 - A model has at most 100 MB. The step fails when that of the solution is larger.
 - Without the base (`--no-baseline`, or a base that cannot be built), only broken rules (FP010, FP013) in changed files are reported, by the first file of a module. The other rules need two models and find nothing.
-- Floorplan builds the solution itself. The step fails when that build fails, because the tool would go on with the output of an earlier one.
-- A change of `floorplan.json` is [GATE003](gate-rules/GATE003.md). So is a change of the files with effect rules that it names (`catalogs`), and a link to one.
+- Sightlines builds the solution itself. The step fails when that build fails, because the tool would go on with the output of an earlier one.
+- A change of `sightlines.json` is [GATE003](gate-rules/GATE003.md). So is a change of the files with effect rules that it names (`catalogs`), and a link to one.
 
 ### Mutation testing with fsmutate
 
