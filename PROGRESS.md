@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: none open. All plans are done
-Status: change-guard, gate and fsmutate 0.1.1 are released (2026-12-22, `publish.yml`, ADR-032); `AgentGates.Core` is not. The gate runs on this repository
+Status: gate 0.2.0 (2026-12-23), change-guard 0.1.2 (2026-12-23) and fsmutate 0.1.1 (2026-12-22) are released (`publish.yml`, ADR-032); `AgentGates.Core` is not. The gate runs on this repository
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -129,11 +129,11 @@ Status: change-guard, gate and fsmutate 0.1.1 are released (2026-12-22, `publish
   - [x] T6.3 Hints
 
 ## Follow-ups (non-blocking review findings, ideas)
-- Done on 2026-12-22, for the next release: `gate init --fsharp-analyzers` (ADR-033), CG001 for comments that silence F# analyzers (ADR-034), and the same gates for C# and F# (ADR-035 to ADR-037): `csharp-complexity`, `stryker`, and `gate init` and `gate doctor` for each language.
+- Done on 2026-12-22, released in 0.1.2: `gate init --fsharp-analyzers` (ADR-033), CG001 for comments that silence F# analyzers (ADR-034), and the same gates for C# and F# (ADR-035 to ADR-037): `csharp-complexity`, `stryker`, and `gate init` and `gate doctor` for each language.
 - A test of the step `stryker` with the real Stryker.NET. It was run by hand (ADR-037), because it takes about a minute and needs a restore.
 - `fsharp-analyzers` leaves out projects that call themselves tests, which a change can do too. Use globs in `gate.json` as `csharp-complexity` does (ADR-036).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
-- Floorplan is called Sightlines since 2026-12-23, and the step is `sightlines-diff` (ADR-038), for the release after 0.1.2. Sightlines 0.1.0 is on nuget.org since that day, and a test runs the step with it (ADR-039). AgentGates.ChangeGuard, AgentGates.Gate, AgentGates.FsMutate and FSharp.CognitiveComplexity.Analyzers are published by the owner since 2026-12-22; AgentGates.Core is not published.
+- Floorplan is called Sightlines since 2026-12-23, and the step is `sightlines-diff` (ADR-038), released in gate 0.2.0. Sightlines 0.1.0 is on nuget.org since that day, and a test runs the step with it (ADR-039). AgentGates.ChangeGuard, AgentGates.Gate, AgentGates.FsMutate and FSharp.CognitiveComplexity.Analyzers are published by the owner since 2026-12-22; AgentGates.Core is not published.
 - sightlines: `analyze` reads `exclude` and `catalogs` only from the directory of the solution, but the gate and `diff` also take a `sightlines.json` at the top of the repository (security review of ADR-038).
 - sightlines: `analyze` should end with another code than 0 when its build fails, and its findings should name the module (ADR-024).
 - A test of the step `fsharp-analyzers` with the real analyzers, which are on nuget.org now (ADR-023). It was run by hand.
