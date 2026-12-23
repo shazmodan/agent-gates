@@ -1,5 +1,5 @@
-/// The step that compares the architecture. A small program stands in for Sightlines, which is not on nuget.org yet
-/// (see `Helper.main`).
+/// The step that compares the architecture. A small program stands in for Sightlines (see `Helper.main`),
+/// because it is fast and can fail on demand. `MixedTests.fs` has a test with the real one.
 module AgentGates.Gate.Tests.SightlinesTests
 
 open System
@@ -158,7 +158,11 @@ let private stepTests =
                         let code, output, _ = gate mode repo [ "--refresh-baseline" ]
                         Expect.equal code 1 output
                         Expect.stringContains (failures output) expected mode
-                        Expect.isFalse (output.Contains "dotnet tool install Sightlines") "it is not on nuget.org")
+
+                        Expect.equal
+                            (output.Contains "`dotnet tool install Sightlines`")
+                            (mode = "missing")
+                            "how to install it, only when it is missing")
 
             testCase "rules in a file with the name that it had before are not left out without a word"
             <| fun () ->
@@ -214,7 +218,8 @@ let private initTests =
             init withSolution (Tools.Missing(Tools.installCommands "none" Tools.sightlines))
 
         Expect.isFalse isThere "no tool"
-        Expect.stringContains lines "  dotnet tool install Sightlines --source <" "never from nuget.org"
+        let commands = lines.Split '\n' |> Array.map (fun line -> line.Trim())
+        Expect.contains commands "dotnet tool install Sightlines" "from the sources of the repository"
 
 [<Tests>]
 let tests = testSequenced (testList "Sightlines" [ stepTests; initTests ])

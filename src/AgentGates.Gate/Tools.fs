@@ -50,8 +50,7 @@ let sightlines =
         Command = "sightlines"
         Package = "Sightlines"
         Probe = "--version"
-        // It is not on nuget.org: a package with this name there would be of somebody else.
-        InstallOptions = " --source <directory with its package>"
+        InstallOptions = ""
     }
 
 let fsmutate =

@@ -1,5 +1,15 @@
 # Decisions
 
+## ADR-039 — Sightlines comes from nuget.org (2026-12-23)
+Context: the owner published Sightlines 0.1.0 on nuget.org, which was the condition of ADR-038 for a release of the gate with `sightlines-diff`.
+Decision:
+- The hints install it like the other tools, with `dotnet tool install Sightlines`. This replaces what ADR-024 and ADR-038 say about a directory as the only source.
+- The follow-up that `gate doctor` warns about a missing `packageSourceMapping` is dropped: the package on nuget.org is the right one now.
+- A test runs the step with the real Sightlines 0.1.0 on the fixture Mixed, with a planted effect in a pure module of each language. It takes about a minute. The other tests keep the program that stands in for the tool, because it can fail on demand.
+- The test has a `nuget.config` with nuget.org only. It also runs in the build job of `publish.yml`, before the package is made, so the tool could change what is published. Accepted for this version, which cannot be replaced on nuget.org and has the same owner; the other packages that tests use have the same reach. A change of the version in the test is reviewed as a change of the release.
+Consequences: that test needs nuget.org, as the fixture did already for its packages.
+Deviation from plan: no.
+
 ## ADR-038 — The step `floorplan-diff` is `sightlines-diff` (2026-12-23)
 Context: Floorplan is called Sightlines now, with another command, package and file with rules (ADR-007 of that repository). Versions 0.1.1 and 0.1.2 of the gate have the step under the old name.
 Decision:

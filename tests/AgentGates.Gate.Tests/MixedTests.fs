@@ -103,6 +103,25 @@ let private withGate (work: (FixtureRepo -> int * (string * string) list * strin
     finally
         deleteTreeWithRetry cache
 
+/// The rules of the architecture, with a module of each language that must stay pure.
+let private architectureFiles =
+    let manifest =
+        "{ \"version\": 1, \"isRoot\": true, \"tools\": { \"sightlines\": { \"version\": \"0.1.0\", \"commands\": [ \"sightlines\" ] } } }"
+
+    let step =
+        "{ \"id\": \"arch\", \"builtin\": \"sightlines-diff\", \"modes\": [ \"full\" ] }"
+
+    (files
+     |> List.filter (fun (path, _) -> path <> "dotnet-tools.json" && path <> "gate.json"))
+    @ [
+        "dotnet-tools.json", manifest
+        "gate.json", $"{{ \"solution\": \"Mixed.slnx\", \"steps\": [ {step} ] }}"
+        "sightlines.json", "{ \"pure\": [ \"FsLib.Discount\", \"CsLib\" ] }"
+        // The tool comes from nuget.org, whatever sources this computer has.
+        "nuget.config",
+        "<configuration><packageSources><clear /><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" /></packageSources></configuration>"
+    ]
+
 [<Tests>]
 let tests =
     testSequenced (
@@ -151,6 +170,48 @@ let tests =
                                 "GATE030",
                                 "tests run 0.0 % of the changed lines (0 of 3), and 80 % are needed; not run: FsLib/Discount.fs: 10-11; CsLib/Price.cs: 6"
                             ]
+                            text)
+
+                testCase "the real Sightlines finds a new effect in a pure module of each language"
+                <| fun () ->
+                    withGate (fun gate ->
+                        use repo = FixtureRepo.CreateFrom architectureFiles
+
+                        let restored =
+                            { Process.spec "dotnet" [ "tool"; "restore" ] repo.Root with
+                                Timeout = TimeSpan.FromMinutes 2.0
+                            }
+                            |> Process.run
+                            |> Async.RunSynchronously
+
+                        let restored = Expect.wantOk restored "dotnet tool restore"
+                        Expect.equal restored.ExitCode 0 (restored.StdOut + restored.StdErr)
+
+                        repo.Write(
+                            "CsLib/Price.cs",
+                            "namespace CsLib;\n\npublic static class Price\n{\n    public static int Total(int price, int count) => price * count;\n"
+                            + "    public static void Log(string path) => System.IO.File.WriteAllText(path, \"x\");\n}\n"
+                        )
+
+                        repo.Write(
+                            "FsLib/Discount.fs",
+                            File.ReadAllText(repo.FullPath "FsLib/Discount.fs")
+                            + "\nlet log (path: string) = System.IO.File.WriteAllText(path, \"x\")\n"
+                        )
+
+                        let code, found, text = gate repo
+
+                        Expect.equal
+                            (code, found)
+                            (1, [ "FP013", "CsLib/Price.cs"; "FP013", "FsLib/Discount.fs" ])
+                            text
+
+                        // Without a model of the base, the same two would be found.
+                        use report = JsonDocument.Parse text
+
+                        Expect.equal
+                            (report.RootElement.GetProperty("classification").GetString())
+                            "compared with the base"
                             text)
 
                 testCase "change-guard finds suppressions in both languages"
