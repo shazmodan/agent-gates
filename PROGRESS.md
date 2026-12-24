@@ -131,7 +131,7 @@ Status: gate 0.2.0 (2026-12-23), change-guard 0.1.2 (2026-12-23) and fsmutate 0.
 ## Follow-ups (non-blocking review findings, ideas)
 - Done on 2026-12-22, released in 0.1.2: `gate init --fsharp-analyzers` (ADR-033), CG001 for comments that silence F# analyzers (ADR-034), and the same gates for C# and F# (ADR-035 to ADR-037): `csharp-complexity`, `stryker`, and `gate init` and `gate doctor` for each language.
 - A test of the step `stryker` with the real Stryker.NET. It was run by hand (ADR-037), because it takes about a minute and needs a restore.
-- `gate init` does not see test projects that git does not track yet (`Git.filesContainingAnyCase` in `detect`): it writes no `test` and `diff-coverage` and says that no project refers to `Microsoft.NET.Test.Sdk`. Found on 2026-12-24 in a new C# repository; the README says to commit first until it is fixed.
+- Done on 2026-12-24, not released: `gate init` sees test projects that git does not track yet. In gate 0.3.0 and older it does not, so the README still says to commit first; take that out with the next release.
 - Done on 2026-12-23, tagged as gate 0.3.0 on 2026-12-24: only globs in `gate.json` leave projects out of `fsharp-analyzers` (ADR-041). It removes `includeTests`.
 - Done on 2026-12-24, not released: the step `fsharp-analyzers` reports F# projects that neither the solution nor `exclude` names (GATE050, ADR-042).
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).

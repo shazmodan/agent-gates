@@ -165,6 +165,59 @@ let private initTests =
 
                 Expect.equal excluded [ [ "tests/**" ] ] "the tests are not measured"
 
+            testCase "test projects that git does not have yet"
+            <| fun () ->
+                let sdk = "<PackageReference Include=\"Microsoft.NET.Test.Sdk\" />"
+                let coverage = "<PackageReference Include=\"coverlet.collector\" />"
+
+                let project items =
+                    $"<Project><ItemGroup>{items}</ItemGroup></Project>"
+
+                for files, expected in
+                    [
+                        [ "tests/T.csproj", project (sdk + coverage) ], [ "test"; "diff-coverage" ]
+                        [ "tests/T.fsproj", project (sdk + coverage) ], [ "test"; "diff-coverage" ]
+                        [ "tests/T.csproj", project sdk ], [ "test" ]
+                        [
+                            "tests/T.csproj", csharp
+                            "tests/Directory.Build.props", project (sdk + coverage)
+                        ],
+                        [ "test"; "diff-coverage" ]
+                        [ "tests/T.csproj", csharp; "tests/Directory.Build.targets", project sdk ], [ "test" ]
+                        // They name a package without using it.
+                        [
+                            "Directory.Packages.props", project (sdk + coverage)
+                            "notes.md", sdk + coverage
+                        ],
+                        []
+                        // git ignores it.
+                        [ ".gitignore", "old/"; "old/T.csproj", project (sdk + coverage) ], []
+                    ] do
+                    use repo = FixtureRepo.CreateFrom [ "A.sln", ""; "src/A.csproj", csharp ]
+
+                    for path, text in files do
+                        repo.Write(path, text)
+
+                    let lines =
+                        Expect.wantOk (initWith (fun _ -> Tools.Available) repo None false) "written"
+                        |> String.concat "\n"
+
+                    let steps =
+                        stepsOf repo |> List.filter (fun id -> id = "test" || id = "diff-coverage")
+
+                    Expect.equal steps expected $"{files}"
+                    Expect.equal (lines.Contains "There is no step for tests") expected.IsEmpty $"said for {files}"
+
+                    // The other cases say it in a file beside the project, or have no C# project with tests.
+                    let isTestProject =
+                        files
+                        |> List.exists (fun (path, text) -> path = "tests/T.csproj" && text.Contains "Test.Sdk")
+
+                    Expect.equal
+                        (File.ReadAllText(repo.FullPath "gate.json").Contains "\"tests/**\"")
+                        isTestProject
+                        $"tests that are not measured for {files}"
+
             testCase "mutation tests are named for each language that has tests"
             <| fun () ->
                 let tests =

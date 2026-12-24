@@ -847,6 +847,20 @@ let filesContaining (repo: Repo) (headSha: string option) (wholeWords: bool) (te
 let filesContainingAnyCase (repo: Repo) (headSha: string option) (texts: string list) =
     search [ "--ignore-case" ] repo headSha texts
 
+/// Like `filesContainingAnyCase` for the working tree, also in the files that git neither tracks nor ignores.
+let filesContainingWithUntracked (repo: Repo) (texts: string list) : Async<Result<string list, GitError>> =
+    async {
+        let! tracked = search [ "--ignore-case" ] repo None texts
+        // This leaves out tracked files that an ignore rule matches, so it cannot replace the other one.
+        let! others = search [ "--ignore-case"; "--untracked" ] repo None texts
+
+        return
+            match tracked, others with
+            | Error e, _
+            | _, Error e -> Error e
+            | Ok tracked, Ok others -> Ok(List.distinct (tracked @ others))
+    }
+
 /// What tells a repository from others: its git directory, which its working trees share, and its remote.
 let identity (repo: Repo) : Async<Result<string list, GitError>> =
     async {

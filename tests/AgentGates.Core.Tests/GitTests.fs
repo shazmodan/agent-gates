@@ -346,6 +346,37 @@ let tests =
 
                 Expect.isError (Git.filesContaining repo (Some "-O") false [ "one" ] |> sync) "not a commit"
 
+            testCase "a search with untracked files leaves out ignored ones, but not those that are tracked"
+            <| fun () ->
+                use fx = FixtureRepo.Create()
+                fx.Write("kept.log", "one\n")
+                fx.Write("a.txt", "One\n")
+                fx.Commit "files" |> ignore
+                fx.Write(".gitignore", "*.log\nold/\n")
+                fx.Write("b.log", "one\n")
+                fx.Write("old/c.txt", "one\n")
+                fx.Write("new/å d.txt", "ONE\n")
+                fx.Write("new/e.txt", "two\n")
+                let outside = tempDirectory "agent-gates-outside"
+
+                try
+                    // On Windows a link to a file needs a right that most users do not have.
+                    if not (OperatingSystem.IsWindows()) then
+                        let target = Path.Combine(outside, "target")
+                        File.WriteAllText(target, "one\n")
+                        File.CreateSymbolicLink(fx.FullPath "link.txt", target) |> ignore
+
+                    let search texts =
+                        Git.filesContainingWithUntracked (fx.Open()) texts
+                        |> sync
+                        |> ok "search"
+                        |> List.sort
+
+                    Expect.equal (search [ "one" ]) [ "a.txt"; "kept.log"; "new/å d.txt" ] "each of them once"
+                    Expect.isEmpty (search [ "o.e" ]) "nothing found"
+                finally
+                    deleteTree outside
+
             testCase "a blob reader gives what showFile gives, with one process"
             <| fun () ->
                 use fx = FixtureRepo.Create()
