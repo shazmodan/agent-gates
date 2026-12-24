@@ -177,22 +177,10 @@ let private solution =
     let entry index (path: string) =
         $"Project(\"{{F2A71F9B-5D33-465A-A702-920D77279786}}\") = \"P{index}\", \"{path}\", \"{{00000000-0000-0000-0000-00000000000{index}}}\"\nEndProject\n"
 
-    let configured index =
-        [ "ActiveCfg"; "Build.0" ]
-        |> List.map (fun key ->
-            $"\t\t{{00000000-0000-0000-0000-00000000000{index}}}.Debug|Any CPU.{key} = Debug|Any CPU\n")
-        |> String.concat ""
-
     "Microsoft Visual Studio Solution File, Format Version 12.00\n"
     + entry 1 "src\\A.fsproj"
     + entry 2 "tests\\T.fsproj"
-    + "Global\n"
-    + "\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\n\t\tDebug|Any CPU = Debug|Any CPU\n\tEndGlobalSection\n"
-    // `dotnet build` builds nothing without it.
-    + "\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\n"
-    + configured 1
-    + configured 2
-    + "\tEndGlobalSection\nEndGlobal\n"
+    + "Global\nEndGlobal\n"
 
 let private config =
     "{ \"solution\": \"All.sln\", \"steps\": [ { \"id\": \"fcc\", \"builtin\": \"fsharp-analyzers\", \"analyzers\": [ \"analyzers\" ], \"exclude\": [ \"tests/**\" ] } ] }"
@@ -258,7 +246,7 @@ let private runStep mode analyzers (repo: FixtureRepo) : StepResult =
             Threshold = None
         }
 
-    FSharpAnalyzersStep.run (tool mode) repo.Root repo.Root (Some "All.sln") analyzers step
+    FSharpAnalyzersStep.run (tool mode) repo.Root (repo.Open()) (Some "All.sln") analyzers step
     |> Async.RunSynchronously
 
 let private inRepository =
@@ -408,68 +396,73 @@ let private stepTests =
                         (Error $"{name} cannot be used: it does not exist")
                         name
 
-            testCase "a project that is only referenced is built, so it is looked at"
+            testCase "a change cannot hide a project by taking it out of the solution"
             <| fun () ->
-                let reference = "<ProjectReference Include=\"../src/A.fsproj\" />"
+                // It is still built. A condition can be false whenever a tool asks.
+                let hidden =
+                    project "<ProjectReference Include=\"../src/A.fsproj\" Condition=\"'$(AskedByATool)' == ''\" />"
 
-                let onlyIfNet =
-                    $"<ProjectReference Include=\"../src/A.fsproj\" Condition=\"'$(TargetFramework)' == '{framework}'\" />"
+                let withApp =
+                    files @ [ "app/B.fsproj", project ""; "app/A.fs", "module B\nlet f = 1\n" ]
+                    |> List.map (fun (path, text) -> path, text.Replace("tests\\T.fsproj", "app\\B.fsproj"))
 
-                // The first project is not in the solution any more.
-                let without (language: string) =
-                    solution.Replace("src\\A.fsproj", "lib\\B.fsproj").Replace("tests\\T.fsproj", $"app\\C.{language}")
+                for name in [ "tests\\T.fsproj"; "src\\A.fsproj."; "src\\A.fsproj::$DATA" ] do
+                    use repo = FixtureRepo.CreateFrom withApp
+                    repo.Write("app/B.fsproj", hidden)
 
-                let filesWith language extra =
-                    (files |> List.filter (fun (path, _) -> path <> "All.sln"))
-                    @ [
-                        "All.sln", without language
-                        "lib/B.fsproj", project ""
-                        "lib/A.fs", "module B\nlet f = 1\n"
-                        $"app/C.{language}", project extra
-                        "app/A.fs", "module C\n// FCC001 inApp 9\nlet f = 1\n"
-                    ]
+                    repo.Write(
+                        "All.sln",
+                        solution.Replace("tests\\T.fsproj", "app\\B.fsproj").Replace("src\\A.fsproj", name)
+                    )
 
-                for language, extra, exclude, expected in
-                    [
-                        "fsproj", "", [], [ "inApp" ]
-                        "fsproj", reference, [], [ "f"; "inApp" ]
-                        "fsproj", onlyIfNet, [], [ "f"; "inApp" ]
-                        "csproj", reference, [], [ "f" ]
-                        "fsproj", reference, [ "src/**" ], [ "inApp" ]
-                    ] do
-                    use repo = FixtureRepo.CreateFrom(filesWith language extra)
-                    let result = runStep "ok" { inRepository with Exclude = exclude } repo
+                    repo.Write("src/A.fs", "module A\n// FCC001 f 99\nlet f = 1\n")
+                    let code, output = gate "ok" repo []
+                    Expect.equal code 1 output
 
                     Expect.equal
-                        (result.Outcome, result.Findings |> List.map _.Properties["metric.subject"] |> List.sort)
-                        (Finished, expected)
-                        $"{language} {extra} {exclude}"
-
-            testCase "a name that Windows reads as that of another file is refused"
-            <| fun () ->
-                for name in [ "src\\A.fsproj."; "src\\A.fsproj.."; "src\\A.fsproj::$DATA" ] do
-                    use repo =
-                        FixtureRepo.CreateFrom [ "All.sln", solution.Replace("src\\A.fsproj", name) ]
-
-                    Expect.stringContains
-                        (Expect.wantError
-                            (FSharpAnalyzersStep.findProjects repo.Root (Some "All.sln")
-                             |> Async.RunSynchronously)
-                            name)
-                        "does not end with the extension of a project"
+                        (regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                        [ "GATE050", "src/A.fsproj" ]
                         name
 
-            testCase "the step fails when it cannot know what is built"
+            testCase "projects that the solution does not name"
             <| fun () ->
-                use repo = FixtureRepo.CreateFrom files
-                repo.Write("src/A.fsproj", "<Project>")
-                let result = runStep "ok" inRepository repo
-                Expect.stringContains (reasonOf result) "MSBuild does not say which projects it builds" "said"
-                Expect.isEmpty result.Findings "nothing"
+                let other = "module X\nlet f = 1\n"
 
-                use repo = FixtureRepo.CreateFrom files
-                repo.Write("All.sln", solution.Replace("ProjectConfigurationPlatforms", "Other"))
-                Expect.stringContains (reasonOf (runStep "ok" inRepository repo)) "it finds none" "nothing is built"
+                use repo =
+                    FixtureRepo.CreateFrom(
+                        files
+                        @ [
+                            ".gitignore", "ignored/"
+                            "old/O.fsproj", project ""
+                            "old/A.fs", other
+                            "tests/more/M.fsproj", project ""
+                        ]
+                    )
+
+                repo.Write("ignored/I.fsproj", project "")
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+                Expect.stringContains output "\"legacy\":2" "the old one, and that of the analyzers"
+
+                repo.Write("new/N.fsproj", project "")
+                let code, output = gate "ok" repo []
+                Expect.equal code 1 output
+
+                match regressions output with
+                | [ "GATE050", "new/N.fsproj", message ] -> Expect.stringContains message "does not name it" "why"
+                | other -> failtest $"{other}"
+
+                Expect.stringContains output "dotnet sln add" "the hint"
+
+                // With the content of the old one, so that git takes it for the same project with another name.
+                File.Delete(repo.FullPath "new/N.fsproj")
+                repo.Git [ "mv"; "old"; "moved" ] |> ignore
+                let code, output = gate "ok" repo []
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE050", "moved/O.fsproj" ])
+                    "it is not the old one"
 
             testCase "a project that is not there is not left out"
             <| fun () ->
@@ -557,9 +550,7 @@ let private stepTests =
             <| fun () ->
                 use repo =
                     FixtureRepo.CreateFrom(
-                        files
-                        |> List.map (fun (path, text) ->
-                            path.Replace("fsproj", "csproj"), text.Replace("fsproj", "csproj"))
+                        files |> List.map (fun (path, text) -> path, text.Replace("fsproj", "csproj"))
                     )
 
                 Expect.stringContains (reasonOf (runStep "ok" inRepository repo)) "no F# project" "said"

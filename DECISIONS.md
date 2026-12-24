@@ -1,15 +1,14 @@
 # Decisions
 
-## ADR-042 — `fsharp-analyzers` looks at every F# project that is built (2026-12-24)
-Context: the step only knew the names that `dotnet sln list` prints (security review of ADR-041). A change could take a project out of the solution and keep a `ProjectReference` to it. It was still built, but nothing looked at it. On Windows the same was true for `src/A.fsproj.` in a `.sln`: `dotnet build` builds `A.fsproj` then, and the step dropped the name.
+## ADR-042 — F# projects that nothing looks at are findings (2026-12-24)
+Context: the step `fsharp-analyzers` only knows the names that `dotnet sln list` prints (security review of ADR-041). A change could take a project out of the solution and keep a `ProjectReference` to it. It was still built, but nothing looked at it. On Windows the same was true for `src/A.fsproj.` in a `.sln`: `dotnet build` builds `A.fsproj` then, and the step dropped the name.
 Decision:
-- MSBuild says which projects belong to the solution: the target `GenerateRestoreGraphFile` of NuGet writes all of them, with every project that they refer to, for each framework and with conditions evaluated. It is one call (about 4 s here, for this repository too). Reading the project files ourselves would miss conditions and shared files, and asking MSBuild for each project takes a call for each one.
-- They are added to the names in the solution and do not replace them, so that no project that was looked at is lost. `exclude` works for both.
-- F# projects that only a C# project refers to are looked at too.
-- The step fails when MSBuild cannot say it, and when a name does not end as those of projects do (`A.fsproj.`, `A.fsproj::$DATA`, `ABCDEF~1.FSP`), instead of dropping it.
-- A referenced project outside of the repository is not added: a change of this repository does not change it.
-- Accepted: a project that a target builds with the task `MSBuild`, without a `ProjectReference`, is not seen. The same is true for F# code in a project with another extension, and when a target of the repository replaces that of NuGet. change-guard and a person look at project files.
-Consequences: more findings where a referenced project was not in the solution. They are compared with the base, where it is looked at now too, so old ones do not fail the gate. The step takes some seconds more, also for the base.
+- The step compares the F# projects that git tracks or does not ignore with those that it looks at. One that is in neither the solution nor `exclude` is a finding, GATE050. The base is compared in the same way, so old ones do not fail the gate.
+- Rejected: asking MSBuild for the projects that are built (the restore graph of NuGet). A condition in a project can tell that question from the build, by a property, a configuration or a target, and the same file has many spellings. The list of git does not depend on what a project says.
+- The step does not analyze such a project by itself: nothing says that it compiles, and one that does not compile fails the step.
+- The finding does not follow a file that git takes for a renamed one. Otherwise code could take the place of an old project that nothing looked at. A project outside of the solution that gets a new name is reported again.
+- Accepted: a project that was not looked at on the base stays an old finding when a change starts to refer to it, F# code in a project with another extension, and projects in submodules or in files that git ignores. With `--no-baseline` only projects whose own file changed are reported.
+Consequences: a new F# project has to be in the solution or in `exclude`.
 Deviation from plan: no.
 
 ## ADR-041 — Only `gate.json` leaves projects out of `fsharp-analyzers` (2026-12-23)
