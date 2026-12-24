@@ -104,8 +104,8 @@ Put it in `.github/hooks/gate.json`:
     "agentStop": [
       {
         "type": "command",
-        "bash": "dotnet tool restore >&2 || exit 2; dotnet gate --fast --format agent >&2; case $? in 0) ;; 1) echo '{\"decision\":\"block\",\"reason\":\"Run dotnet gate --fast --format agent and fix all regressions and failed steps.\"}';; *) exit 2;; esac",
-        "powershell": "dotnet tool restore > $null; if ($LASTEXITCODE -ne 0) { exit 2 }; dotnet gate --fast --format agent > $null; if ($LASTEXITCODE -eq 1) { '{\"decision\":\"block\",\"reason\":\"Run dotnet gate --fast --format agent and fix all regressions and failed steps.\"}' } elseif ($LASTEXITCODE -ne 0) { exit 2 }",
+        "bash": "dotnet tool restore >&2 || exit 2; dotnet gate --fast --format agent >&2; case $? in 0) ;; 1) echo '{\"decision\":\"block\",\"reason\":\"Run `dotnet gate --fast --format agent` and fix all regressions and failed steps.\"}';; *) exit 2;; esac",
+        "powershell": "dotnet tool restore > $null; if ($LASTEXITCODE -ne 0) { exit 2 }; dotnet gate --fast --format agent > $null; if ($LASTEXITCODE -eq 1) { '{\"decision\":\"block\",\"reason\":\"Run `dotnet gate --fast --format agent` and fix all regressions and failed steps.\"}' } elseif ($LASTEXITCODE -ne 0) { exit 2 }",
         "timeoutSec": 900
       }
     ]
