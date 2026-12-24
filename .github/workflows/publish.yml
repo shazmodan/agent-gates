@@ -46,6 +46,13 @@ jobs:
             8.0.x
             10.0.4xx
       - run: dotnet tool restore
+      - run: dotnet restore
+      # NuGet writes a lock file that is missing, also in locked mode (ADR-043).
+      - name: every project has its lock file
+        shell: bash
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
       - run: dotnet build -c Release
       - run: dotnet test -c Release --no-build -m:1 # one at a time, as in ci.yml
 
@@ -75,6 +82,13 @@ jobs:
             8.0.x
             10.0.4xx
       - run: dotnet tool restore
+      - run: dotnet restore
+      # NuGet writes a lock file that is missing, also in locked mode (ADR-043).
+      - name: every project has its lock file
+        shell: bash
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
       - run: dotnet build -c Release
       - run: dotnet test -c Release --no-build -m:1 # one at a time, as in ci.yml
 
