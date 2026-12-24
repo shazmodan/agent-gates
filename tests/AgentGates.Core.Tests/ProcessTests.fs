@@ -18,6 +18,18 @@ let private isRunning (pid: int) =
     with :? ArgumentException ->
         false
 
+/// What Linux says about a process: a dead one that its parent has not waited for yet (`Z`) still counts as running.
+let private stateOf (pid: int) =
+    try
+        File.ReadAllLines $"/proc/{pid}/status"
+        |> Array.filter (fun line ->
+            [ "Name"; "State"; "PPid"; "SigPnd"; "ShdPnd" ]
+            |> List.exists (fun key -> line.StartsWith(key + ":", StringComparison.Ordinal)))
+        |> String.concat ", "
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException as ex -> $"no state: {ex.GetType().Name}"
+
 /// A command that starts a long-running grandchild, writes the grandchild's PID to `pidFile`,
 /// then sleeps itself.
 let private sleeperWithGrandchild (pidFile: string) =
@@ -165,9 +177,12 @@ let tests =
                     waitFor (fun () -> (grandchild ()).IsSome)
                     let pid = Expect.wantSome (grandchild ()) "the grandchild started"
                     cancellation.Cancel()
+                    let before = stateOf pid
                     waitFor (fun () -> run.IsCompleted && not (isRunning pid))
-                    Expect.isTrue run.IsCompleted "the run ended"
-                    Expect.isFalse (isRunning pid) "grandchild is gone"
+                    // It failed twice on the Linux of CI, and not in 3 500 tries to repeat it.
+                    let now = stateOf pid
+                    Expect.isTrue run.IsCompleted $"the run ended; before: {before}; now: {now}"
+                    Expect.isFalse (isRunning pid) $"grandchild is gone; before: {before}; now: {now}"
                 finally
                     deleteTreeWithRetry dir
 
