@@ -9,9 +9,15 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/shazmodan/agent-gates</RepositoryUrl>
     <IsPackable>false</IsPackable>
+    <!-- The versions and hashes of all packages, also indirect ones, are in packages.lock.json (ADR-043). -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- The SDK brings a copy of FSharp.Core. Every package comes from the same source, so that the hashes agree. -->
+    <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
   </PropertyGroup>
   <PropertyGroup Condition="'$(CI)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <!-- Fails instead of changing the lock files. -->
+    <RestoreLockedMode>true</RestoreLockedMode>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="FSharp.Core" />

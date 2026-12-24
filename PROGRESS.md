@@ -139,7 +139,7 @@ Status: gate 0.2.0 (2026-12-23), change-guard 0.1.2 (2026-12-23) and fsmutate 0.
 - sightlines: its findings should name the module (ADR-024). The other two entries about it are done in Sightlines 0.1.1 (ADR-040).
 - A test of the step `fsharp-analyzers` with the real analyzers, which are on nuget.org now (ADR-023). It was run by hand.
 - C# "hostile nesting" tests: the 30 s bound cannot fail, because a scan stops at 20 s. Assert that the cases that should finish are not timed out (review of ADR-011).
-- M0 security: commit `packages.lock.json` files and restore in locked mode in CI. Looked at again on 2026-12-22 before the first releases, and deferred again: the security review of `publish.yml` says that it does not block them. Direct versions are pinned, nuget.org versions are immutable, and the workflow uses no cache. What stays open: the versions of indirect packages, which the tools bring with them, are neither recorded nor checked by hash.
+- Done on 2026-12-24: `packages.lock.json` files, and a restore in locked mode in CI (ADR-043).
 - M0 security: integration-test child processes inherit the full environment. Deferred: CI uses no secrets; once `Process.run` (M1) has a minimal-environment option, switch the test helper to it.
 - M0 security: CI runs on every branch push. Keep secrets and write scopes out of `ci.yml`; any release workflow must be separate and run only on trusted refs.
 - M0 security: temp-dir cleanup failures in the integration test are swallowed (leak only, random names). Accepted.
