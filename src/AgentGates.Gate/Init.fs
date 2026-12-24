@@ -48,8 +48,21 @@ let chooseSolution (files: string list) : Result<string, string> =
         let names = several |> List.truncate 10 |> String.concat ", "
         Error $"there is more than one to choose from ({names}); choose with --solution <path>"
 
-/// The files that git does not ignore.
-let filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
+/// Whether this tool reads the content of such a file. The names of lock files end with the last one.
+let private isRead =
+    hasExtension
+        [
+            ".sln"
+            ".slnx"
+            ".csproj"
+            ".fsproj"
+            ".props"
+            ".targets"
+            "packages.lock.json"
+        ]
+
+/// The files that git does not ignore, wherever links lead.
+let private listFiles (repo: Git.Repo) : Async<Result<string list, string>> =
     async {
         let! tracked = Git.listFiles repo None
         let! untracked = Git.untrackedFiles repo
@@ -63,6 +76,19 @@ let filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
                 tracked @ (untracked |> List.map _.Value)
                 |> List.filter (fun path -> File.Exists(Path.Combine(Git.repoRoot repo, path)))
                 |> Ok
+    }
+
+/// The files that git does not ignore, without those to read that a link takes out of the repository.
+let filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
+    async {
+        let! files = listFiles repo
+
+        return
+            files
+            |> Result.map (
+                List.filter (fun path ->
+                    not (isRead path) || Result.isOk (AnalyzerSetup.inside (Git.repoRoot repo) path))
+            )
     }
 
 /// Looks at the files that git does not ignore.
@@ -82,6 +108,11 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
         | _, Error e, _
         | _, _, Error e -> return Error(Git.describe e)
         | Ok files, Ok tests, Ok coverage ->
+            // git also searches behind a link to a directory. What it finds outside of the repository is not used.
+            let known = Collections.Generic.HashSet<string> files
+            let tests = tests |> List.filter known.Contains
+            let coverage = coverage |> List.filter known.Contains
+
             // `Directory.Packages.props` names a package without using it.
             let isUsed =
                 List.exists (fun (path: string) ->
@@ -95,7 +126,10 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                     match Paths.repoPath path with
                     | Error e -> Error(Paths.describe e)
                     | Ok path when List.contains path.Value files -> Ok path.Value
-                    | Ok path -> Error $"{path.Value} is not a file in the repository"
+                    | Ok path ->
+                        AnalyzerSetup.whyOutside (Git.repoRoot repo) path.Value
+                        |> Option.defaultValue $"{path.Value} is not a file in the repository"
+                        |> Error
 
             return
                 solution
@@ -127,7 +161,8 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                             files
                             |> List.filter (fun path ->
                                 hasExtension [ ".fsproj" ] path
-                                && SarifInput.readOrdinary (Path.Combine(Git.repoRoot repo, path))
+                                && AnalyzerSetup.inside (Git.repoRoot repo) path
+                                   |> Result.bind SarifInput.readOrdinary
                                    |> Result.exists FSharpAnalyzersStep.isTestProject)
                             |> List.distinct
                             |> List.sort
@@ -446,13 +481,21 @@ let runWithAnalyzers
         match refuseExisting root force with
         | Error reason -> return Error reason
         | Ok() ->
+            let! all = listFiles repo
             let! detected = detect repo solution
             let! files = filesOf repo
 
-            match detected, files with
-            | Error reason, _
-            | _, Error reason -> return Error reason
-            | Ok detected, Ok files ->
+            // Said here, because leaving one out could overlook another version of the package.
+            let outside =
+                all
+                |> Result.toOption
+                |> Option.bind (List.filter isRead >> List.tryPick (AnalyzerSetup.whyOutside root))
+
+            match outside, detected, files with
+            | Some reason, _, _
+            | None, Error reason, _
+            | None, _, Error reason -> return Error reason
+            | None, Ok detected, Ok files ->
                 return!
                     AnalyzerSetup.run host root files detected.Solution (fun path installed ->
                         async {

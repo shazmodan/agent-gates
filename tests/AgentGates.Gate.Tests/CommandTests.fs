@@ -130,6 +130,62 @@ let private initTests =
                     finally
                         deleteTree outside
 
+            testCase "a project behind a link out of the repository is not read"
+            <| fun () ->
+                let tests =
+                    "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include=\"coverlet.collector\" /></ItemGroup></Project>"
+
+                let plain = "<Project />"
+
+                let detectWith inside =
+                    use repo =
+                        FixtureRepo.CreateFrom
+                            [
+                                "A.sln", ""
+                                "inside/T.fsproj", inside
+                                "inside/T.csproj", inside
+                                "linked/T.fsproj", plain
+                                "linked/T.csproj", plain
+                                "outside/T.fsproj", plain
+                                "outside/T.csproj", plain
+                                "outside/Directory.Build.props", plain
+                                "outside/B.sln", ""
+                            ]
+
+                    let outside = tempDirectory "agent-gates-outside"
+                    let links = [ "linked", repo.FullPath "inside"; "outside", outside ]
+
+                    try
+                        for name in [ "T.fsproj"; "T.csproj"; "Directory.Build.props"; "B.sln" ] do
+                            File.WriteAllText(Path.Combine(outside, name), tests)
+
+                        for name, target in links do
+                            deleteTree (repo.FullPath name)
+                            createDirectoryLink (repo.FullPath name) target
+
+                        let detect solution =
+                            Init.detect (repo.Open()) solution |> Async.RunSynchronously
+
+                        let reason = Expect.wantError (detect (Some "outside/B.sln")) "refused"
+                        Expect.stringContains reason "leads out of the repository" "why"
+                        Expect.wantOk (detect None) "found"
+                    finally
+                        for name, _ in links do
+                            if not (isNull (DirectoryInfo(repo.FullPath name)).LinkTarget) then
+                                deleteLink (repo.FullPath name)
+
+                        deleteTree outside
+
+                let detected = detectWith plain
+                Expect.isEmpty detected.FSharpTests "F#"
+                Expect.isEmpty detected.CSharpTests "C#"
+                Expect.isFalse (detected.HasTests || detected.HasCoverage) "nothing says that there are tests"
+
+                let detected = detectWith tests
+                Expect.equal detected.FSharpTests [ "inside/T.fsproj"; "linked/T.fsproj" ] "links inside work"
+                Expect.isTrue (detected.HasTests && detected.HasCoverage) "tests"
+                Expect.isFalse (detected.CSharpTests |> List.exists (fst >> (=) "outside")) "C#, only inside"
+
             testCase "steps for what the repository has"
             <| fun () ->
                 let tests =

@@ -216,22 +216,37 @@ let private packageIn (text: string) : bool * string list =
     | Ok() -> isUsed, List.ofSeq versions
     | Error _ -> false, []
 
-/// The text of a file, or nothing when it is no ordinary file, or too large for one of a project.
+/// Where a file that git named really is, when that is in the repository. `root` is the one of git.
+let inside (root: string) (path: string) : Result<string, string> =
+    Paths.ofGitPath path
+    |> Result.bind (Paths.resolveWithin root)
+    |> Result.map Paths.canonicalRoot
+    |> Result.mapError Paths.describe
+
+/// Why a file is refused that is a symbolic link, or behind one, to a place outside of the repository.
+let whyOutside (root: string) (path: string) : string option =
+    match Paths.ofGitPath path |> Result.bind (Paths.resolveWithin root) with
+    | Error(Paths.SymlinkEscape _) -> Some $"{path} is a symbolic link or behind one, and leads out of the repository"
+    | Error _
+    | Ok _ -> None
+
+/// The text of a file, or nothing when it is no ordinary file, too large for one of a project, or not in the repository.
 let private read (root: string) (path: string) : string =
     try
-        SarifInput.readOrdinary (Path.Combine(root, path)) |> Result.defaultValue ""
+        inside root path
+        |> Result.bind SarifInput.readOrdinary
+        |> Result.defaultValue ""
     with
     | :? IOException
     | :? UnauthorizedAccessException -> ""
 
 /// Why a file cannot be read, if so. What it says about the package would not be seen.
 let private whyUnreadable (root: string) (path: string) : string option =
-    let file = Path.Combine(root, path)
-
     try
-        if (FileInfo file).Length = 0L then
-            None
-        else
+        match inside root path with
+        | Error reason -> Some $"{path} cannot be read: {reason}"
+        | Ok file when (FileInfo file).Length = 0L -> None
+        | Ok file ->
             match SarifInput.readOrdinary file with
             | Ok _ -> None
             | Error reason -> Some $"{path} cannot be read: {reason}"
@@ -365,12 +380,17 @@ let run
 
     /// The project that has or gets the package, and whether the tool and the package are there.
     let prepare (projects: string list) =
-        let projects =
+        let named =
             projects
             |> List.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
-            |> List.filter (fun path -> List.contains path files)
 
-        let unreadable = projects @ shared |> List.tryPick (whyUnreadable root)
+        let projects = named |> List.filter (fun path -> List.contains path files)
+
+        let unreadable =
+            // git does not list what is behind a link, but the solution can name it.
+            named
+            |> List.tryPick (whyOutside root)
+            |> Option.orElseWith (fun () -> projects @ shared |> List.tryPick (whyUnreadable root))
 
         let chosen =
             projects
