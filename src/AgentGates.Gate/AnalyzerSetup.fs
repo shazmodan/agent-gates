@@ -217,7 +217,7 @@ let private packageIn (text: string) : bool * string list =
     | Error _ -> false, []
 
 /// The text of a file, or nothing when it is no ordinary file, or too large for one of a project.
-let read (root: string) (path: string) : string =
+let private read (root: string) (path: string) : string =
     try
         SarifInput.readOrdinary (Path.Combine(root, path)) |> Result.defaultValue ""
     with

@@ -183,6 +183,7 @@ let private initTests =
                             "tests/Directory.Build.props", project (sdk + coverage)
                         ],
                         [ "test"; "diff-coverage" ]
+                        [ "tests/T.csproj", csharp; "tests/Directory.Build.targets", project sdk ], [ "test" ]
                         // They name a package without using it.
                         [
                             "Directory.Packages.props", project (sdk + coverage)
@@ -206,6 +207,16 @@ let private initTests =
 
                     Expect.equal steps expected $"{files}"
                     Expect.equal (lines.Contains "There is no step for tests") expected.IsEmpty $"said for {files}"
+
+                    // The other cases say it in a file beside the project, or have no C# project with tests.
+                    let isTestProject =
+                        files
+                        |> List.exists (fun (path, text) -> path = "tests/T.csproj" && text.Contains "Test.Sdk")
+
+                    Expect.equal
+                        (File.ReadAllText(repo.FullPath "gate.json").Contains "\"tests/**\"")
+                        isTestProject
+                        $"tests that are not measured for {files}"
 
             testCase "mutation tests are named for each language that has tests"
             <| fun () ->

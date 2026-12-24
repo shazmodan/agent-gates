@@ -69,30 +69,24 @@ let filesOf (repo: Git.Repo) : Async<Result<string list, string>> =
 let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, string>> =
     async {
         let! files = filesOf repo
+
+        let! tests =
+            Git.filesContainingWithUntracked repo [ "Microsoft.NET.Test.Sdk"; "<IsTestProject>true" ]
+
+        let! coverage = Git.filesContainingWithUntracked repo [ "coverlet.collector" ]
         let! main = Git.resolveCommit repo "main"
         let! master = Git.resolveCommit repo "master"
 
-        match files with
-        | Error reason -> return Error reason
-        | Ok files ->
-            // Read here and not with `git grep`, which leaves out what git does not track yet.
-            let projectFiles =
-                files
-                |> List.filter (fun path ->
+        match files, tests, coverage with
+        | Error reason, _, _ -> return Error reason
+        | _, Error e, _
+        | _, _, Error e -> return Error(Git.describe e)
+        | Ok files, Ok tests, Ok coverage ->
+            // `Directory.Packages.props` names a package without using it.
+            let isUsed =
+                List.exists (fun (path: string) ->
                     hasExtension [ ".csproj"; ".fsproj"; ".props"; ".targets" ] path
-                    // It names a package without using it.
                     && not (path.EndsWith("Directory.Packages.props", StringComparison.OrdinalIgnoreCase)))
-                |> List.map (fun path -> path, AnalyzerSetup.read (Git.repoRoot repo) path)
-
-            let containing (texts: string list) =
-                projectFiles
-                |> List.filter (fun (_, content) ->
-                    texts
-                    |> List.exists (fun text -> content.Contains(text, StringComparison.OrdinalIgnoreCase)))
-                |> List.map fst
-
-            let tests = containing [ "Microsoft.NET.Test.Sdk"; "<IsTestProject>true" ]
-            let coverage = containing [ "coverlet.collector" ]
 
             let solution =
                 match chosen with
@@ -137,8 +131,8 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                                    |> Result.exists FSharpAnalyzersStep.isTestProject)
                             |> List.distinct
                             |> List.sort
-                        HasTests = not tests.IsEmpty
-                        HasCoverage = not tests.IsEmpty && not coverage.IsEmpty
+                        HasTests = isUsed tests
+                        HasCoverage = isUsed tests && isUsed coverage
                         Since =
                             match main, master with
                             | Error _, Ok _ -> Some "master"
