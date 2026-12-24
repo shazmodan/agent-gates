@@ -22,7 +22,7 @@ You need git, the .NET SDK (8 or 10, or newer) and a solution. There are three s
 
 ### 1. Base setup
 
-**Commit your code first**: `dotnet gate init` only finds test projects that git knows. They need the package `coverlet.collector` for the coverage of changed lines; the test templates of .NET have it already. Then, at the top of the repository:
+Test projects need the package `coverlet.collector` for the coverage of changed lines; the test templates of .NET have it already. At the top of the repository:
 
 ```
 dotnet new tool-manifest                   # skip this when there is a dotnet-tools.json
