@@ -40,6 +40,11 @@ A hook in `.claude/settings.json` that runs the gate when Claude wants to stop. 
 
 ## GitHub Copilot
 
+The hook for `.github/hooks/gate.json` is in the [README](../README.md#2-tell-your-agent). It tells Copilot to go on when the gate ends with 1.
+
+- When the gate itself cannot run, or the time is over, **Copilot may stop although nothing was checked**. So it may after eight continuations in a row.
+- Copilot CLI and the cloud agent read the same file. Where there is no local `main`, as in many fresh clones, add `--since origin/main`.
+
 For the instructions of a custom agent that runs the tests:
 
 ```
