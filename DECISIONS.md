@@ -1,5 +1,14 @@
 # Decisions
 
+## ADR-043 — Lock files for packages (2026-12-24)
+Context: `Directory.Packages.props` pins the direct packages only. The versions of the indirect ones, which the tools bring with them, were neither recorded nor checked (security review of M0, deferred twice).
+Decision:
+- Every project has a `packages.lock.json` with the version and the hash of each package. The fixtures have none: they have their own `Directory.Build.props`, and tests copy them.
+- With `CI=true`, which GitHub sets for `ci.yml` and `publish.yml`, a restore fails when the lock files do not fit (NU1004) or a package has another hash (NU1403). On a computer of a developer it updates them.
+- FSharp.Core comes from nuget.org like the other packages, and not from the copy that the SDK brings.
+Consequences: after a change in `Directory.Packages.props`, run `dotnet restore` and commit the lock files too. The tools in `dotnet-tools.json` have no lock file; their versions are pinned, but not their hashes.
+Deviation from plan: no.
+
 ## ADR-041 — Only `gate.json` leaves projects out of `fsharp-analyzers` (2026-12-23)
 Context: the step left out projects that refer to `Microsoft.NET.Test.Sdk` or set `IsTestProject` (ADR-023). A change could do that to any project, and none of its code was looked at. `csharp-complexity` never had this (ADR-036).
 Decision:
