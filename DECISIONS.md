@@ -4,9 +4,11 @@
 Context: `Directory.Packages.props` pins the direct packages only. The versions of the indirect ones, which the tools bring with them, were neither recorded nor checked (security review of M0, deferred twice).
 Decision:
 - Every project has a `packages.lock.json` with the version and the hash of each package. The fixtures have none: they have their own `Directory.Build.props`, and tests copy them.
-- With `CI=true`, which GitHub sets for `ci.yml` and `publish.yml`, a restore fails when the lock files do not fit (NU1004) or a package has another hash (NU1403). On a computer of a developer it updates them.
+- With `CI=true`, which GitHub sets for `ci.yml` and `publish.yml`, a restore fails when the lock files do not fit (NU1004) or a package has another hash (NU1403). Elsewhere a restore updates them when the packages of a project change; another hash is an error there too.
+- NuGet writes a lock file that is missing, also in locked mode. Both workflows therefore fail when the restore changed or made a file.
 - FSharp.Core comes from nuget.org like the other packages, and not from the copy that the SDK brings.
-Consequences: after a change in `Directory.Packages.props`, run `dotnet restore` and commit the lock files too. The tools in `dotnet-tools.json` have no lock file; their versions are pinned, but not their hashes.
+Consequences: after a change in `Directory.Packages.props`, run `dotnet restore` and commit the lock files too. The tools in `dotnet-tools.json` have no lock file; their versions are pinned, but not their hashes. When NU1403 is about an old copy on a computer, `dotnet nuget locals global-packages --clear` removes it.
+Not covered: the reference and host packs that the SDK downloads for net8.0, whose versions follow the SDK, and the packages of the fixtures, which the tests restore, also in `publish.yml` before it packs.
 Deviation from plan: no.
 
 ## ADR-041 — Only `gate.json` leaves projects out of `fsharp-analyzers` (2026-12-23)
