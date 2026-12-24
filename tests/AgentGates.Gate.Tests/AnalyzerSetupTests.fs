@@ -457,6 +457,28 @@ let tests =
                     Expect.equal (snapshot repo) before $"{name}: as before"
                     Expect.isFalse (Directory.Exists(repo.FullPath ".config")) $"{name}: no empty directory"
 
+            testCase "a file behind a link out of the repository is refused, and nothing runs"
+            <| fun () ->
+                for name in [ "B.fsproj"; "B.csproj"; "Directory.Build.props"; "Directory.Build.targets" ] do
+                    use repo = FixtureRepo.CreateFrom((("lib/" + name), project "") :: oneProject)
+                    let outside = tempDirectory "agent-gates-outside"
+
+                    try
+                        File.WriteAllText(Path.Combine(outside, name), project "")
+                        File.WriteAllText(Path.Combine(outside, "packages.lock.json"), "mine")
+                        deleteTree (repo.FullPath "lib")
+                        createDirectoryLink (repo.FullPath "lib") outside
+                        let dotnet = FakeDotnet(repo, "add ")
+                        let reason = Expect.wantError (setUp dotnet repo) name
+                        Expect.stringContains reason $"lib/{name} is a symbolic link or behind one" "why"
+                        Expect.isEmpty dotnet.Calls $"{name}: nothing ran"
+                        Expect.isFalse (File.Exists(repo.FullPath "gate.json")) $"{name}: nothing written"
+                    finally
+                        if not (isNull (DirectoryInfo(repo.FullPath "lib")).LinkTarget) then
+                            deleteLink (repo.FullPath "lib")
+
+                        deleteTree outside
+
             testCase "links are not followed"
             <| fun () ->
                 // On Windows a link to a file needs a right that most users do not have.

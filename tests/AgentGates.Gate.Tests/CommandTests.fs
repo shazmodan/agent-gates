@@ -133,37 +133,52 @@ let private initTests =
             testCase "a project behind a link out of the repository is not read"
             <| fun () ->
                 let tests =
-                    "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>"
+                    "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include=\"coverlet.collector\" /></ItemGroup></Project>"
 
-                use repo =
-                    FixtureRepo.CreateFrom
-                        [
-                            "A.sln", ""
-                            "inside/T.fsproj", tests
-                            "linked/T.fsproj", tests
-                            "outside/T.fsproj", tests
-                        ]
+                let plain = "<Project />"
 
-                let outside = tempDirectory "agent-gates-outside"
+                let detectWith inside =
+                    use repo =
+                        FixtureRepo.CreateFrom
+                            [
+                                "A.sln", ""
+                                "inside/T.fsproj", inside
+                                "inside/T.csproj", inside
+                                "linked/T.fsproj", plain
+                                "linked/T.csproj", plain
+                                "outside/T.fsproj", plain
+                                "outside/T.csproj", plain
+                                "outside/Directory.Build.props", plain
+                            ]
 
-                try
-                    File.WriteAllText(Path.Combine(outside, "T.fsproj"), tests)
+                    let outside = tempDirectory "agent-gates-outside"
+                    let links = [ "linked", repo.FullPath "inside"; "outside", outside ]
 
-                    for name, target in [ "linked", repo.FullPath "inside"; "outside", outside ] do
-                        deleteTree (repo.FullPath name)
-                        createDirectoryLink (repo.FullPath name) target
+                    try
+                        for name in [ "T.fsproj"; "T.csproj"; "Directory.Build.props" ] do
+                            File.WriteAllText(Path.Combine(outside, name), tests)
 
-                    let detected = Init.detect (repo.Open()) None |> Async.RunSynchronously
-                    let detected = Expect.wantOk detected "found"
-                    Expect.equal detected.FSharpTests [ "inside/T.fsproj"; "linked/T.fsproj" ] "only those inside"
-                finally
-                    for name in [ "linked"; "outside" ] do
-                        let link = DirectoryInfo(repo.FullPath name)
+                        for name, target in links do
+                            deleteTree (repo.FullPath name)
+                            createDirectoryLink (repo.FullPath name) target
 
-                        if not (isNull link.LinkTarget) then
-                            deleteLink link.FullName
+                        Expect.wantOk (Init.detect (repo.Open()) None |> Async.RunSynchronously) "found"
+                    finally
+                        for name, _ in links do
+                            if not (isNull (DirectoryInfo(repo.FullPath name)).LinkTarget) then
+                                deleteLink (repo.FullPath name)
 
-                    deleteTree outside
+                        deleteTree outside
+
+                let detected = detectWith plain
+                Expect.isEmpty detected.FSharpTests "F#"
+                Expect.isEmpty detected.CSharpTests "C#"
+                Expect.isFalse (detected.HasTests || detected.HasCoverage) "nothing says that there are tests"
+
+                let detected = detectWith tests
+                Expect.equal detected.FSharpTests [ "inside/T.fsproj"; "linked/T.fsproj" ] "links inside work"
+                Expect.isTrue (detected.HasTests && detected.HasCoverage) "tests"
+                Expect.isFalse (detected.CSharpTests |> List.exists (fst >> (=) "outside")) "C#, only inside"
 
             testCase "steps for what the repository has"
             <| fun () ->
