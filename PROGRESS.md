@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: none open. All plans are done
-Status: gate 0.2.0 (2026-12-23), change-guard 0.1.2 (2026-12-23) and fsmutate 0.1.1 (2026-12-22) are released (`publish.yml`, ADR-032); `AgentGates.Core` is not. The gate runs on this repository
+Status: gate 0.3.0 (2026-12-24), change-guard 0.1.2 (2026-12-23) and fsmutate 0.1.1 (2026-12-22) are released (`publish.yml`, ADR-032); `AgentGates.Core` is not. The gate runs on this repository
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
