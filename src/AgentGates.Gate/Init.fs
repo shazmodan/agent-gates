@@ -71,9 +71,9 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
         let! files = filesOf repo
 
         let! tests =
-            Git.filesContainingAnyCase repo None [ "Microsoft.NET.Test.Sdk"; "<IsTestProject>true" ]
+            Git.filesContainingWithUntracked repo [ "Microsoft.NET.Test.Sdk"; "<IsTestProject>true" ]
 
-        let! coverage = Git.filesContainingAnyCase repo None [ "coverlet.collector" ]
+        let! coverage = Git.filesContainingWithUntracked repo [ "coverlet.collector" ]
         let! main = Git.resolveCommit repo "main"
         let! master = Git.resolveCommit repo "master"
 
