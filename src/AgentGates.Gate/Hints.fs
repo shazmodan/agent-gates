@@ -19,6 +19,7 @@ let ids: string list =
         "GATE031"
         "GATE040"
         "GATE041"
+        "GATE050"
         // Of the analyzers of FSharp.CognitiveComplexity, which describe no rules in their results.
         "FCC001"
         "FCC002"

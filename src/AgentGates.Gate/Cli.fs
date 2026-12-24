@@ -235,7 +235,7 @@ let private runStep (plan: Plan) (coverages: Coverages) (step: Step) : Async<Ste
     | Builtin DiffCoverage -> async.Return(runDiffCoverage plan coverages step)
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed plan.Root plan.Config.Solution step
     | Builtin(FSharpAnalyzers analyzers) ->
-        FSharpAnalyzersStep.run plan.Analyzers plan.Root plan.Root plan.Config.Solution analyzers step
+        FSharpAnalyzersStep.run plan.Analyzers plan.Root plan.Repo plan.Config.Solution analyzers step
     | Builtin(CSharpComplexity measures) -> CSharpComplexityStep.run plan.Repo measures step
     | Builtin SightlinesDiff ->
         let isChanged path =
@@ -268,7 +268,7 @@ let private runStepOnBase (plan: Plan) (tree: Git.Repo) (step: Step) : Async<Ste
     | Builtin Builtin.Format -> FormatStep.run tree plan.Config.Solution step
     | Builtin NugetAudit -> NugetAuditStep.run NugetAuditStep.installed root plan.Config.Solution step
     | Builtin(FSharpAnalyzers analyzers) ->
-        FSharpAnalyzersStep.run plan.Analyzers plan.Root root plan.Config.Solution analyzers step
+        FSharpAnalyzersStep.run plan.Analyzers plan.Root tree plan.Config.Solution analyzers step
     | Builtin(CSharpComplexity measures) -> CSharpComplexityStep.run tree measures step
     | Builtin SightlinesDiff -> SightlinesStep.runOnBase plan.Sightlines root plan.Config.Solution step
     | Builtin _ -> async.Return(failed step.Id "it does not run on the base" [])

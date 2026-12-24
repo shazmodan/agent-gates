@@ -385,16 +385,68 @@ let private readResult (root: string) (step: Step) (result: ProcessResult) : Res
 let isExcluded (globs: Globs.Globs) (path: string) : bool =
     Globs.isWithinLimits path && Globs.isMatch globs path
 
-/// Runs the analyzers on every F# project, except those that `gate.json` leaves out. `top` is the working tree of the change.
+/// The rule for a project that nothing looks at.
+let private notLookedAt = "GATE050"
+
+/// The F# projects of the repository that are not among those that the solution names, and that `gate.json` does not
+/// leave out. Another project can refer to one, and then it is built. Nothing asks MSBuild whether that is so: a
+/// project can give another answer to a tool than to the build (ADR-042).
+let private findUnnamed (repo: Git.Repo) (excluded: Globs.Globs) (named: string list) =
+    async {
+        let root = Git.repoRoot repo
+        let! tracked = Git.listFiles repo None
+        let! untracked = Git.untrackedFiles repo
+
+        let comparer =
+            if OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() then
+                StringComparer.OrdinalIgnoreCase
+            else
+                StringComparer.Ordinal
+
+        let known = Collections.Generic.HashSet<string>(named, comparer)
+
+        return
+            match tracked, untracked with
+            | Error e, _
+            | _, Error e -> Error(Git.describe e)
+            | Ok tracked, Ok untracked ->
+                tracked @ (untracked |> List.map _.Value)
+                |> List.distinct
+                |> List.filter (fun path ->
+                    let full = Path.GetFullPath(Path.Combine(root, path))
+
+                    hasExtension ".fsproj" path
+                    // git still lists a file that was deleted.
+                    && File.Exists full
+                    && not (known.Contains full)
+                    && not (isExcluded excluded path))
+                |> List.map (fun path ->
+                    {
+                        Tool = "gate"
+                        RuleId = notLookedAt
+                        Severity = Severity.Error
+                        Message = "no analyzer looks at this F# project, because the solution does not name it"
+                        Location = Some(fileLocation path)
+                        // Its own, so that it does not follow a new name of the file: code could move to the name of
+                        // an old project that nothing looked at.
+                        Fingerprint = $"{notLookedAt}|{path}"
+                        Properties = Map.empty
+                    })
+                |> Ok
+    }
+
+/// Runs the analyzers on every F# project of the solution, except those that `gate.json` leaves out, and reports the
+/// other ones in the repository. `top` is the working tree of the change, and `repo` the one to look at.
 let run
     (executable: string, firstArgs: string list)
     (top: string)
-    (root: string)
+    (repo: Git.Repo)
     (solution: string option)
     (analyzers: Analyzers)
     (step: Step)
     : Async<StepResult> =
     async {
+        let root = Git.repoRoot repo
         let redact = Redact.forThisProcess ()
 
         let failed reason output =
@@ -446,13 +498,18 @@ let run
                             $"{reason} (fsharp-analyzers ended with exit code {result.ExitCode})"
                             (lastLines redact result)
                 | Ok found ->
-                    return
-                        { failed "" [] with
-                            Outcome = Finished
-                            Findings = found.Findings
-                            Rules = found.Rules @ (measured |> List.map (fst >> Hints.rule))
-                            Unplaced = found.Unplaced
-                            Duration = result.Duration
-                        }
-                        |> redactResult redact
+                    let! unnamed = findUnnamed repo excluded (projects |> List.map Path.GetFullPath)
+
+                    match unnamed with
+                    | Error reason -> return failed reason []
+                    | Ok unnamed ->
+                        return
+                            { failed "" [] with
+                                Outcome = Finished
+                                Findings = found.Findings @ unnamed
+                                Rules = found.Rules @ (notLookedAt :: (measured |> List.map fst) |> List.map Hints.rule)
+                                Unplaced = found.Unplaced
+                                Duration = result.Duration
+                            }
+                            |> redactResult redact
     }

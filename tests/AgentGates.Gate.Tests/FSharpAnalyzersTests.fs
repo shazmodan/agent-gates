@@ -246,7 +246,7 @@ let private runStep mode analyzers (repo: FixtureRepo) : StepResult =
             Threshold = None
         }
 
-    FSharpAnalyzersStep.run (tool mode) repo.Root repo.Root (Some "All.sln") analyzers step
+    FSharpAnalyzersStep.run (tool mode) repo.Root (repo.Open()) (Some "All.sln") analyzers step
     |> Async.RunSynchronously
 
 let private inRepository =
@@ -395,6 +395,98 @@ let private stepTests =
                         (FSharpAnalyzersStep.findProjects repo.Root (Some name) |> Async.RunSynchronously)
                         (Error $"{name} cannot be used: it does not exist")
                         name
+
+            testCase "a change cannot hide a project by taking it out of the solution"
+            <| fun () ->
+                // It is still built. A condition can be false whenever a tool asks.
+                let hidden =
+                    project "<ProjectReference Include=\"../src/A.fsproj\" Condition=\"'$(AskedByATool)' == ''\" />"
+
+                let withApp =
+                    files @ [ "app/B.fsproj", project ""; "app/A.fs", "module B\nlet f = 1\n" ]
+                    |> List.map (fun (path, text) -> path, text.Replace("tests\\T.fsproj", "app\\B.fsproj"))
+
+                for name in [ "tests\\T.fsproj"; "src\\A.fsproj."; "src\\A.fsproj::$DATA" ] do
+                    use repo = FixtureRepo.CreateFrom withApp
+                    repo.Write("app/B.fsproj", hidden)
+
+                    repo.Write(
+                        "All.sln",
+                        solution.Replace("tests\\T.fsproj", "app\\B.fsproj").Replace("src\\A.fsproj", name)
+                    )
+
+                    repo.Write("src/A.fs", "module A\n// FCC001 f 99\nlet f = 1\n")
+                    let code, output = gate "ok" repo []
+                    Expect.equal code 1 output
+
+                    Expect.equal
+                        (regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                        [ "GATE050", "src/A.fsproj" ]
+                        name
+
+            testCase "projects that the solution does not name"
+            <| fun () ->
+                let other = "module X\nlet f = 1\n"
+
+                use repo =
+                    FixtureRepo.CreateFrom(
+                        files
+                        @ [
+                            ".gitignore", "ignored/"
+                            "old/O.fsproj", project ""
+                            "old/A.fs", other
+                            "tests/more/M.fsproj", project ""
+                        ]
+                    )
+
+                repo.Write("ignored/I.fsproj", project "")
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+                Expect.stringContains output "\"legacy\":2" "the old one, and that of the analyzers"
+
+                repo.Write("new/N.fsproj", project "")
+                let code, output = gate "ok" repo []
+                Expect.equal code 1 output
+
+                match regressions output with
+                | [ "GATE050", "new/N.fsproj", message ] -> Expect.stringContains message "does not name it" "why"
+                | other -> failtest $"{other}"
+
+                Expect.stringContains output "dotnet sln add" "the hint"
+
+                // With the content of the old one, so that git takes it for the same project with another name.
+                File.Delete(repo.FullPath "new/N.fsproj")
+                repo.Git [ "mv"; "old"; "moved" ] |> ignore
+                let code, output = gate "ok" repo []
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE050", "moved/O.fsproj" ])
+                    "it is not the old one"
+
+                // git still lists it until the deletion is staged.
+                repo.Git [ "reset"; "--hard"; "-q" ] |> ignore
+                repo.Write("new/N.fsproj", project "")
+                repo.Git [ "add"; "new/N.fsproj" ] |> ignore
+                File.Delete(repo.FullPath "new/N.fsproj")
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+
+                // Without the base, only the projects that the change touches are new (ADR-042).
+                repo.Write(
+                    "All.sln",
+                    solution.Replace("tests\\T.fsproj", "old\\O.fsproj").Replace("src\\A.fsproj", "tests\\T.fsproj")
+                )
+
+                let code, output = gate "ok" repo [ "--no-baseline" ]
+                Expect.equal (code, regressions output) (0, []) output
+                repo.Write("src/A.fsproj", project "" + "\n")
+                let code, output = gate "ok" repo [ "--no-baseline" ]
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE050", "src/A.fsproj" ])
+                    "touched"
 
             testCase "a project that is not there is not left out"
             <| fun () ->

@@ -11,6 +11,19 @@ Consequences: after a change in `Directory.Packages.props`, run `dotnet restore`
 Not covered: the reference and host packs that the SDK downloads for net8.0, whose versions follow the SDK, and the packages of the fixtures, which the tests restore, also in `publish.yml` before it packs.
 Deviation from plan: no.
 
+## ADR-042 — F# projects that nothing looks at are findings (2026-12-24)
+Context: the step `fsharp-analyzers` only knows the names that `dotnet sln list` prints (security review of ADR-041). A change could take a project out of the solution and keep a `ProjectReference` to it. It was still built, but nothing looked at it. On Windows the same was true for `src/A.fsproj.` in a `.sln`: `dotnet build` builds `A.fsproj` then, and the step dropped the name.
+Decision:
+- The step compares the F# projects that git tracks or does not ignore with those that it looks at. One that is in neither the solution nor `exclude` is a finding, GATE050. The base is compared in the same way, so old ones do not fail the gate.
+- Rejected: asking MSBuild for the projects that are built (the restore graph of NuGet). A condition in a project can tell that question from the build, by a property, a configuration or a target, and the same file has many spellings. The list of git does not depend on what a project says.
+- The step does not analyze such a project by itself: nothing says that it compiles, and one that does not compile fails the step.
+- The finding does not follow a file that git takes for a renamed one. Otherwise code could take the place of an old project that nothing looked at. A project outside of the solution that gets a new name is reported again.
+- Accepted: a project that was not looked at on the base stays an old finding when a change starts to refer to it, F# code in a project with another extension, and projects in submodules or in files that git ignores. The same goes for new code in the files of such an old project: the finding is about the project, whatever is in it.
+- Accepted: without a result of the base, only projects whose own file changed are reported. That is so with `--no-baseline`, and when the step fails or is skipped on the base, which the report says.
+- Accepted: a target of the repository that deletes the project file after the build. The list is made after the build, and a file that is gone is left out, so that a person can delete a project without `git add`. This takes a change of build code, which runs with the rights of the build anyway.
+Consequences: a new F# project has to be in the solution or in `exclude`.
+Deviation from plan: no.
+
 ## ADR-041 — Only `gate.json` leaves projects out of `fsharp-analyzers` (2026-12-23)
 Context: the step left out projects that refer to `Microsoft.NET.Test.Sdk` or set `IsTestProject` (ADR-023). A change could do that to any project, and none of its code was looked at. `csharp-complexity` never had this (ADR-036).
 Decision:
