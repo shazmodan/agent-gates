@@ -12,7 +12,7 @@ A project that another one refers to is built, also when the solution does not n
 
 ## How to fix it
 
-Add the project to the solution (`dotnet sln add <project>`), or delete it when nothing needs it.
+Add the project to the solution (`dotnet sln add <project>`), or delete it when nothing needs it. When `solution` in `gate.json` is a project, ask the owner to name a solution there that has both.
 
 ## What not to do
 

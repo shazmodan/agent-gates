@@ -464,6 +464,30 @@ let private stepTests =
                     (1, [ "GATE050", "moved/O.fsproj" ])
                     "it is not the old one"
 
+                // git still lists it until the deletion is staged.
+                repo.Git [ "reset"; "--hard"; "-q" ] |> ignore
+                repo.Write("new/N.fsproj", project "")
+                repo.Git [ "add"; "new/N.fsproj" ] |> ignore
+                File.Delete(repo.FullPath "new/N.fsproj")
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+
+                // Without the base, only the projects that the change touches are new (ADR-042).
+                repo.Write(
+                    "All.sln",
+                    solution.Replace("tests\\T.fsproj", "old\\O.fsproj").Replace("src\\A.fsproj", "tests\\T.fsproj")
+                )
+
+                let code, output = gate "ok" repo [ "--no-baseline" ]
+                Expect.equal (code, regressions output) (0, []) output
+                repo.Write("src/A.fsproj", project "" + "\n")
+                let code, output = gate "ok" repo [ "--no-baseline" ]
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE050", "src/A.fsproj" ])
+                    "touched"
+
             testCase "a project that is not there is not left out"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom files

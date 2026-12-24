@@ -7,7 +7,9 @@ Decision:
 - Rejected: asking MSBuild for the projects that are built (the restore graph of NuGet). A condition in a project can tell that question from the build, by a property, a configuration or a target, and the same file has many spellings. The list of git does not depend on what a project says.
 - The step does not analyze such a project by itself: nothing says that it compiles, and one that does not compile fails the step.
 - The finding does not follow a file that git takes for a renamed one. Otherwise code could take the place of an old project that nothing looked at. A project outside of the solution that gets a new name is reported again.
-- Accepted: a project that was not looked at on the base stays an old finding when a change starts to refer to it, F# code in a project with another extension, and projects in submodules or in files that git ignores. With `--no-baseline` only projects whose own file changed are reported.
+- Accepted: a project that was not looked at on the base stays an old finding when a change starts to refer to it, F# code in a project with another extension, and projects in submodules or in files that git ignores. The same goes for new code in the files of such an old project: the finding is about the project, whatever is in it.
+- Accepted: without a result of the base, only projects whose own file changed are reported. That is so with `--no-baseline`, and when the step fails or is skipped on the base, which the report says.
+- Accepted: a target of the repository that deletes the project file after the build. The list is made after the build, and a file that is gone is left out, so that a person can delete a project without `git add`. This takes a change of build code, which runs with the rights of the build anyway.
 Consequences: a new F# project has to be in the solution or in `exclude`.
 Deviation from plan: no.
 
