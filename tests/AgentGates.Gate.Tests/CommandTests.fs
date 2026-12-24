@@ -130,6 +130,41 @@ let private initTests =
                     finally
                         deleteTree outside
 
+            testCase "a project behind a link out of the repository is not read"
+            <| fun () ->
+                let tests =
+                    "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>"
+
+                use repo =
+                    FixtureRepo.CreateFrom
+                        [
+                            "A.sln", ""
+                            "inside/T.fsproj", tests
+                            "linked/T.fsproj", tests
+                            "outside/T.fsproj", tests
+                        ]
+
+                let outside = tempDirectory "agent-gates-outside"
+
+                try
+                    File.WriteAllText(Path.Combine(outside, "T.fsproj"), tests)
+
+                    for name, target in [ "linked", repo.FullPath "inside"; "outside", outside ] do
+                        deleteTree (repo.FullPath name)
+                        createDirectoryLink (repo.FullPath name) target
+
+                    let detected = Init.detect (repo.Open()) None |> Async.RunSynchronously
+                    let detected = Expect.wantOk detected "found"
+                    Expect.equal detected.FSharpTests [ "inside/T.fsproj"; "linked/T.fsproj" ] "only those inside"
+                finally
+                    for name in [ "linked"; "outside" ] do
+                        let link = DirectoryInfo(repo.FullPath name)
+
+                        if not (isNull link.LinkTarget) then
+                            deleteLink link.FullName
+
+                    deleteTree outside
+
             testCase "steps for what the repository has"
             <| fun () ->
                 let tests =

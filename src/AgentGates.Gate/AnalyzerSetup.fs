@@ -216,10 +216,20 @@ let private packageIn (text: string) : bool * string list =
     | Ok() -> isUsed, List.ofSeq versions
     | Error _ -> false, []
 
-/// The text of a file, or nothing when it is no ordinary file, or too large for one of a project.
-let private read (root: string) (path: string) : string =
+/// The full path of a file that git named, when no link leads out of the repository. `root` is the one of git.
+let private inside (root: string) (path: string) : Result<string, string> =
+    match Paths.ofGitPath path |> Result.bind (Paths.resolveWithin root) with
+    | Ok full -> Ok full
+    | Error(Paths.SymlinkEscape _) ->
+        Error $"{path} is a symbolic link, or behind one, to a place outside of the repository"
+    | Error e -> Error(Paths.describe e)
+
+/// The text of a file, or nothing when it is no ordinary file, too large for one of a project, or not in the repository.
+let read (root: string) (path: string) : string =
     try
-        SarifInput.readOrdinary (Path.Combine(root, path)) |> Result.defaultValue ""
+        inside root path
+        |> Result.bind SarifInput.readOrdinary
+        |> Result.defaultValue ""
     with
     | :? IOException
     | :? UnauthorizedAccessException -> ""
@@ -232,7 +242,7 @@ let private whyUnreadable (root: string) (path: string) : string option =
         if (FileInfo file).Length = 0L then
             None
         else
-            match SarifInput.readOrdinary file with
+            match inside root path |> Result.bind SarifInput.readOrdinary with
             | Ok _ -> None
             | Error reason -> Some $"{path} cannot be read: {reason}"
     with

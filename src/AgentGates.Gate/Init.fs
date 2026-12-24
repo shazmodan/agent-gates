@@ -127,8 +127,7 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                             files
                             |> List.filter (fun path ->
                                 hasExtension [ ".fsproj" ] path
-                                && SarifInput.readOrdinary (Path.Combine(Git.repoRoot repo, path))
-                                   |> Result.exists FSharpAnalyzersStep.isTestProject)
+                                && FSharpAnalyzersStep.isTestProject (AnalyzerSetup.read (Git.repoRoot repo) path))
                             |> List.distinct
                             |> List.sort
                         HasTests = isUsed tests
