@@ -18,6 +18,8 @@ let private maxOutput = 20 * 1024 * 1024
 
 let private resultFile = "analyzers.sarif"
 
+let private graphFile = "projects.json"
+
 /// The program and first arguments of the installed tool.
 let installed: string * string list = "dotnet", [ Tools.fsharpAnalyzers.Command ]
 
@@ -170,6 +172,14 @@ let private checkNames (solution: string) : Result<unit, string> =
     else
         Ok()
 
+/// Whether a path ends as those of projects do. On Windows, `A.fsproj.` and `A.fsproj::$DATA` are `A.fsproj` too, and
+/// so is a short name such as `ABCDEF~1.FSP`.
+let private endsAsProject (path: string) =
+    Regex.IsMatch(path, @"\.[a-z]*proj\z", RegexOptions.IgnoreCase ||| RegexOptions.CultureInvariant)
+
+let private refuseName (path: string) =
+    Error $"'{Text.shorten 300 path}' does not end with the extension of a project"
+
 /// The F# projects of the solution, as full paths. Without a solution, what `dotnet build` would find.
 let findProjects (root: string) (solution: string option) : Async<Result<string list, string>> =
     let listNames (args: string list) (directory: string) =
@@ -179,15 +189,23 @@ let findProjects (root: string) (solution: string option) : Async<Result<string 
             | Ok result when result.ExitCode <> 0 ->
                 return Error $"dotnet sln list ended with exit code {result.ExitCode}"
             | Ok result ->
+                let lines = Text.splitLines result.StdOut
+
                 // A space at the start or the end of a name makes it another one, but not on every system.
                 let names =
-                    Text.splitLines result.StdOut
-                    |> List.filter (fun name -> hasExtension ".fsproj" (name.TrimEnd()))
+                    lines |> List.filter (fun name -> hasExtension ".fsproj" (name.TrimEnd()))
+
+                let isHidden (line: string) =
+                    let name = line.Substring(line.LastIndexOfAny [| '/'; '\\' |] + 1).TrimEnd()
+
+                    name.Contains(".fsproj", StringComparison.OrdinalIgnoreCase)
+                    && not (endsAsProject name)
 
                 return
-                    match names |> List.tryFind (fun name -> name.Trim() <> name) with
-                    | Some name -> Error $"the solution has a path with a space at its start or end: '{name}'"
-                    | None ->
+                    match names |> List.tryFind (fun name -> name.Trim() <> name), lines |> List.tryFind isHidden with
+                    | Some name, _ -> Error $"the solution has a path with a space at its start or end: '{name}'"
+                    | None, Some name -> refuseName name
+                    | None, None ->
                         names
                         |> List.map (fun path -> Path.GetFullPath(Path.Combine(directory, path.Replace('\\', '/'))))
                         |> Ok
@@ -220,6 +238,94 @@ let findProjects (root: string) (solution: string option) : Async<Result<string 
         match files |> List.filter (fun f -> hasExtension ".sln" f || hasExtension ".slnx" f) with
         | _ :: _ as solutions -> list [] root solutions
         | [] -> async.Return(Ok(files |> List.filter (hasExtension ".fsproj")))
+
+/// The projects in what NuGet writes about a solution, as full paths.
+let private readGraph (text: string) : Result<string list, string> =
+    try
+        use document = JsonDocument.Parse text
+
+        Ok
+            [
+                for project in document.RootElement.GetProperty("projects").EnumerateObject() -> project.Name
+            ]
+    with
+    | :? JsonException
+    | :? InvalidOperationException
+    | :? Collections.Generic.KeyNotFoundException -> Error "the list of projects cannot be read"
+
+/// The F# projects in the repository that a build of the solution builds: also those that only another project refers
+/// to, which the solution need not name (ADR-042). NuGet follows the same references for a restore. The directory of
+/// the step has to be there.
+let private findBuilt (root: string) (solution: string option) (id: string) : Async<Result<string list, string>> =
+    async {
+        let output = Path.Combine(root, ".gate", "run", id, graphFile)
+
+        // They separate properties, and `%` starts a character that is written as a number.
+        let escaped = output.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C")
+
+        let args =
+            [
+                "msbuild"
+                yield! solution |> Option.map (fun path -> $"./{path}") |> Option.toList
+                "-nologo"
+                "-target:GenerateRestoreGraphFile"
+                $"-property:RestoreGraphOutputPath={escaped}"
+            ]
+
+        let unknown reason =
+            Error $"MSBuild does not say which projects it builds: {reason}"
+
+        match! runDotnet root (TimeSpan.FromMinutes 5.0) "dotnet" args with
+        | Error e -> return unknown (Process.describe e)
+        | Ok result when result.ExitCode <> 0 ->
+            let reason =
+                Text.splitLines result.StdOut @ Text.splitLines result.StdErr
+                |> List.tryFind _.Contains("error", StringComparison.OrdinalIgnoreCase)
+                |> Option.map (fun line -> Text.shorten 300 (line.Trim()))
+                |> Option.defaultValue $"exit code {result.ExitCode}"
+
+            return unknown reason
+        // It ends with 0 then, and writes nothing.
+        | Ok _ when not (File.Exists output) ->
+            return
+                unknown
+                    "it finds none; a solution file without configurations (`GlobalSection(ProjectConfigurationPlatforms)`) builds nothing"
+        | Ok _ ->
+            return
+                match SarifInput.readText root id graphFile |> Result.bind readGraph with
+                | Error reason -> unknown reason
+                | Ok paths ->
+                    match paths |> List.tryFind (endsAsProject >> not) with
+                    | Some path -> refuseName path
+                    | None ->
+                        paths
+                        |> List.filter (hasExtension ".fsproj")
+                        |> List.map Path.GetFullPath
+                        // The findings of others have no place in the repository.
+                        |> List.filter (fun path ->
+                            let relative = Path.GetRelativePath(root, path)
+
+                            not (Path.IsPathRooted relative) && relative.Split([| '/'; '\\' |]).[0] <> "..")
+                        |> Ok
+    }
+
+/// The F# projects that the solution names, and those that are built with them.
+let private findAll (root: string) (solution: string option) (id: string) : Async<Result<string list, string>> =
+    async {
+        match! findProjects root solution with
+        | Error reason -> return Error reason
+        | Ok named ->
+            let! built = findBuilt root solution id
+
+            // Windows does not tell names apart by case.
+            let key (path: string) =
+                if OperatingSystem.IsWindows() then
+                    path.ToUpperInvariant()
+                else
+                    path
+
+            return built |> Result.map (fun built -> named @ built |> List.distinctBy key)
+    }
 
 /// The directory where NuGet keeps the packages of the user.
 let private globalPackages (root: string) : Async<Result<string, string>> =
@@ -385,7 +491,7 @@ let private readResult (root: string) (step: Step) (result: ProcessResult) : Res
 let isExcluded (globs: Globs.Globs) (path: string) : bool =
     Globs.isWithinLimits path && Globs.isMatch globs path
 
-/// Runs the analyzers on every F# project, except those that `gate.json` leaves out. `top` is the working tree of the change.
+/// Runs the analyzers on every F# project that is built, except those that `gate.json` leaves out. `top` is the working tree of the change.
 let run
     (executable: string, firstArgs: string list)
     (top: string)
@@ -403,9 +509,9 @@ let run
         let! directories = findAnalyzers top analyzers.Paths
 
         let! projects =
-            match directories with
+            match directories |> Result.bind (fun _ -> OutputDirectory.forStep root step.Id) with
             | Error reason -> async.Return(Error reason)
-            | Ok _ -> findProjects root solution
+            | Ok _ -> findAll root solution step.Id
 
         let excluded = Globs.create analyzers.Exclude
 
@@ -414,14 +520,13 @@ let run
             let path = Path.GetRelativePath(root, project).Replace('\\', '/')
             not (File.Exists project && isExcluded excluded path)
 
-        match directories, projects |> Result.map (List.filter isAnalyzed), OutputDirectory.forStep root step.Id with
-        | Error reason, _, _
-        | _, Error reason, _
-        | _, _, Error reason -> return failed reason []
-        | _, Ok [], _ ->
+        match directories, projects |> Result.map (List.filter isAnalyzed) with
+        | Error reason, _
+        | _, Error reason -> return failed reason []
+        | _, Ok [] ->
             return
                 failed "the solution has no F# project to look at, or 'exclude' in gate.json leaves out all of them" []
-        | Ok directories, Ok projects, Ok _ ->
+        | Ok directories, Ok projects ->
             let args =
                 firstArgs
                 @ [ "--project" ]

@@ -111,7 +111,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 `dotnet gate init --fsharp-analyzers` sets all of this up:
 
 - It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.1.1 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
-- It uses the first project of the solution without tests, the nearest to the top. The analyzers look at all F# projects of the solution that `exclude` does not leave out.
+- It uses the first project of the solution without tests, the nearest to the top. The analyzers look at all F# projects that `exclude` does not leave out: those of the solution, and those in the repository that they refer to.
 - Packages come from the sources that the repository has set (`dotnet nuget list source`), and it prints them. Look at them first in a repository that you do not trust: a source can have another package under the same name.
 - With a tool manifest or a package that is there already, it restores all tools of the manifest, or the project.
 - When anything fails, it puts all files back as they were. It refuses to go on when central package versions are in a file outside of the repository.
