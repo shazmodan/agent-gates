@@ -459,13 +459,19 @@ let tests =
 
             testCase "a file behind a link out of the repository is refused, and nothing runs"
             <| fun () ->
-                for name in [ "B.fsproj"; "B.csproj"; "Directory.Build.props"; "Directory.Build.targets" ] do
+                for name in
+                    [
+                        "B.fsproj"
+                        "B.csproj"
+                        "Directory.Build.props"
+                        "Directory.Build.targets"
+                        "packages.lock.json"
+                    ] do
                     use repo = FixtureRepo.CreateFrom((("lib/" + name), project "") :: oneProject)
                     let outside = tempDirectory "agent-gates-outside"
 
                     try
                         File.WriteAllText(Path.Combine(outside, name), project "")
-                        File.WriteAllText(Path.Combine(outside, "packages.lock.json"), "mine")
                         deleteTree (repo.FullPath "lib")
                         createDirectoryLink (repo.FullPath "lib") outside
                         let dotnet = FakeDotnet(repo, "add ")

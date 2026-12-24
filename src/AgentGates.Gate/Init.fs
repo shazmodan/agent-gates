@@ -48,9 +48,18 @@ let chooseSolution (files: string list) : Result<string, string> =
         let names = several |> List.truncate 10 |> String.concat ", "
         Error $"there is more than one to choose from ({names}); choose with --solution <path>"
 
-/// Whether this tool reads the content of such a file.
+/// Whether this tool reads the content of such a file. The names of lock files end with the last one.
 let private isRead =
-    hasExtension [ ".sln"; ".slnx"; ".csproj"; ".fsproj"; ".props"; ".targets" ]
+    hasExtension
+        [
+            ".sln"
+            ".slnx"
+            ".csproj"
+            ".fsproj"
+            ".props"
+            ".targets"
+            "packages.lock.json"
+        ]
 
 /// The files that git does not ignore, wherever links lead.
 let private listFiles (repo: Git.Repo) : Async<Result<string list, string>> =
@@ -99,7 +108,7 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
         | _, Error e, _
         | _, _, Error e -> return Error(Git.describe e)
         | Ok files, Ok tests, Ok coverage ->
-            // git also reads what is behind a link to a directory.
+            // git also searches behind a link to a directory. What it finds outside of the repository is not used.
             let known = Collections.Generic.HashSet<string> files
             let tests = tests |> List.filter known.Contains
             let coverage = coverage |> List.filter known.Contains
@@ -117,7 +126,10 @@ let detect (repo: Git.Repo) (chosen: string option) : Async<Result<Detected, str
                     match Paths.repoPath path with
                     | Error e -> Error(Paths.describe e)
                     | Ok path when List.contains path.Value files -> Ok path.Value
-                    | Ok path -> Error $"{path.Value} is not a file in the repository"
+                    | Ok path ->
+                        AnalyzerSetup.whyOutside (Git.repoRoot repo) path.Value
+                        |> Option.defaultValue $"{path.Value} is not a file in the repository"
+                        |> Error
 
             return
                 solution

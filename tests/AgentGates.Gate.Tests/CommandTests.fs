@@ -149,20 +149,26 @@ let private initTests =
                                 "outside/T.fsproj", plain
                                 "outside/T.csproj", plain
                                 "outside/Directory.Build.props", plain
+                                "outside/B.sln", ""
                             ]
 
                     let outside = tempDirectory "agent-gates-outside"
                     let links = [ "linked", repo.FullPath "inside"; "outside", outside ]
 
                     try
-                        for name in [ "T.fsproj"; "T.csproj"; "Directory.Build.props" ] do
+                        for name in [ "T.fsproj"; "T.csproj"; "Directory.Build.props"; "B.sln" ] do
                             File.WriteAllText(Path.Combine(outside, name), tests)
 
                         for name, target in links do
                             deleteTree (repo.FullPath name)
                             createDirectoryLink (repo.FullPath name) target
 
-                        Expect.wantOk (Init.detect (repo.Open()) None |> Async.RunSynchronously) "found"
+                        let detect solution =
+                            Init.detect (repo.Open()) solution |> Async.RunSynchronously
+
+                        let reason = Expect.wantError (detect (Some "outside/B.sln")) "refused"
+                        Expect.stringContains reason "leads out of the repository" "why"
+                        Expect.wantOk (detect None) "found"
                     finally
                         for name, _ in links do
                             if not (isNull (DirectoryInfo(repo.FullPath name)).LinkTarget) then
