@@ -179,10 +179,9 @@ let tests =
                     cancellation.Cancel()
                     let before = stateOf pid
                     waitFor (fun () -> run.IsCompleted && not (isRunning pid))
-                    Expect.isTrue run.IsCompleted "the run ended"
-
                     // It failed twice on the Linux of CI, and not in 3 500 tries to repeat it.
                     let now = stateOf pid
+                    Expect.isTrue run.IsCompleted $"the run ended; before: {before}; now: {now}"
                     Expect.isFalse (isRunning pid) $"grandchild is gone; before: {before}; now: {now}"
                 finally
                     deleteTreeWithRetry dir
