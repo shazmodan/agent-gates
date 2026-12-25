@@ -485,6 +485,26 @@ let tests =
 
                         deleteTree outside
 
+            testCase "a project that the solution names through a link, and one that git does not list"
+            <| fun () ->
+                let slnx =
+                    "<Solution><Project Path=\"link/A.fsproj\" /><Project Path=\"ignored/I.fsproj\" /></Solution>"
+
+                use repo =
+                    FixtureRepo.CreateFrom((".gitignore", "link\nignored/\n") :: ("All.slnx", slnx) :: oneProject)
+
+                repo.Write("ignored/I.fsproj", project "")
+                createDirectoryLink (repo.FullPath "link") (repo.FullPath "src")
+
+                try
+                    let dotnet = FakeDotnet(repo, "")
+                    let lines = Expect.wantOk (setUp dotnet repo) "set up" |> String.concat "\n"
+                    Expect.contains dotnet.Calls (addPackage "./src/A.fsproj") "by the name that git has"
+                    Expect.stringContains lines "names ignored/I.fsproj, which git does not list" "said"
+                    Expect.isFalse (lines.Contains "names link/A.fsproj") "it was looked at"
+                finally
+                    deleteLink (repo.FullPath "link")
+
             testCase "links are not followed"
             <| fun () ->
                 // On Windows a link to a file needs a right that most users do not have.

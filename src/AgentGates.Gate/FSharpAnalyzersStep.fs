@@ -380,58 +380,128 @@ let private readResult (root: string) (step: Step) (result: ProcessResult) : Res
                 }
         | None, None -> Error "it gave no error that explains its exit code")
 
+/// The directory of a path of git, which is empty at the top of the repository.
+let private parentOf (path: string) : string =
+    path.Substring(0, max 0 (path.LastIndexOf '/'))
+
 /// Whether globs leave out a project, by its path from the top of the repository. One that is too long to look at is
 /// analyzed.
 let isExcluded (globs: Globs.Globs) (path: string) : bool =
     Globs.isWithinLimits path && Globs.isMatch globs path
 
 /// The rule for a project that nothing looks at.
-let private notLookedAt = "GATE050"
+let private projectNotLookedAt = "GATE050"
 
-/// The F# projects of the repository that are not among those that the solution names, and that `gate.json` does not
-/// leave out. Another project can refer to one, and then it is built. Nothing asks MSBuild whether that is so: a
-/// project can give another answer to a tool than to the build (ADR-042).
-let private findUnnamed (repo: Git.Repo) (excluded: Globs.Globs) (named: string list) =
+/// The rule for a file that nothing looks at.
+let private fileNotLookedAt = "GATE051"
+
+let private seenFile =
+    Regex(
+        @"^\[[0-9:.]+\] \[FSharp\.Analyzers\.Cli\] info: Running analyzers for (.+)$",
+        RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking
+    )
+
+/// The files that the tool says that it looked at, as it writes them with `--verbosity d`.
+let seenFiles (output: string) : string list =
+    Text.splitLines output
+    |> List.map seenFile.Match
+    |> List.filter _.Success
+    |> List.map (fun line -> line.Groups[1].Value.Trim())
+
+/// A set of full paths, which are compared as the file system does.
+let private pathSet (paths: string seq) =
+    let comparer =
+        if OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() then
+            StringComparer.OrdinalIgnoreCase
+        else
+            StringComparer.Ordinal
+
+    Collections.Generic.HashSet<string>(paths, comparer)
+
+/// A project or file that nothing looks at. The fingerprint is its own, so that it does not follow a new name of the
+/// file: code could move to the name of an old one that nothing looked at.
+let private notLookedAt (rule: string) (message: string) (path: string) : Finding =
+    {
+        Tool = "gate"
+        RuleId = rule
+        Severity = Severity.Error
+        Message = message
+        Location = Some(fileLocation path)
+        Fingerprint = $"{rule}|{path}"
+        Properties = Map.empty
+    }
+
+/// Whether the analyzers should have seen a file: the nearest project above it is one that they look at, or there is
+/// none. Another project is left out on purpose, or is a finding itself.
+let private shouldBeSeen (projectsIn: Collections.Generic.IDictionary<string, bool>) (path: string) : bool =
+    let rec look (directory: string) =
+        match projectsIn.TryGetValue directory with
+        | true, isAnalyzed -> isAnalyzed
+        | false, _ when directory = "" -> true
+        | false, _ -> look (parentOf directory)
+
+    look (parentOf path)
+
+/// The F# projects of the repository that are not among those that the solution names, and the F# files that the
+/// analyzers did not see, except what `gate.json` leaves out. A project that another one refers to is built, and a
+/// file can be there only for the build. Nothing asks MSBuild whether that is so: a project can give another answer to
+/// a tool than to the build (ADR-042, ADR-044). `seen` are the files that the tool looked at.
+let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string list) (seen: string list) =
     async {
         let root = Git.repoRoot repo
         let! tracked = Git.listFiles repo None
         let! untracked = Git.untrackedFiles repo
-
-        let comparer =
-            if OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() then
-                StringComparer.OrdinalIgnoreCase
-            else
-                StringComparer.Ordinal
-
-        let known = Collections.Generic.HashSet<string>(named, comparer)
 
         return
             match tracked, untracked with
             | Error e, _
             | _, Error e -> Error(Git.describe e)
             | Ok tracked, Ok untracked ->
-                tracked @ (untracked |> List.map _.Value)
-                |> List.distinct
-                |> List.filter (fun path ->
-                    let full = Path.GetFullPath(Path.Combine(root, path))
+                let fullPath (path: string) =
+                    Path.GetFullPath(Path.Combine(root, path))
 
-                    hasExtension ".fsproj" path
+                let withExtension extension =
+                    tracked @ (untracked |> List.map _.Value)
+                    |> List.distinct
                     // git still lists a file that was deleted.
-                    && File.Exists full
-                    && not (known.Contains full)
-                    && not (isExcluded excluded path))
-                |> List.map (fun path ->
-                    {
-                        Tool = "gate"
-                        RuleId = notLookedAt
-                        Severity = Severity.Error
-                        Message = "no analyzer looks at this F# project, because the solution does not name it"
-                        Location = Some(fileLocation path)
-                        // Its own, so that it does not follow a new name of the file: code could move to the name of
-                        // an old project that nothing looked at.
-                        Fingerprint = $"{notLookedAt}|{path}"
-                        Properties = Map.empty
-                    })
+                    |> List.filter (fun path -> hasExtension extension path && File.Exists(fullPath path))
+
+                // The solution can name a project, and a project its files, through a link: git has other names then.
+                let withoutLinks paths =
+                    pathSet (paths |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
+
+                let has (paths: Collections.Generic.HashSet<string>) path =
+                    let full = fullPath path
+                    paths.Contains full || paths.Contains(Paths.canonicalRoot full)
+
+                let named = withoutLinks named
+                let seen = withoutLinks seen
+                let projects = withExtension ".fsproj"
+
+                let isAnalyzed path =
+                    has named path && not (isExcluded excluded path)
+
+                let projectsIn =
+                    projects
+                    |> List.groupBy parentOf
+                    |> List.map (fun (directory, projects) -> directory, List.exists isAnalyzed projects)
+                    |> dict
+
+                [
+                    for path in projects do
+                        if not (has named path || isExcluded excluded path) then
+                            notLookedAt
+                                projectNotLookedAt
+                                "no analyzer looks at this F# project, because the solution does not name it"
+                                path
+
+                    for path in withExtension ".fs" do
+                        if shouldBeSeen projectsIn path && not (has seen path || isExcluded excluded path) then
+                            notLookedAt
+                                fileNotLookedAt
+                                "no analyzer looked at this F# file: no project has it, or only under a condition that was false for them"
+                                path
+                ]
                 |> Ok
     }
 
@@ -481,6 +551,8 @@ let run
                 @ [ "--analyzers-path" ]
                 @ directories
                 @ [ "--code-root"; root; "--report"; $".gate/run/{step.Id}/{resultFile}" ]
+                // It names the files that it looks at then.
+                @ [ "--verbosity"; "d" ]
 
             match! runDotnet root step.Timeout executable args with
             | Error e -> return failed (Process.describe e) []
@@ -491,23 +563,37 @@ let run
                          + "`dotnet tool install fsharp-analyzers`")
                         (lastLines redact result)
             | Ok result ->
-                match readResult root step result with
+                let seen = seenFiles result.StdOut
+
+                let read =
+                    readResult root step result
+                    |> Result.bind (fun found ->
+                        // Every project has files, such as those that the build makes.
+                        if seen.IsEmpty then
+                            Error "it does not say which files it looked at"
+                        else
+                            Ok found)
+
+                match read with
                 | Error reason ->
                     return
                         failed
                             $"{reason} (fsharp-analyzers ended with exit code {result.ExitCode})"
                             (lastLines redact result)
                 | Ok found ->
-                    let! unnamed = findUnnamed repo excluded (projects |> List.map Path.GetFullPath)
+                    let! unseen = findUnseen repo excluded (projects |> List.map Path.GetFullPath) seen
 
-                    match unnamed with
+                    match unseen with
                     | Error reason -> return failed reason []
-                    | Ok unnamed ->
+                    | Ok unseen ->
                         return
                             { failed "" [] with
                                 Outcome = Finished
-                                Findings = found.Findings @ unnamed
-                                Rules = found.Rules @ (notLookedAt :: (measured |> List.map fst) |> List.map Hints.rule)
+                                Findings = found.Findings @ unseen
+                                Rules =
+                                    found.Rules
+                                    @ (projectNotLookedAt :: fileNotLookedAt :: (measured |> List.map fst)
+                                       |> List.map Hints.rule)
                                 Unplaced = found.Unplaced
                                 Duration = result.Duration
                             }

@@ -1,5 +1,18 @@
 # Decisions
 
+## ADR-044 — F# files that no analyzer saw are findings (2026-12-25)
+Context: the step `fsharp-analyzers` took it that the analyzers see what the build compiles (security review of ADR-042). Tried with fsharp-analyzers 0.43.1: a `Compile` item with a condition on `DesignTimeBuild`, or on `UseSharedCompilation`, which only the build of the gate sets, is in the assembly, and nothing looks at it. The same is true for files that another `Directory.Build.props` adds when a project is built a second time through a link to its directory.
+Decision:
+- The step runs the tool with `--verbosity d`, with which it names each file that it looks at, and compares them with the `.fs` files that git tracks or does not ignore. One that is missing is a finding, GATE051. The base is compared in the same way, so old ones do not fail the gate.
+- Rejected: asking MSBuild for the files, for the reason in ADR-042. Rejected: giving the tool the properties of the build, because a condition can use any other one.
+- A file counts when the nearest project above it is one that the analyzers look at, or when there is none. Below another project it is left out on purpose, or the project is GATE050.
+- A glob in `exclude` that matches the file itself also leaves it out of GATE051, for shared files of tests. It does not leave out findings in a file that the analyzers see.
+- Files are compared without links, because a project can be reached through one.
+- The step fails when the tool names no file: another version could write this in another way.
+- Accepted: a file with another extension (`.fsx`, `.ml`), a file that git ignores, a file below a project in `exclude` that a product compiles, and code between `#if` that is only there for the build. A person sees the first ones in the diff. Build code that writes such lines itself runs with the rights of the build anyway.
+Consequences: a new F# file that is in no project fails the gate, also when somebody only forgot to add it. A gate that used to pass can fail.
+Deviation from plan: no.
+
 ## ADR-043 — Lock files for packages (2026-12-24)
 Context: `Directory.Packages.props` pins the direct packages only. The versions of the indirect ones, which the tools bring with them, were neither recorded nor checked (security review of M0, deferred twice).
 Decision:

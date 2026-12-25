@@ -378,13 +378,24 @@ let run
                 |> Result.bind (fun all -> version |> Result.map (fun v -> all @ Option.toList v)))
             (Ok [])
 
-    /// The project that has or gets the package, and whether the tool and the package are there.
+    /// The project that has or gets the package, whether the tool and the package are there, and the projects that git
+    /// does not list.
     let prepare (projects: string list) =
         let named =
             projects
             |> List.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
 
-        let projects = named |> List.filter (fun path -> List.contains path files)
+        // A link inside the repository leads to a project that git lists by its own name.
+        let listed (path: string) =
+            inside root path
+            |> Result.toOption
+            |> Option.map (fun real -> Path.GetRelativePath(root, real).Replace('\\', '/'))
+            |> Option.toList
+            |> List.append [ path ]
+            |> List.tryFind (fun path -> List.contains path files)
+
+        let projects = named |> List.choose listed |> List.distinct
+        let unlisted = named |> List.filter (listed >> Option.isNone)
 
         let unreadable =
             // git does not list what is behind a link, but the solution can name it.
@@ -412,7 +423,7 @@ let run
             |> Result.bind (fun toolVersions ->
                 checkVersion "the tool fsharp-analyzers" toolVersion toolVersions
                 |> Result.bind (fun () -> checkVersion FSharpAnalyzersStep.package packageVersion versions)
-                |> Result.map (fun () -> project, not toolVersions.IsEmpty, user.IsSome))
+                |> Result.map (fun () -> project, not toolVersions.IsEmpty, user.IsSome, unlisted))
 
     let install (project: string) (hasTool: bool) (hasPackage: bool) =
         [
@@ -469,6 +480,9 @@ let run
                             $"the package versions of {project} are in {relative}, which is not a .props or .targets file of this repository; add {FSharpAnalyzersStep.package} {packageVersion} yourself (docs/gate.md)"
         }
 
+    let notLookedAt (project: string) =
+        $"{solution} names {project}, which git does not list. It was not looked at for the package or its version."
+
     let whatItDid (project: string) (hasTool: bool) (hasPackage: bool) (sources: string) =
         [
             if hasTool then
@@ -490,7 +504,7 @@ let run
         | Ok projects ->
             match prepare projects with
             | Error reason -> return Error reason
-            | Ok(project, hasTool, hasPackage) ->
+            | Ok(project, hasTool, hasPackage, unlisted) ->
                 match! checkCentralFile project with
                 | Error reason -> return Error reason
                 | Ok() ->
@@ -520,7 +534,8 @@ let run
                                     | Tools.Broken reason, _ -> return Error $"fsharp-analyzers does not work: {reason}"
                                     | _, Error reason -> return Error reason
                                     | Tools.Available, Ok _ ->
-                                        return! rest path (whatItDid project hasTool hasPackage sources)
+                                        let done' = whatItDid project hasTool hasPackage sources
+                                        return! rest path (done' @ List.map notLookedAt unlisted)
                             })
 
                     return result |> Result.mapError (fun reason -> $"{reason}\n{sources}")

@@ -46,10 +46,19 @@ let main (args: string list) : int =
 
         let root = (valuesOf "--code-root").Head
 
+        // One can be there for the build only.
+        let filesOf (project: string) =
+            Directory.GetFiles(Path.GetDirectoryName project, "*.fs")
+            |> Array.filter (fun file -> not ((File.ReadAllText file).Contains "// only for the build"))
+
+        if mode <> "silent" && valuesOf "--verbosity" = [ "d" ] then
+            for file in valuesOf "--project" |> Seq.collect filesOf do
+                Console.Out.WriteLine $"[10:00:00.000] [FSharp.Analyzers.Cli] info: Running analyzers for {file}"
+
         let results =
             [
                 for project in valuesOf "--project" do
-                    for file in Directory.GetFiles(Path.GetDirectoryName project, "*.fs") do
+                    for file in filesOf project do
                         for index, line in Seq.indexed (File.ReadLines file) do
                             let parts = line.Split ' '
 
@@ -86,7 +95,11 @@ let main (args: string list) : int =
             0
         | _ ->
             File.WriteAllText((valuesOf "--report").Head, sarif)
-            if mode = "ok" || mode = "incomplete" then 0 else 127
+
+            if mode = "ok" || mode = "incomplete" || mode = "silent" then
+                0
+            else
+                127
     // Stands in for Sightlines, with the arguments that it gets. A module is a file with its name in the first line,
     // and `// effect` in it when it has one.
     | "sightlines" :: mode :: log :: "analyze" :: solution :: rest ->
