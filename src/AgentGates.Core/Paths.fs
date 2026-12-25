@@ -189,6 +189,16 @@ let canonicalRoot (root: string) : string =
     | Some real -> real
     | None -> Path.TrimEndingDirectorySeparator(Path.GetFullPath root)
 
+/// A set of full paths, which are compared as the file system does.
+let pathSet (paths: string seq) : HashSet<string> =
+    let comparer =
+        if OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() then
+            StringComparer.OrdinalIgnoreCase
+        else
+            StringComparer.Ordinal
+
+    HashSet<string>(paths, comparer)
+
 /// Resolves a repository-relative path to an absolute path inside `root` (a canonical root from
 /// `canonicalRoot`). Every link along the path, including links inside link targets, is resolved
 /// and the real path must stay inside the root; otherwise the result is `SymlinkEscape`.

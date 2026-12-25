@@ -395,42 +395,6 @@ let private projectNotLookedAt = "GATE050"
 /// The rule for a file that nothing looks at.
 let private fileNotLookedAt = "GATE051"
 
-let private seenFile =
-    Regex(
-        @"^\[[0-9:.]+\] \[FSharp\.Analyzers\.Cli\] info: Running analyzers for (.+)$",
-        RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking
-    )
-
-/// The files that the tool says that it looked at, as it writes them with `--verbosity d`. Only full paths, exactly as
-/// they are written: anything else could stand for another file.
-let seenFiles (output: string) : string list =
-    output.Split '\n'
-    |> List.ofArray
-    |> List.map (fun line ->
-        if line.EndsWith '\r' then
-            line.Substring(0, line.Length - 1)
-        else
-            line)
-    |> List.map seenFile.Match
-    |> List.filter _.Success
-    |> List.map _.Groups[1].Value
-    |> List.filter (fun path -> path.Length <= Paths.maxFindLength && Path.IsPathFullyQualified path)
-    |> List.distinct
-
-/// A name in which other characters than those of ASCII do not count.
-let private plainName (path: string) =
-    Regex.Replace(path, @"[^\x00-\x7F]+", "?", RegexOptions.CultureInvariant)
-
-/// A set of full paths, which are compared as the file system does.
-let private pathSet (paths: string seq) =
-    let comparer =
-        if OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() then
-            StringComparer.OrdinalIgnoreCase
-        else
-            StringComparer.Ordinal
-
-    Collections.Generic.HashSet<string>(paths, comparer)
-
 /// A project or file that nothing looks at. The fingerprint is its own, so that it does not follow a new name of the
 /// file: code could move to the name of an old one that nothing looked at. `content` makes it another finding too.
 let private notLookedAt (rule: string) (message: string) (path: string) (content: string) : Finding =
@@ -444,38 +408,14 @@ let private notLookedAt (rule: string) (message: string) (path: string) (content
         Properties = Map.empty
     }
 
-/// Whether the tool looked at a file, by its full path. `listed` are the full paths of all F# files.
-let private isSeenIn (listed: string list) (seen: string list) : string -> bool =
-    // A project can have its files through a link: git has other names then.
-    let exact =
-        pathSet (seen |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
-
-    // On Windows the tool writes in the code page of the console, and other characters are lost. What is left of a name
-    // only counts when no other file has the same.
-    let plain = pathSet (seen |> List.map plainName)
-
-    let shared =
-        listed
-        |> List.countBy (fun path -> (plainName path).ToUpperInvariant())
-        |> List.filter (fun (_, count) -> count > 1)
-        |> List.map fst
-        |> pathSet
-
-    fun path ->
-        let name = plainName path
-
-        exact.Contains path
-        || exact.Contains(Paths.canonicalRoot path)
-        || (OperatingSystem.IsWindows()
-            && name <> path
-            && plain.Contains name
-            && not (shared.Contains name))
-
-/// The content of a file, for a finding that is another one when the content changes.
+/// The content of a file, for a finding that is another one when the content changes. The base can be checked out with
+/// other line endings, so they do not count.
 let private contentOf (path: string) =
     try
-        use stream = File.OpenRead path
-        Convert.ToHexString(SHA256.HashData stream)
+        File.ReadAllText(path, Text.Encoding.Latin1).Replace("\r\n", "\n")
+        |> Text.Encoding.Latin1.GetBytes
+        |> SHA256.HashData
+        |> Convert.ToHexString
     with
     | :? IOException
     | :? UnauthorizedAccessException -> "unreadable"
@@ -493,8 +433,8 @@ let private isBelow (projectsIn: Collections.Generic.IDictionary<string, bool>) 
 /// analyzers did not see, except what `gate.json` leaves out. A project that another one refers to is built, and a
 /// file can be there only for the build. Nothing asks MSBuild whether that is so: a project can give another answer to
 /// a tool than to the build (ADR-042, ADR-044). `named` are the projects that the solution names and `gate.json` does
-/// not leave out, and `seen` the files that the tool looked at.
-let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string list) (seen: string list) =
+/// not leave out, and `isSeen` tells which files the tool looked at.
+let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string list) (isSeen: string -> bool) =
     async {
         let root = Git.repoRoot repo
         let! tracked = Git.listFiles repo None
@@ -512,7 +452,7 @@ let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string l
             // The solution can name a project through a link. A link that git lists is another project: it can be built
             // with other shared files.
             let named =
-                pathSet (named |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
+                Paths.pathSet (named |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
 
             let projects = withExtension ".fsproj"
             let files = withExtension ".fs"
@@ -523,8 +463,6 @@ let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string l
                 |> List.groupBy parentOf
                 |> List.map (fun (directory, projects) -> directory, List.forall (isExcluded excluded) projects)
                 |> dict
-
-            let isSeen = isSeenIn (files |> List.map fullPath) seen
 
             [
                 for path in projects do
@@ -620,19 +558,21 @@ let run
                          + "`dotnet tool install fsharp-analyzers`")
                         (lastLines redact result)
             | Ok result ->
-                let seen = seenFiles result.StdOut
+                let asWritten =
+                    if OperatingSystem.IsWindows() then
+                        Some SeenFiles.asWrittenOnWindows
+                    else
+                        None
 
                 let read =
                     readResult root step result
                     |> Result.bind (fun found ->
-                        // Every project has files, such as those that the build makes.
-                        if seen.IsEmpty then
-                            Error "it does not say which files it looked at"
                         // The tool also writes the messages, and one can have a line break.
-                        elif found.Findings |> List.exists _.Message.Contains("Running analyzers for ") then
+                        if found.Findings |> List.exists _.Message.Contains("Running analyzers for ") then
                             Error "a message of an analyzer looks like a line of the tool"
                         else
-                            Ok found)
+                            SeenFiles.read asWritten root result.StdOut
+                            |> Result.map (fun isSeen -> found, isSeen))
 
                 match read with
                 | Error reason ->
@@ -640,8 +580,8 @@ let run
                         failed
                             $"{reason} (fsharp-analyzers ended with exit code {result.ExitCode})"
                             (lastLines redact result)
-                | Ok found ->
-                    let! unseen = findUnseen repo excluded (projects |> List.map Path.GetFullPath) seen
+                | Ok(found, isSeen) ->
+                    let! unseen = findUnseen repo excluded (projects |> List.map Path.GetFullPath) isSeen
 
                     match unseen with
                     | Error reason -> return failed reason []

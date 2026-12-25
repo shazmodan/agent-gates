@@ -14,7 +14,7 @@ A project can have a file under a condition that is true for the build and false
 
 Add the file to a project of the solution (`<Compile Include="..." />`) without a condition, or delete it when nothing needs it. When it has to depend on a target framework or a configuration, use `#if` in the file for that.
 
-On Windows, two files whose paths differ only in characters outside of ASCII cannot be told apart in the output of the tool, and both are reported: give one of them another name.
+On Windows, two paths that differ only in characters outside of ASCII, such as `ä` and `ö`, can look the same in the output of the tool, and both files are reported then: give one of them another name.
 
 ## What not to do
 

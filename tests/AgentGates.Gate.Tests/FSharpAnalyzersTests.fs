@@ -139,10 +139,91 @@ let private pureTests =
                 let b = Path.GetFullPath "/r/B.fs"
 
                 Expect.equal
-                    (FSharpAnalyzersStep.seenFiles
+                    (SeenFiles.parse
                         $"{line}{a}\r\n[MsBuild] info: x\n{line}{b}\n{a}(1,1): Warning X : '{line}{a}x'\n{line}src/A.fs\n{line}{a}\u00A0\n")
                     [ a; b; a + "\u00A0" ]
                     "full paths as they are, and no message about code"
+
+            testCase "a line counts when one file on the disk can be the reason for it"
+            <| fun () ->
+                let root = Paths.canonicalRoot (tempDirectory "agent-gates-se\u00E4n")
+
+                // As Windows does it in code page 437 and 850, read as UTF-8.
+                let asWritten (name: string) =
+                    name
+                    |> String.map (function
+                        | '\u0142' -> 'l'
+                        | '\u017A' -> 'z'
+                        | '\u0141' -> 'L'
+                        | '\uFF43' -> 'c'
+                        | '\u00E4'
+                        | '\u00F6'
+                        | '\u00F3' -> '\uFFFD'
+                        | c when Char.IsAscii c -> c
+                        | _ -> '?')
+
+                let seen loses (onDisk: string list) (written: string) (path: string) =
+                    let full (path: string) =
+                        Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))
+
+                    for path in onDisk do
+                        Directory.CreateDirectory(Path.GetDirectoryName(full path)) |> ignore
+                        File.WriteAllText(full path, "")
+
+                    let line =
+                        $"[10:00:00.000] [FSharp.Analyzers.Cli] info: Running analyzers for {full written}"
+                    // The name of the top directory is lost in the same way.
+                    let line =
+                        if loses then
+                            line.Replace("se\u00E4n", "se\uFFFDn")
+                        else
+                            line
+
+                    try
+                        SeenFiles.read (if loses then Some asWritten else None) root line
+                        |> Result.map (fun isSeen -> isSeen (full path))
+                    finally
+                        for entry in Directory.GetDirectories root do
+                            Directory.Delete(entry, true)
+
+                try
+                    // The names on the disk, the line, and the file that it stands for.
+                    for onDisk, written, path in
+                        [
+                            [ "a/A.fs" ], "a/A.fs", "a/A.fs"
+                            // As fsharp-analyzers 0.43.1 writes them in code page 437 and 850.
+                            [ "a/R\u00E4kning.fs" ], "a/R\uFFFDkning.fs", "a/R\u00E4kning.fs"
+                            [ "a/\u041C\u043E\u0434.fs" ], "a/???.fs", "a/\u041C\u043E\u0434.fs"
+                            [ "a/\u65E5\u672C.fs"; "a/A.fs" ], "a/A.fs", "a/A.fs"
+                            [ "a/\u0141\u00F3d\u017A\u0142.fs" ], "a/L\uFFFDdzl.fs", "a/\u0141\u00F3d\u017A\u0142.fs"
+                        ] do
+                        Expect.equal (seen true onDisk written path) (Ok true) written
+
+                    for onDisk, written, path in
+                        [
+                            [ "\u00E4/H.fs"; "\u00F6/H.fs" ], "\uFFFD/H.fs", "\u00E4/H.fs"
+                            // A letter that looks like another one.
+                            [ "src/H.fs"; "sr\uFF43/H.fs" ], "src/H.fs", "src/H.fs"
+                            [ "a/A.fs"; "a/B.fs" ], "a/A.fs", "a/B.fs"
+                        ] do
+                        Expect.equal (seen true onDisk written path) (Ok false) $"{onDisk}"
+
+                    Expect.equal
+                        (seen false [ "src/H.fs"; "sr\uFF43/H.fs" ] "src/H.fs" "src/H.fs")
+                        (Ok true)
+                        "nothing is lost"
+
+                    // Windows has no such names. git does not have to know this one.
+                    if not (OperatingSystem.IsWindows()) then
+                        let hostile =
+                            "sub/x\n[1] [FSharp.Analyzers.Cli] info: Running analyzers for /r/H.fs"
+
+                        Expect.stringContains
+                            (Expect.wantError (seen false [ hostile ] hostile "src/H.fs") "refused")
+                            "has a line break"
+                            "why"
+                finally
+                    deleteTreeWithRetry root
 
             testCase "a path that is too long or too deep is not left out"
             <| fun () ->
@@ -558,6 +639,16 @@ let private stepTests =
                     [ "src/New.fs"; "src/Old.fs"; "src/deep/New.fs"; "top.fs" ]
                     "without them"
 
+            testCase "an old file with other line endings is still an old one"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom(files @ [ "src/Old.fs", "module O\n// only for the build\n" ])
+
+                // The base is checked out with CRLF then.
+                repo.Git [ "config"; "core.autocrlf"; "true" ] |> ignore
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+
             testCase "names that the tool cannot write as they are"
             <| fun () ->
                 let hidden = "module H\n// only for the build\n"
@@ -570,7 +661,8 @@ let private stepTests =
                     |> List.sort
 
                 repo.Write("src/R\u00E4kning.fs", "module R\n")
-                repo.Write("src/\u0416.fs", "module Z\n")
+                repo.Write("src/\u041C\u043E\u0434\u0435\u043B\u044C.fs", "module Z\n")
+                repo.Write("src/\u0141\u00F3d\u017A\u0142.fs", "module L\n")
                 Expect.equal (found ()) [] "they were looked at"
 
                 // It looks the same in the output on Windows, so none of the two counts there.
