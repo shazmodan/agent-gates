@@ -5,11 +5,14 @@ Context: the step `fsharp-analyzers` took it that the analyzers see what the bui
 Decision:
 - The step runs the tool with `--verbosity d`, with which it names each file that it looks at, and compares them with the `.fs` files that git tracks or does not ignore. One that is missing is a finding, GATE051. The base is compared in the same way, so old ones do not fail the gate.
 - Rejected: asking MSBuild for the files, for the reason in ADR-042. Rejected: giving the tool the properties of the build, because a condition can use any other one.
-- A file counts when the nearest project above it is one that the analyzers look at, or when there is none. Below another project it is left out on purpose, or the project is GATE050.
+- A file counts unless the nearest directory above it with projects has only projects that `exclude` leaves out. One next to a project that the solution does not name counts too: that project can be an old finding, which does not fail the gate.
+- The finding is another one when the content of the file changes. Otherwise new code could go into an old file that no project had.
 - A glob in `exclude` that matches the file itself also leaves it out of GATE051, for shared files of tests. It does not leave out findings in a file that the analyzers see.
-- Files are compared without links, because a project can be reached through one.
+- Files are compared without links, because a project can be reached through one. A project file that is a link is a project of its own: it can be built with other shared files.
+- The output of the tool is the only place where it names its files, so nothing in a repository may write such a line. Only full paths count, exactly as written; the step fails when a file name has a line break, or a message of an analyzer has such a text. MSBuild warnings, which can repeat text of a project, are not in the output at this verbosity (tried).
+- On Windows the tool writes in the code page of the console, and no setting changes that (tried `DOTNET_CLI_FORCE_UTF8_ENCODING` and `DOTNET_CLI_UI_LANGUAGE`). There, a name with other characters than ASCII is compared without them, and only when no other F# file looks the same then. Two such files are both reported.
 - The step fails when the tool names no file: another version could write this in another way.
-- Accepted: a file with another extension (`.fsx`, `.ml`), a file that git ignores, a file below a project in `exclude` that a product compiles, and code between `#if` that is only there for the build. A person sees the first ones in the diff. Build code that writes such lines itself runs with the rights of the build anyway.
+- Accepted: a file with another extension (`.fsx`, `.ml`), a file that git ignores, a file below a project in `exclude` that a product compiles (as in ADR-041), an old file without a change that a project starts to compile under such a condition, files in submodules, and code between `#if` that is only there for the build. A person sees the first ones in the diff. Build code that writes such lines itself runs with the rights of the build anyway.
 Consequences: a new F# file that is in no project fails the gate, also when somebody only forgot to add it. A gate that used to pass can fail.
 Deviation from plan: no.
 

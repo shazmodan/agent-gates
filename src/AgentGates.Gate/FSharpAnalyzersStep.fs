@@ -401,12 +401,25 @@ let private seenFile =
         RegexOptions.CultureInvariant ||| RegexOptions.NonBacktracking
     )
 
-/// The files that the tool says that it looked at, as it writes them with `--verbosity d`.
+/// The files that the tool says that it looked at, as it writes them with `--verbosity d`. Only full paths, exactly as
+/// they are written: anything else could stand for another file.
 let seenFiles (output: string) : string list =
-    Text.splitLines output
+    output.Split '\n'
+    |> List.ofArray
+    |> List.map (fun line ->
+        if line.EndsWith '\r' then
+            line.Substring(0, line.Length - 1)
+        else
+            line)
     |> List.map seenFile.Match
     |> List.filter _.Success
-    |> List.map (fun line -> line.Groups[1].Value.Trim())
+    |> List.map _.Groups[1].Value
+    |> List.filter (fun path -> path.Length <= Paths.maxFindLength && Path.IsPathFullyQualified path)
+    |> List.distinct
+
+/// A name in which other characters than those of ASCII do not count.
+let private plainName (path: string) =
+    Regex.Replace(path, @"[^\x00-\x7F]+", "?", RegexOptions.CultureInvariant)
 
 /// A set of full paths, which are compared as the file system does.
 let private pathSet (paths: string seq) =
@@ -419,90 +432,134 @@ let private pathSet (paths: string seq) =
     Collections.Generic.HashSet<string>(paths, comparer)
 
 /// A project or file that nothing looks at. The fingerprint is its own, so that it does not follow a new name of the
-/// file: code could move to the name of an old one that nothing looked at.
-let private notLookedAt (rule: string) (message: string) (path: string) : Finding =
+/// file: code could move to the name of an old one that nothing looked at. `content` makes it another finding too.
+let private notLookedAt (rule: string) (message: string) (path: string) (content: string) : Finding =
     {
         Tool = "gate"
         RuleId = rule
         Severity = Severity.Error
         Message = message
         Location = Some(fileLocation path)
-        Fingerprint = $"{rule}|{path}"
+        Fingerprint = $"{rule}|{path}|{content}"
         Properties = Map.empty
     }
 
-/// Whether the analyzers should have seen a file: the nearest project above it is one that they look at, or there is
-/// none. Another project is left out on purpose, or is a finding itself.
-let private shouldBeSeen (projectsIn: Collections.Generic.IDictionary<string, bool>) (path: string) : bool =
+/// Whether the tool looked at a file, by its full path. `listed` are the full paths of all F# files.
+let private isSeenIn (listed: string list) (seen: string list) : string -> bool =
+    // A project can have its files through a link: git has other names then.
+    let exact =
+        pathSet (seen |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
+
+    // On Windows the tool writes in the code page of the console, and other characters are lost. What is left of a name
+    // only counts when no other file has the same.
+    let plain = pathSet (seen |> List.map plainName)
+
+    let shared =
+        listed
+        |> List.countBy (fun path -> (plainName path).ToUpperInvariant())
+        |> List.filter (fun (_, count) -> count > 1)
+        |> List.map fst
+        |> pathSet
+
+    fun path ->
+        let name = plainName path
+
+        exact.Contains path
+        || exact.Contains(Paths.canonicalRoot path)
+        || (OperatingSystem.IsWindows()
+            && name <> path
+            && plain.Contains name
+            && not (shared.Contains name))
+
+/// The content of a file, for a finding that is another one when the content changes.
+let private contentOf (path: string) =
+    try
+        use stream = File.OpenRead path
+        Convert.ToHexString(SHA256.HashData stream)
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException -> "unreadable"
+
+/// Whether one of these is in the directory of a path, or in the nearest one above it that has a project.
+let private isBelow (projectsIn: Collections.Generic.IDictionary<string, bool>) (path: string) : bool =
     let rec look (directory: string) =
         match projectsIn.TryGetValue directory with
-        | true, isAnalyzed -> isAnalyzed
-        | false, _ when directory = "" -> true
-        | false, _ -> look (parentOf directory)
+        | true, found -> found
+        | false, _ -> directory <> "" && look (parentOf directory)
 
     look (parentOf path)
 
 /// The F# projects of the repository that are not among those that the solution names, and the F# files that the
 /// analyzers did not see, except what `gate.json` leaves out. A project that another one refers to is built, and a
 /// file can be there only for the build. Nothing asks MSBuild whether that is so: a project can give another answer to
-/// a tool than to the build (ADR-042, ADR-044). `seen` are the files that the tool looked at.
+/// a tool than to the build (ADR-042, ADR-044). `named` are the projects that the solution names and `gate.json` does
+/// not leave out, and `seen` the files that the tool looked at.
 let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string list) (seen: string list) =
     async {
         let root = Git.repoRoot repo
         let! tracked = Git.listFiles repo None
         let! untracked = Git.untrackedFiles repo
 
+        let find (listed: string list) =
+            let fullPath (path: string) =
+                Path.GetFullPath(Path.Combine(root, path))
+
+            let withExtension extension =
+                listed
+                // git still lists a file that was deleted.
+                |> List.filter (fun path -> hasExtension extension path && File.Exists(fullPath path))
+
+            // The solution can name a project through a link. A link that git lists is another project: it can be built
+            // with other shared files.
+            let named =
+                pathSet (named |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
+
+            let projects = withExtension ".fsproj"
+            let files = withExtension ".fs"
+
+            // Where only projects are that `gate.json` leaves out.
+            let leftOut =
+                projects
+                |> List.groupBy parentOf
+                |> List.map (fun (directory, projects) -> directory, List.forall (isExcluded excluded) projects)
+                |> dict
+
+            let isSeen = isSeenIn (files |> List.map fullPath) seen
+
+            [
+                for path in projects do
+                    if not (named.Contains(fullPath path) || isExcluded excluded path) then
+                        notLookedAt
+                            projectNotLookedAt
+                            "no analyzer looks at this F# project, because the solution does not name it"
+                            path
+                            ""
+
+                for path in files do
+                    if
+                        not (isBelow leftOut path || isExcluded excluded path)
+                        && not (isSeen (fullPath path))
+                    then
+                        notLookedAt
+                            fileNotLookedAt
+                            "no analyzer looked at this F# file: no project has it, or only under a condition that was false for them"
+                            path
+                            (contentOf (fullPath path))
+            ]
+
         return
             match tracked, untracked with
             | Error e, _
             | _, Error e -> Error(Git.describe e)
             | Ok tracked, Ok untracked ->
-                let fullPath (path: string) =
-                    Path.GetFullPath(Path.Combine(root, path))
+                let listed = tracked @ (untracked |> List.map _.Value) |> List.distinct
 
-                let withExtension extension =
-                    tracked @ (untracked |> List.map _.Value)
-                    |> List.distinct
-                    // git still lists a file that was deleted.
-                    |> List.filter (fun path -> hasExtension extension path && File.Exists(fullPath path))
-
-                // The solution can name a project, and a project its files, through a link: git has other names then.
-                let withoutLinks paths =
-                    pathSet (paths |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
-
-                let has (paths: Collections.Generic.HashSet<string>) path =
-                    let full = fullPath path
-                    paths.Contains full || paths.Contains(Paths.canonicalRoot full)
-
-                let named = withoutLinks named
-                let seen = withoutLinks seen
-                let projects = withExtension ".fsproj"
-
-                let isAnalyzed path =
-                    has named path && not (isExcluded excluded path)
-
-                let projectsIn =
-                    projects
-                    |> List.groupBy parentOf
-                    |> List.map (fun (directory, projects) -> directory, List.exists isAnalyzed projects)
-                    |> dict
-
-                [
-                    for path in projects do
-                        if not (has named path || isExcluded excluded path) then
-                            notLookedAt
-                                projectNotLookedAt
-                                "no analyzer looks at this F# project, because the solution does not name it"
-                                path
-
-                    for path in withExtension ".fs" do
-                        if shouldBeSeen projectsIn path && not (has seen path || isExcluded excluded path) then
-                            notLookedAt
-                                fileNotLookedAt
-                                "no analyzer looked at this F# file: no project has it, or only under a condition that was false for them"
-                                path
-                ]
-                |> Ok
+                // The end of such a name would be a line of its own in the output of the tool.
+                match listed |> List.tryFind (fun path -> path.Contains '\n' || path.Contains '\r') with
+                | Some path ->
+                    Error
+                        $"a file name has a line break, so it is not clear which files the tool looked at: {Text.sanitizeForTerminal path}"
+                | None -> Ok(find listed)
     }
 
 /// Runs the analyzers on every F# project of the solution, except those that `gate.json` leaves out, and reports the
@@ -571,6 +628,9 @@ let run
                         // Every project has files, such as those that the build makes.
                         if seen.IsEmpty then
                             Error "it does not say which files it looked at"
+                        // The tool also writes the messages, and one can have a line break.
+                        elif found.Findings |> List.exists _.Message.Contains("Running analyzers for ") then
+                            Error "a message of an analyzer looks like a line of the tool"
                         else
                             Ok found)
 

@@ -90,6 +90,9 @@ let main (args: string list) : int =
             Console.Out.WriteLine "[10:00:00.000] [FSharp.Analyzers.Cli] error: Could not write sarif to x"
             File.WriteAllText((valuesOf "--report").Head, sarif)
             0
+        | "forged" ->
+            File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Top contributors", "Running analyzers for /x"))
+            0
         | "unknown" ->
             File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Cognitive complexity of", "Complexity of"))
             0

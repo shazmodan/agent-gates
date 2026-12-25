@@ -505,6 +505,20 @@ let tests =
                 finally
                     deleteLink (repo.FullPath "link")
 
+            testCase "without a project to use, it names those that git does not list"
+            <| fun () ->
+                let slnx = "<Solution><Project Path=\"ignored/I.fsproj\" /></Solution>"
+
+                use repo =
+                    FixtureRepo.CreateFrom((".gitignore", "ignored/\n") :: ("All.slnx", slnx) :: oneProject)
+
+                repo.Write("ignored/I.fsproj", project "")
+                let dotnet = FakeDotnet(repo, "")
+                let reason = Expect.wantError (setUp dotnet repo) "refused"
+                Expect.stringContains reason "has no F# project without tests" "why"
+                Expect.stringContains reason "names ignored/I.fsproj, which git does not list" "which one"
+                Expect.isEmpty dotnet.Calls "nothing ran"
+
             testCase "links are not followed"
             <| fun () ->
                 // On Windows a link to a file needs a right that most users do not have.

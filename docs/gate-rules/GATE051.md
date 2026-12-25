@@ -4,7 +4,7 @@ Severity: error
 
 ## What it detects
 
-An F# file (`.fs`) in the repository that the step `fsharp-analyzers` did not look at, although the nearest project above it is one that the step looks at, or there is no project above it. Files that a glob in `exclude` of the step matches are left out.
+An F# file (`.fs`) in the repository that the step `fsharp-analyzers` did not look at. Files below a project that `exclude` of the step leaves out do not count, and neither do files that a glob there matches. An old finding is a new one when the content of the file changes.
 
 ## Why it matters
 
@@ -13,6 +13,8 @@ A project can have a file under a condition that is true for the build and false
 ## How to fix it
 
 Add the file to a project of the solution (`<Compile Include="..." />`) without a condition, or delete it when nothing needs it. When it has to depend on a target framework or a configuration, use `#if` in the file for that.
+
+On Windows, two files whose paths differ only in characters outside of ASCII cannot be told apart in the output of the tool, and both are reported: give one of them another name.
 
 ## What not to do
 

@@ -378,6 +378,9 @@ let run
                 |> Result.bind (fun all -> version |> Result.map (fun v -> all @ Option.toList v)))
             (Ok [])
 
+    let notLookedAt (project: string) =
+        $"{solution} names {project}, which git does not list. It was not looked at for the package or its version."
+
     /// The project that has or gets the package, whether the tool and the package are there, and the projects that git
     /// does not list.
     let prepare (projects: string list) =
@@ -411,7 +414,11 @@ let run
 
         match unreadable, chosen with
         | Some reason, _ -> Error reason
-        | None, None -> Error $"{solution} has no F# project without tests, which the analyzers need"
+        | None, None ->
+            $"{solution} has no F# project without tests, which the analyzers need"
+            :: List.map notLookedAt unlisted
+            |> String.concat "\n"
+            |> Error
         | None, Some chosen ->
             let user, versions = packageUse root (projects @ shared)
 
@@ -479,9 +486,6 @@ let run
                         Error
                             $"the package versions of {project} are in {relative}, which is not a .props or .targets file of this repository; add {FSharpAnalyzersStep.package} {packageVersion} yourself (docs/gate.md)"
         }
-
-    let notLookedAt (project: string) =
-        $"{solution} names {project}, which git does not list. It was not looked at for the package or its version."
 
     let whatItDid (project: string) (hasTool: bool) (hasPackage: bool) (sources: string) =
         [
