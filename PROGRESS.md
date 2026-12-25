@@ -2,7 +2,7 @@
 
 ## Current
 Milestone: none open. All plans are done
-Status: gate 0.3.0 (2026-12-24), change-guard 0.1.2 (2026-12-23) and fsmutate 0.1.1 (2026-12-22) are released (`publish.yml`, ADR-032); `AgentGates.Core` is not. The gate runs on this repository
+Status: gate 0.4.0 (2026-12-24), change-guard 0.1.2 (2026-12-23) and fsmutate 0.1.1 (2026-12-22) are released (`publish.yml`, ADR-032); `AgentGates.Core` is not. The gate runs on this repository
 
 ## Milestones (plan 01 — change guard)
 - [x] M0 — Scaffolding (merged 2026-12-17)
@@ -131,11 +131,11 @@ Status: gate 0.3.0 (2026-12-24), change-guard 0.1.2 (2026-12-23) and fsmutate 0.
 ## Follow-ups (non-blocking review findings, ideas)
 - Done on 2026-12-22, released in 0.1.2: `gate init --fsharp-analyzers` (ADR-033), CG001 for comments that silence F# analyzers (ADR-034), and the same gates for C# and F# (ADR-035 to ADR-037): `csharp-complexity`, `stryker`, and `gate init` and `gate doctor` for each language.
 - A test of the step `stryker` with the real Stryker.NET. It was run by hand (ADR-037), because it takes about a minute and needs a restore.
-- Done on 2026-12-24, for gate 0.4.0: `gate init` sees test projects that git does not track yet.
+- Done on 2026-12-24, released in gate 0.4.0: `gate init` sees test projects that git does not track yet.
 - Done on 2026-12-23, tagged as gate 0.3.0 on 2026-12-24: only globs in `gate.json` leave projects out of `fsharp-analyzers` (ADR-041). It removes `includeTests`.
-- Done on 2026-12-24, for gate 0.4.0: the step `fsharp-analyzers` reports F# projects that neither the solution nor `exclude` names (GATE050, ADR-042).
+- Done on 2026-12-24, released in gate 0.4.0: the step `fsharp-analyzers` reports F# projects that neither the solution nor `exclude` names (GATE050, ADR-042).
 - `fsharp-analyzers` (security review of ADR-042, not tried yet): a project in the solution can be built a second time through a link to its directory, with another `Directory.Build.props` that adds files. And a `Compile` item with a condition on a property that only the build of the gate sets (`UseSharedCompilation`) is compiled, but perhaps not analyzed.
-- Done on 2026-12-24, not released: `gate init` leaves out projects and solutions that a link takes out of the repository, and `--fsharp-analyzers` refuses them. Accepted: `git grep` still searches behind such a link, but what it finds is not used. Open: a project that the solution names through a link that stays inside is left out by `--fsharp-analyzers` without a word.
+- Done on 2026-12-24, released in gate 0.4.0: `gate init` leaves out projects and solutions that a link takes out of the repository, and `--fsharp-analyzers` refuses them. Accepted: `git grep` still searches behind such a link, but what it finds is not used. Open: a project that the solution names through a link that stays inside is left out by `--fsharp-analyzers` without a word.
 - fsharp-cognitive-complexity: names with the module in the messages, so that functions with the same name in a file can be told apart (ADR-023).
 - Floorplan is called Sightlines since 2026-12-23, and the step is `sightlines-diff` (ADR-038), released in gate 0.2.0. Sightlines is on nuget.org since that day, and a test runs the step with version 0.1.1 (ADR-039, ADR-040). AgentGates.ChangeGuard, AgentGates.Gate, AgentGates.FsMutate and FSharp.CognitiveComplexity.Analyzers are published by the owner since 2026-12-22; AgentGates.Core is not published.
 - sightlines: its findings should name the module (ADR-024). The other two entries about it are done in Sightlines 0.1.1 (ADR-040).
