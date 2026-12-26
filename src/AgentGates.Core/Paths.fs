@@ -103,7 +103,8 @@ let ofGitPath (path: string) : Result<RepoPath, PathError> =
         else
             Ok(RepoPath path)
 
-let private isWithin (root: string) (full: string) =
+/// Whether a full path is `root` or below it. Links are not resolved.
+let isWithin (root: string) (full: string) =
     let root = Path.TrimEndingDirectorySeparator root
 
     String.Equals(full, root, pathComparison)
@@ -188,6 +189,16 @@ let canonicalRoot (root: string) : string =
     match realPath root with
     | Some real -> real
     | None -> Path.TrimEndingDirectorySeparator(Path.GetFullPath root)
+
+/// A set of full paths, which are compared as the file system does.
+let pathSet (paths: string seq) : HashSet<string> =
+    let comparer =
+        if OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() then
+            StringComparer.OrdinalIgnoreCase
+        else
+            StringComparer.Ordinal
+
+    HashSet<string>(paths, comparer)
 
 /// Resolves a repository-relative path to an absolute path inside `root` (a canonical root from
 /// `canonicalRoot`). Every link along the path, including links inside link targets, is resolved

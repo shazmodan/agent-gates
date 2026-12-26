@@ -1,5 +1,23 @@
 # Decisions
 
+## ADR-044 — F# files that no analyzer saw are findings (2026-12-25)
+Context: the step `fsharp-analyzers` took it that the analyzers see what the build compiles (security review of ADR-042). Tried with fsharp-analyzers 0.43.1: a `Compile` item with a condition on `DesignTimeBuild`, or on `UseSharedCompilation`, which only the build of the gate sets, is in the assembly, and nothing looks at it. The same is true for files that another `Directory.Build.props` adds when a project is built a second time through a link to its directory.
+Decision:
+- The step asks FSharp.CognitiveComplexity.Analyzers, with the variable `FCC_REPORT_FILES`, to name each file that it gets (`FCC100`, from version 0.2.0), and compares them with the `.fs` files that git tracks or does not ignore. One that is missing is a finding, GATE051. The base is compared in the same way, so old ones do not fail the gate.
+- Rejected: asking MSBuild for the files, for the reason in ADR-042. Rejected: giving the tool the properties of the build, because a condition can use any other one.
+- A file counts unless the nearest directory above it with projects has only projects that `exclude` leaves out. One next to a project that the solution does not name counts too: that project can be an old finding, which does not fail the gate.
+- The finding is another one when the content of the file changes, without its line endings, which can differ in the checkout of the base. Otherwise new code could go into an old file that no project had.
+- The content of a link that leads out of the repository is not read. The finding is another one when the link itself changes.
+- A glob in `exclude` that matches the file itself also leaves it out of GATE051, for shared files of tests. It does not leave out findings in a file that the analyzers see.
+- Files are compared without links, because a project can be reached through one. A project that the solution names through a link is another project than the one that git lists: each can be built with other shared files, so the second one is GATE050 when the solution does not name it too.
+- The names come from the SARIF file, whose JSON keeps every name apart. A path counts only when it is a full one without `..`: after a link that leads elsewhere for the system than for .NET.
+- Rejected: the text output of the tool, which names the files with `--verbosity d`. That was built first. A name with a line break, a `ProjectReference` with one that MSBuild repeats in a warning, and on Windows the conversion to the code page of the console (U+25D9 is written as a line break, U+2215 as `/`) all make a line that names another file. Each was seen with fsharp-analyzers 0.43.1.
+- The step fails when no analyzer names a file, or in words that it does not know. Otherwise the check would be gone without a word with an older version of the package or with other analyzers only. A setting to go without it is not there: nobody needs it yet.
+- `gate init --fsharp-analyzers` installs version 0.2.0 of the package. It has the same owner as this repository.
+- Accepted: a file with another extension (`.fsx`, `.ml`), a file that git ignores, a file below a project in `exclude` that a product compiles (as in ADR-041), also when the change itself adds that project and a glob such as `**/*.Tests.fsproj` matches it, an old file without a change that a project starts to compile under such a condition, files in submodules, and code between `#if` that is only there for the build. A person sees the first ones in the diff. Build code that changes the result itself runs with the rights of the build anyway.
+Consequences: a repository with the step needs version 0.2.0 of the package when it updates the gate, also in `analyzers` of its `gate.json`. A new F# file that is in no project fails the gate, also when somebody only forgot to add it. A gate that used to pass can fail.
+Deviation from plan: no.
+
 ## ADR-043 — Lock files for packages (2026-12-24)
 Context: `Directory.Packages.props` pins the direct packages only. The versions of the indirect ones, which the tools bring with them, were neither recorded nor checked (security review of M0, deferred twice).
 Decision:

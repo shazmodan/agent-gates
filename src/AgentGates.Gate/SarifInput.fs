@@ -174,9 +174,9 @@ let readText (root: string) (id: string) (relativePath: string) : Result<string,
     | :? IOException
     | :? UnauthorizedAccessException as ex -> Error ex.Message
 
-/// Reads a file in the directory of a step, and changes each finding before it is placed.
+/// Reads a file in the directory of a step, and changes or leaves out each finding before it is placed.
 let readWith
-    (change: Finding -> Finding)
+    (change: Finding -> Finding option)
     (root: string)
     (id: string)
     (relativePath: string)
@@ -192,7 +192,7 @@ let readWith
                     runs
                     |> List.map (fun run ->
                         { run with
-                            Findings = run.Findings |> List.map change
+                            Findings = run.Findings |> List.choose change
                         })
                     |> toResult root)
         with
@@ -211,4 +211,4 @@ let readWith
 
 /// Reads a file in the directory of a step.
 let read (root: string) (id: string) (relativePath: string) : Result<SarifResult, string> =
-    readWith (fun finding -> finding) root id relativePath
+    readWith Some root id relativePath

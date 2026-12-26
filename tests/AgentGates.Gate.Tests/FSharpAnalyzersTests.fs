@@ -132,6 +132,64 @@ let private pureTests =
                     ] do
                     Expect.isFalse (FSharpAnalyzersStep.isTestProject (project content)) content
 
+            testCase "the files that the analyzers looked at"
+            <| fun () ->
+                let root = Path.GetFullPath "/r"
+
+                let full (path: string) =
+                    root + string Path.DirectorySeparatorChar + path
+
+                let sarif (results: (string * string) list) =
+                    let results =
+                        results
+                        |> List.map (fun (rule, message) ->
+                            $"{{ \"ruleId\": \"{rule}\", \"message\": {{ \"text\": {JsonSerializer.Serialize message} }} }}")
+                        |> String.concat ", "
+
+                    $"{{ \"runs\": [ {{ \"results\": [ {results} ] }} ] }}"
+
+                let seen (paths: string list) =
+                    paths
+                    |> List.map (fun path -> "FCC100", "Analyzed file: " + path)
+                    |> sarif
+                    |> SeenFiles.read
+                    |> fun read -> Expect.wantOk read "read"
+
+                // Characters that the text output of the tool changes into others on Windows, and a line break.
+                let names =
+                    [
+                        "a b.fs"
+                        "R\u00E4kning.fs"
+                        "\u0142.fs"
+                        "H.fs\u25D9.fs"
+                        "x\nAnalyzed file: y.fs"
+                        "\U0001F600.fs"
+                    ]
+
+                let isSeen = seen (names |> List.map full)
+
+                for name in names do
+                    Expect.isTrue (isSeen (full name)) name
+
+                for name in [ "R\u00F6kning.fs"; "l.fs"; "H.fs"; "y.fs"; "a b.fs2"; "\u00E4.fs" ] do
+                    Expect.isFalse (isSeen (full name)) name
+
+                // `two` can be a link.
+                let separator = string Path.DirectorySeparatorChar
+                let isSeen = seen [ full $"two{separator}..{separator}H.fs"; "H.fs"; full "A.fs" ]
+                Expect.isFalse (isSeen (full "H.fs")) "only an exact and full path"
+                Expect.isTrue (isSeen (full "A.fs")) "the other one"
+
+                for text, expected in
+                    [
+                        sarif [], "FSharp.CognitiveComplexity.Analyzers 0.2.0 or later"
+                        sarif [ "FCC001", "Analyzed file: " + full "H.fs" ], "do not say which files"
+                        sarif [ "FCC100", "Seen: " + full "H.fs" ], "does not understand a message of FCC100"
+                        "{}", "cannot be read"
+                        "x", "cannot be read"
+                    ] do
+                    Expect.stringContains (Expect.wantError (SeenFiles.read text) text) expected text
+
             testCase "a path that is too long or too deep is not left out"
             <| fun () ->
                 let globs = Globs.create [ "**" ]
@@ -258,6 +316,11 @@ let private inRepository =
 let private reasonOf (result: StepResult) =
     match result.Outcome with
     | Failed(reason, _) -> reason
+    | other -> failtest $"it did not fail: {other}"
+
+let private outputOf (result: StepResult) =
+    match result.Outcome with
+    | Failed(_, output) -> output
     | other -> failtest $"it did not fail: {other}"
 
 let private stepTests =
@@ -421,7 +484,7 @@ let private stepTests =
 
                     Expect.equal
                         (regressions output |> List.map (fun (rule, file, _) -> rule, file))
-                        [ "GATE050", "src/A.fsproj" ]
+                        [ "GATE051", "src/A.fs"; "GATE050", "src/A.fsproj" ]
                         name
 
             testCase "projects that the solution does not name"
@@ -442,7 +505,7 @@ let private stepTests =
                 repo.Write("ignored/I.fsproj", project "")
                 let code, output = gate "ok" repo []
                 Expect.equal (code, regressions output) (0, []) output
-                Expect.stringContains output "\"legacy\":2" "the old one, and that of the analyzers"
+                Expect.stringContains output "\"legacy\":3" "the old one, its file, and that of the analyzers"
 
                 repo.Write("new/N.fsproj", project "")
                 let code, output = gate "ok" repo []
@@ -461,7 +524,7 @@ let private stepTests =
 
                 Expect.equal
                     (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
-                    (1, [ "GATE050", "moved/O.fsproj" ])
+                    (1, [ "GATE051", "moved/A.fs"; "GATE050", "moved/O.fsproj" ])
                     "it is not the old one"
 
                 // git still lists it until the deletion is staged.
@@ -488,6 +551,196 @@ let private stepTests =
                     (1, [ "GATE050", "src/A.fsproj" ])
                     "touched"
 
+            testCase "a change cannot hide a file from the analyzers"
+            <| fun () ->
+                let hidden = "module H\n// only for the build\n// FCC001 f 99\nlet f = 1\n"
+
+                use repo =
+                    FixtureRepo.CreateFrom(
+                        files
+                        @ [
+                            ".gitignore", "obj/"
+                            "src/Old.fs", hidden
+                            "old/O.fsproj", project ""
+                            "old/A.fs", "module X\n"
+                        ]
+                    )
+
+                for path in [ "src/obj/Made.fs"; "tests/New.fs"; "tests/deep/New.fs"; "src/Seen.fs" ] do
+                    repo.Write(path, (if path = "src/Seen.fs" then "module S\n" else hidden))
+
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+
+                let expected =
+                    [ "old/New.fs"; "shared/New.fs"; "src/New.fs"; "src/deep/New.fs"; "top.fs" ]
+
+                expected |> List.iter (fun path -> repo.Write(path, hidden))
+                let code, output = gate "ok" repo []
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file) |> List.sort)
+                    (1, expected |> List.map (fun path -> "GATE051", path))
+                    output
+
+                Expect.stringContains output "Add the file to a project" "the hint"
+
+                // An old one is only old with its old content.
+                expected |> List.iter (fun path -> File.Delete(repo.FullPath path))
+                repo.Write("src/Old.fs", hidden + "let g = 2\n")
+                let code, output = gate "ok" repo []
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE051", "src/Old.fs" ])
+                    output
+
+                expected |> List.iter (fun path -> repo.Write(path, hidden))
+
+                // A person can leave out shared files of tests.
+                let exclude = [ "tests/**"; "shared/**"; "old/**" ]
+                let result = runStep "ok" { inRepository with Exclude = exclude } repo
+
+                Expect.equal
+                    (result.Findings
+                     |> List.filter (fun f -> f.RuleId = "GATE051")
+                     |> List.choose (fun f -> f.Location |> Option.map _.Path)
+                     |> List.sort)
+                    [ "src/New.fs"; "src/Old.fs"; "src/deep/New.fs"; "top.fs" ]
+                    "without them"
+
+            testCase "an old file with other line endings is still an old one"
+            <| fun () ->
+                use repo =
+                    FixtureRepo.CreateFrom(files @ [ "src/Old.fs", "module O\n// only for the build\n" ])
+
+                // The base is checked out with CRLF then.
+                repo.Git [ "config"; "core.autocrlf"; "true" ] |> ignore
+                let code, output = gate "ok" repo []
+                Expect.equal (code, regressions output) (0, []) output
+
+            testCase "every change of an old file counts, also with a byte order mark"
+            <| fun () ->
+                let content letter =
+                    $"\uFEFFmodule O\n// only for the build\nlet x = \"{letter}\"\n"
+
+                use repo = FixtureRepo.CreateFrom(files @ [ "src/Old.fs", content "\u0416" ])
+                repo.Write("src/Old.fs", content "\u0428")
+                let code, output = gate "ok" repo []
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE051", "src/Old.fs" ])
+                    output
+
+            testCase "a file that is a link out of the repository is a finding without its content"
+            <| fun () ->
+                // On Windows a link to a file needs a right that most users do not have.
+                if not (OperatingSystem.IsWindows()) then
+                    use repo = FixtureRepo.CreateFrom files
+                    let outside = tempDirectory "agent-gates-outside"
+                    let file = Path.Combine(outside, "secret.txt")
+
+                    try
+                        File.WriteAllText(file, "// only for the build")
+                        repo.Write("other/x.txt", "")
+                        File.CreateSymbolicLink(repo.FullPath "other/Secret.fs", file) |> ignore
+                        // It never ends.
+                        File.CreateSymbolicLink(repo.FullPath "other/Zero.fs", "/dev/zero") |> ignore
+
+                        let found () =
+                            (runStep "ok" inRepository repo).Findings
+                            |> List.filter (fun f -> f.RuleId = "GATE051")
+                            |> List.map (fun f -> f.Location |> Option.map _.Path, f.Fingerprint)
+                            |> List.sort
+
+                        let before = found ()
+
+                        Expect.equal
+                            (before |> List.map fst)
+                            [ Some "other/Secret.fs"; Some "other/Zero.fs" ]
+                            "both are reported"
+
+                        File.WriteAllText(file, "// only for the build, another secret")
+                        Expect.equal (found ()) before "nothing about the content"
+                    finally
+                        deleteTreeWithRetry outside
+
+            testCase "names with other characters"
+            <| fun () ->
+                let hidden = "module H\n// only for the build\n"
+                use repo = FixtureRepo.CreateFrom files
+
+                let found () =
+                    (runStep "ok" inRepository repo).Findings
+                    |> List.filter (fun f -> f.RuleId = "GATE051")
+                    |> List.choose (fun f -> f.Location |> Option.map _.Path)
+                    |> List.sort
+
+                repo.Write("src/R\u00E4kning.fs", "module R\n")
+                repo.Write("src/\u041C\u043E\u0434\u0435\u043B\u044C.fs", "module Z\n")
+                repo.Write("src/\u0141\u00F3d\u017A\u0142.fs", "module L\n")
+                Expect.equal (found ()) [] "they were looked at"
+
+                // In the text output of the tool it looks like the first one on Windows.
+                repo.Write("src/R\u00F6kning.fs", hidden)
+                Expect.equal (found ()) [ "src/R\u00F6kning.fs" ] "another file does not hide it"
+
+            testCase "a name with a line break cannot say that another file was looked at"
+            <| fun () ->
+                // Windows has no such names.
+                if not (OperatingSystem.IsWindows()) then
+                    use repo = FixtureRepo.CreateFrom files
+                    repo.Write("src/H.fs", "module H\n// only for the build\n")
+                    repo.Write("src/H.fs\n.fsx", "")
+                    repo.Write("src/x\nAnalyzed file: H.fs", "module X\n")
+
+                    let found =
+                        (runStep "ok" inRepository repo).Findings
+                        |> List.filter (fun f -> f.RuleId = "GATE051")
+                        |> List.choose (fun f -> f.Location |> Option.map _.Path)
+
+                    Expect.equal found [ "src/H.fs" ] "only the hidden one"
+
+            testCase "a link is not the project that the solution names"
+            <| fun () ->
+                // On Windows a link to a file needs a right that most users do not have.
+                if not (OperatingSystem.IsWindows()) then
+                    use repo = FixtureRepo.CreateFrom files
+                    repo.Write("other/x.txt", "")
+
+                    File.CreateSymbolicLink(repo.FullPath "other/B.fsproj", "../src/A.fsproj")
+                    |> ignore
+
+                    let found =
+                        (runStep "ok" inRepository repo).Findings
+                        |> List.filter (fun f -> f.RuleId = "GATE050")
+                        |> List.choose (fun f -> f.Location |> Option.map _.Path)
+
+                    Expect.equal found [ "other/B.fsproj" ] "it can be built with other shared files"
+
+            testCase "files of a project that is reached through a link"
+            <| fun () ->
+                use repo = FixtureRepo.CreateFrom files
+                createDirectoryLink (repo.FullPath "link") (repo.FullPath "src")
+
+                try
+                    repo.Write("All.sln", solution.Replace("src\\A.fsproj", "link\\A.fsproj"))
+                    let result = runStep "ok" inRepository repo
+
+                    let found = result.Findings |> List.map _.RuleId
+
+                    Expect.equal result.Outcome Finished "it did its work"
+
+                    // Its files were seen, but the project itself can be built with other shared files.
+                    Expect.equal (List.sort found) [ "FCC001"; "GATE050" ] "the files are the same"
+
+                    repo.Write("src/New.fs", "module N\n// only for the build\n")
+                    let found = (runStep "ok" inRepository repo).Findings |> List.map _.RuleId
+                    Expect.contains found "GATE051" "another file is still seen"
+                finally
+                    deleteLink (repo.FullPath "link")
+
             testCase "a project that is not there is not left out"
             <| fun () ->
                 use repo = FixtureRepo.CreateFrom files
@@ -513,10 +766,22 @@ let private stepTests =
                         "unwritten", "Could not write sarif"
                         "unknown", "does not understand a message of FCC001"
                         "nothing", "gave no result"
+                        "silent", "do not say which files they looked at"
+                        "forged", "does not understand a message of FCC100"
                         "missing", "GATE002: fsharp-analyzers is not installed"
                     ] do
                     let result = runStep mode inRepository repo
                     Expect.stringContains (reasonOf result) expected mode
+
+                    let output = outputOf result
+
+                    Expect.isFalse
+                        (output |> List.exists _.Contains("Analyzed file: "))
+                        "the names of files do not take the place of an error"
+
+                    if mode = "crash" then
+                        Expect.contains output "the reason" "it is still there"
+
                     Expect.isEmpty result.Findings mode
 
             testCase "analyzers that are not there"

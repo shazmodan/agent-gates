@@ -101,7 +101,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 {
   "id": "fsharp-analyzers",
   "builtin": "fsharp-analyzers",
-  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.1/analyzers/dotnet/fs"],
+  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.2.0/analyzers/dotnet/fs"],
   "exclude": ["tests/App.Tests/App.Tests.fsproj"],
   "modes": ["full"],
   "dependsOn": ["build"]
@@ -110,7 +110,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 
 `dotnet gate init --fsharp-analyzers` sets all of this up:
 
-- It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.1.1 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
+- It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.2.0 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
 - It uses the first project of the solution without tests, the nearest to the top. The analyzers look at all F# projects of the solution that `exclude` does not leave out.
 - Packages come from the sources that the repository has set (`dotnet nuget list source`), and it prints them. Look at them first in a repository that you do not trust: a source can have another package under the same name.
 - With a tool manifest or a package that is there already, it restores all tools of the manifest, or the project.
@@ -119,12 +119,14 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 To do it yourself:
 
 - Put the tool in the tool manifest (`dotnet tool install fsharp-analyzers`), and the package in a project with `PrivateAssets="all"`, so that `dotnet restore` gets it. The version in `analyzers` has to be the same.
+- One of the analyzers has to be FSharp.CognitiveComplexity.Analyzers 0.2.0 or later, also when you use others: only it says which files were analyzed. The step fails without it.
 - Findings of FCC001 to FCC004 have a measured value. A function that was above the limit already is only a regression when its value got worse.
 - Two functions with the same name in a file, for example in two modules, are compared by their values only: when one gets better and the other gets as bad as that one was, nothing is reported.
 - The step fails when an analyzer crashes, and when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
 - `exclude` has globs of project files, such as `tests/**` or `tests/App.Tests/App.Tests.fsproj`. `gate init` puts the projects with tests there: those that refer to `Microsoft.NET.Test.Sdk` or set `IsTestProject`, in the project file itself. Add those of new test projects yourself: what a project says about itself does not count later, because a change could say it of any code. A change of `gate.json` is [GATE003](gate-rules/GATE003.md).
 - An F# project in the repository that neither the solution nor `exclude` names is [GATE050](gate-rules/GATE050.md), because it can still be built when another project refers to it. As always, old ones do not fail the gate.
-- A file that only a project in `exclude` compiles is not looked at, wherever it is.
+- An F# file that the analyzers did not see is [GATE051](gate-rules/GATE051.md), unless `exclude` leaves out the nearest project above it: a project can have a file only for the build. For shared files of tests without a project above them, add a glob that matches the files to `exclude`; for files that the analyzers do see, only the globs of projects count.
+- A file below a project in `exclude` is not looked at when only that project compiles it.
 - Until 0.2.0 the step left out projects with tests by itself, and `includeTests` changed that. `includeTests` is an error now: remove it, and add `exclude`.
 - A change of `fcc.json`, which has the limits, is [GATE003](gate-rules/GATE003.md). A new comment that silences an analyzer (`// fsharpanalyzer: ignore-line`) is reported by change-guard ([CG001](rules/CG001.md)).
 
@@ -282,6 +284,7 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [GATE040](gate-rules/GATE040.md) | error or warning | Package with a known vulnerability |
 | [GATE041](gate-rules/GATE041.md) | warning | Audit of packages not complete |
 | [GATE050](gate-rules/GATE050.md) | error | Project that no analyzer looks at |
+| [GATE051](gate-rules/GATE051.md) | error | Source file that no analyzer looks at |
 | [FCC001](gate-rules/FCC001.md) | warning | Function that is hard to read |
 | [FCC002](gate-rules/FCC002.md) | warning | Matches nested too deeply |
 | [FCC003](gate-rules/FCC003.md) | warning | Function with too many parameters |

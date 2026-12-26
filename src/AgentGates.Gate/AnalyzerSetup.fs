@@ -11,7 +11,7 @@ open AgentGates.Core.Process
 let toolVersion = Tools.fsharpAnalyzersVersion
 
 /// The version that fits the tool.
-let packageVersion = "0.1.1"
+let packageVersion = "0.2.0"
 
 /// What it uses of the computer.
 type Host =
@@ -378,13 +378,27 @@ let run
                 |> Result.bind (fun all -> version |> Result.map (fun v -> all @ Option.toList v)))
             (Ok [])
 
-    /// The project that has or gets the package, and whether the tool and the package are there.
+    let notLookedAt (project: string) =
+        $"{solution} names {project}, which git does not list. It was not looked at for the package or its version."
+
+    /// The project that has or gets the package, whether the tool and the package are there, and the projects that git
+    /// does not list.
     let prepare (projects: string list) =
         let named =
             projects
             |> List.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
 
-        let projects = named |> List.filter (fun path -> List.contains path files)
+        // A link inside the repository leads to a project that git lists by its own name.
+        let listed (path: string) =
+            inside root path
+            |> Result.toOption
+            |> Option.map (fun real -> Path.GetRelativePath(root, real).Replace('\\', '/'))
+            |> Option.toList
+            |> List.append [ path ]
+            |> List.tryFind (fun path -> List.contains path files)
+
+        let projects = named |> List.choose listed |> List.distinct
+        let unlisted = named |> List.filter (listed >> Option.isNone)
 
         let unreadable =
             // git does not list what is behind a link, but the solution can name it.
@@ -400,7 +414,11 @@ let run
 
         match unreadable, chosen with
         | Some reason, _ -> Error reason
-        | None, None -> Error $"{solution} has no F# project without tests, which the analyzers need"
+        | None, None ->
+            $"{solution} has no F# project without tests, which the analyzers need"
+            :: List.map notLookedAt unlisted
+            |> String.concat "\n"
+            |> Error
         | None, Some chosen ->
             let user, versions = packageUse root (projects @ shared)
 
@@ -412,7 +430,7 @@ let run
             |> Result.bind (fun toolVersions ->
                 checkVersion "the tool fsharp-analyzers" toolVersion toolVersions
                 |> Result.bind (fun () -> checkVersion FSharpAnalyzersStep.package packageVersion versions)
-                |> Result.map (fun () -> project, not toolVersions.IsEmpty, user.IsSome))
+                |> Result.map (fun () -> project, not toolVersions.IsEmpty, user.IsSome, unlisted))
 
     let install (project: string) (hasTool: bool) (hasPackage: bool) =
         [
@@ -490,7 +508,7 @@ let run
         | Ok projects ->
             match prepare projects with
             | Error reason -> return Error reason
-            | Ok(project, hasTool, hasPackage) ->
+            | Ok(project, hasTool, hasPackage, unlisted) ->
                 match! checkCentralFile project with
                 | Error reason -> return Error reason
                 | Ok() ->
@@ -520,7 +538,8 @@ let run
                                     | Tools.Broken reason, _ -> return Error $"fsharp-analyzers does not work: {reason}"
                                     | _, Error reason -> return Error reason
                                     | Tools.Available, Ok _ ->
-                                        return! rest path (whatItDid project hasTool hasPackage sources)
+                                        let done' = whatItDid project hasTool hasPackage sources
+                                        return! rest path (done' @ List.map notLookedAt unlisted)
                             })
 
                     return result |> Result.mapError (fun reason -> $"{reason}\n{sources}")

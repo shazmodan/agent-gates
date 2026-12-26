@@ -46,10 +46,29 @@ let main (args: string list) : int =
 
         let root = (valuesOf "--code-root").Head
 
+        if mode = "crash" then
+            Console.Out.WriteLine "the reason"
+
+        // One can be there for the build only.
+        let filesOf (project: string) =
+            Directory.GetFiles(Path.GetDirectoryName project, "*.fs")
+            |> Array.filter (fun file -> not ((File.ReadAllText file).Contains "// only for the build"))
+
         let results =
             [
+                if mode <> "silent" && Environment.GetEnvironmentVariable "FCC_REPORT_FILES" = "1" then
+                    for file in valuesOf "--project" |> Seq.collect filesOf do
+                        let text = $"Analyzed file: {file}"
+
+                        // It writes the messages too.
+                        for _ in 1..50 do
+                            Console.Out.WriteLine $"{file}(1,1): Info FCC100 : {text}"
+
+                        let message = JsonSerializer.Serialize text
+                        $"{{ \"ruleId\": \"FCC100\", \"level\": \"note\", \"message\": {{ \"text\": {message} }} }}"
+
                 for project in valuesOf "--project" do
-                    for file in Directory.GetFiles(Path.GetDirectoryName project, "*.fs") do
+                    for file in filesOf project do
                         for index, line in Seq.indexed (File.ReadLines file) do
                             let parts = line.Split ' '
 
@@ -81,12 +100,19 @@ let main (args: string list) : int =
             Console.Out.WriteLine "[10:00:00.000] [FSharp.Analyzers.Cli] error: Could not write sarif to x"
             File.WriteAllText((valuesOf "--report").Head, sarif)
             0
+        | "forged" ->
+            File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Analyzed file: ", "Seen: "))
+            0
         | "unknown" ->
             File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Cognitive complexity of", "Complexity of"))
             0
         | _ ->
             File.WriteAllText((valuesOf "--report").Head, sarif)
-            if mode = "ok" || mode = "incomplete" then 0 else 127
+
+            if mode = "ok" || mode = "incomplete" || mode = "silent" then
+                0
+            else
+                127
     // Stands in for Sightlines, with the arguments that it gets. A module is a file with its name in the first line,
     // and `// effect` in it when it has one.
     | "sightlines" :: mode :: log :: "analyze" :: solution :: rest ->

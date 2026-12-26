@@ -38,7 +38,7 @@ type private FakeDotnet(repo: FixtureRepo, failAt: string, ?throws: bool, ?centr
 
             repo.Write(path, manifest "0.43.1")
         elif args.Head = "add" then
-            repo.Write(args[1], project $"<PackageReference Include=\"{package}\" Version=\"0.1.1\" />")
+            repo.Write(args[1], project $"<PackageReference Include=\"{package}\" Version=\"0.2.0\" />")
             repo.Write("src/packages.lock.json", "{}")
 
             centralFile
@@ -124,12 +124,12 @@ let private stepOf (repo: FixtureRepo) =
         | _ -> None)
 
 let private path =
-    "{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.1/analyzers/dotnet/fs"
+    "{nuget}/fsharp.cognitivecomplexity.analyzers/0.2.0/analyzers/dotnet/fs"
 
 let private installTool = "tool install fsharp-analyzers --version 0.43.1"
 
 let private addPackage target =
-    $"add {target} package {package} --version 0.1.1"
+    $"add {target} package {package} --version 0.2.0"
 
 [<Tests>]
 let tests =
@@ -247,7 +247,7 @@ let tests =
                     FixtureRepo.CreateFrom
                         [
                             "dotnet-tools.json", manifest "0.43.1"
-                            "src/A.fsproj", project $"<PackageReference Include=\"{package}\" Version=\"0.1.1\" />"
+                            "src/A.fsproj", project $"<PackageReference Include=\"{package}\" Version=\"0.2.0\" />"
                             "src/A.fs", "module A\n"
                         ]
 
@@ -484,6 +484,40 @@ let tests =
                             deleteLink (repo.FullPath "lib")
 
                         deleteTree outside
+
+            testCase "a project that the solution names through a link, and one that git does not list"
+            <| fun () ->
+                let slnx =
+                    "<Solution><Project Path=\"link/A.fsproj\" /><Project Path=\"ignored/I.fsproj\" /></Solution>"
+
+                use repo =
+                    FixtureRepo.CreateFrom((".gitignore", "link\nignored/\n") :: ("All.slnx", slnx) :: oneProject)
+
+                repo.Write("ignored/I.fsproj", project "")
+                createDirectoryLink (repo.FullPath "link") (repo.FullPath "src")
+
+                try
+                    let dotnet = FakeDotnet(repo, "")
+                    let lines = Expect.wantOk (setUp dotnet repo) "set up" |> String.concat "\n"
+                    Expect.contains dotnet.Calls (addPackage "./src/A.fsproj") "by the name that git has"
+                    Expect.stringContains lines "names ignored/I.fsproj, which git does not list" "said"
+                    Expect.isFalse (lines.Contains "names link/A.fsproj") "it was looked at"
+                finally
+                    deleteLink (repo.FullPath "link")
+
+            testCase "without a project to use, it names those that git does not list"
+            <| fun () ->
+                let slnx = "<Solution><Project Path=\"ignored/I.fsproj\" /></Solution>"
+
+                use repo =
+                    FixtureRepo.CreateFrom((".gitignore", "ignored/\n") :: ("All.slnx", slnx) :: oneProject)
+
+                repo.Write("ignored/I.fsproj", project "")
+                let dotnet = FakeDotnet(repo, "")
+                let reason = Expect.wantError (setUp dotnet repo) "refused"
+                Expect.stringContains reason "has no F# project without tests" "why"
+                Expect.stringContains reason "names ignored/I.fsproj, which git does not list" "which one"
+                Expect.isEmpty dotnet.Calls "nothing ran"
 
             testCase "links are not followed"
             <| fun () ->
