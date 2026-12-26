@@ -11,7 +11,7 @@ open AgentGates.Core.Process
 let toolVersion = Tools.fsharpAnalyzersVersion
 
 /// The version that fits the tool.
-let packageVersion = "0.1.1"
+let packageVersion = "0.2.0"
 
 /// What it uses of the computer.
 type Host =

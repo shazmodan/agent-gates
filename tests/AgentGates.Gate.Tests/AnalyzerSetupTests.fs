@@ -38,7 +38,7 @@ type private FakeDotnet(repo: FixtureRepo, failAt: string, ?throws: bool, ?centr
 
             repo.Write(path, manifest "0.43.1")
         elif args.Head = "add" then
-            repo.Write(args[1], project $"<PackageReference Include=\"{package}\" Version=\"0.1.1\" />")
+            repo.Write(args[1], project $"<PackageReference Include=\"{package}\" Version=\"0.2.0\" />")
             repo.Write("src/packages.lock.json", "{}")
 
             centralFile
@@ -124,12 +124,12 @@ let private stepOf (repo: FixtureRepo) =
         | _ -> None)
 
 let private path =
-    "{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.1/analyzers/dotnet/fs"
+    "{nuget}/fsharp.cognitivecomplexity.analyzers/0.2.0/analyzers/dotnet/fs"
 
 let private installTool = "tool install fsharp-analyzers --version 0.43.1"
 
 let private addPackage target =
-    $"add {target} package {package} --version 0.1.1"
+    $"add {target} package {package} --version 0.2.0"
 
 [<Tests>]
 let tests =
@@ -247,7 +247,7 @@ let tests =
                     FixtureRepo.CreateFrom
                         [
                             "dotnet-tools.json", manifest "0.43.1"
-                            "src/A.fsproj", project $"<PackageReference Include=\"{package}\" Version=\"0.1.1\" />"
+                            "src/A.fsproj", project $"<PackageReference Include=\"{package}\" Version=\"0.2.0\" />"
                             "src/A.fs", "module A\n"
                         ]
 

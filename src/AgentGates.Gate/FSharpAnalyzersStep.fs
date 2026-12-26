@@ -127,8 +127,14 @@ let isTestProject (text: string) : bool =
 let private hasExtension (extension: string) (path: string) =
     path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
 
-/// Runs a program of .NET at the top of the repository, without build servers that stay.
-let runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) =
+/// Runs a program of .NET at the top of the repository, without build servers that stay, and with more variables.
+let private runDotnetWith
+    (variables: (string * string) list)
+    root
+    (timeout: TimeSpan)
+    (executable: string)
+    (args: string list)
+    =
     let spec = Process.spec executable args root
 
     Process.run
@@ -137,9 +143,13 @@ let runDotnet root (timeout: TimeSpan) (executable: string) (args: string list) 
             MaxOutputBytes = maxOutput
             Environment =
                 { spec.Environment with
-                    Set = ("MSBUILDDISABLENODEREUSE", "1") :: spec.Environment.Set
+                    Set = ("MSBUILDDISABLENODEREUSE", "1") :: variables @ spec.Environment.Set
                 }
         }
+
+/// Runs a program of .NET at the top of the repository, without build servers that stay.
+let runDotnet root timeout executable args =
+    runDotnetWith [] root timeout executable args
 
 /// Whether the names in a solution can be read from `dotnet sln list`, which prints one on each line: a line break in a
 /// name would make another name of its end. Only XML can write one, also as a default value in a document type.
@@ -351,16 +361,25 @@ let findPackage (versions: string list) (root: string) : Async<string option> =
             |> Option.bind (fun packages -> usedIn packages versions)
     }
 
-let private readResult (root: string) (step: Step) (result: ProcessResult) : Result<SarifInput.SarifResult, string> =
+let private readResult (root: string) (step: Step) (result: ProcessResult) =
+    let withoutFiles (finding: Finding) =
+        if finding.RuleId = SeenFiles.rule then
+            None
+        else
+            Some(withMetric finding)
+
     SarifInput.readText root step.Id resultFile
     |> Result.mapError (fun reason -> $"fsharp-analyzers gave no result: {reason}")
     |> Result.bind (fun text ->
         if isComplete text then
-            SarifInput.readWith withMetric root step.Id resultFile
+            SeenFiles.read text
+            |> Result.bind (fun isSeen ->
+                SarifInput.readWith withoutFiles root step.Id resultFile
+                |> Result.map (fun found -> found, isSeen))
         else
             Error
                 "the analyzers did not see everything, because a project does not compile or an analyzer crashed; does the step depend on the one with 'build'?")
-    |> Result.bind (fun found ->
+    |> Result.bind (fun (found, isSeen) ->
         let unknown = found.Findings |> List.tryFind isNotUnderstood
 
         match ownError result, unknown with
@@ -374,10 +393,12 @@ let private readResult (root: string) (step: Step) (result: ProcessResult) : Res
             || found.Findings |> List.exists (fun f -> f.Severity = Severity.Error)
             ->
             // A file can be in several projects.
-            Ok
+            Ok(
                 { found with
                     Findings = found.Findings |> List.distinctBy (fun f -> f.RuleId, f.Location, f.Message)
-                }
+                },
+                isSeen
+            )
         | None, None -> Error "it gave no error that explains its exit code")
 
 /// The directory of a path of git, which is empty at the top of the repository.
@@ -492,12 +513,7 @@ let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string l
             | Ok tracked, Ok untracked ->
                 let listed = tracked @ (untracked |> List.map _.Value) |> List.distinct
 
-                // The end of such a name would be a line of its own in the output of the tool.
-                match listed |> List.tryFind (fun path -> path.Contains '\n' || path.Contains '\r') with
-                | Some path ->
-                    Error
-                        $"a file name has a line break, so it is not clear which files the tool looked at: {Text.sanitizeForTerminal path}"
-                | None -> Ok(find listed)
+                Ok(find listed)
     }
 
 /// Runs the analyzers on every F# project of the solution, except those that `gate.json` leaves out, and reports the
@@ -546,10 +562,8 @@ let run
                 @ [ "--analyzers-path" ]
                 @ directories
                 @ [ "--code-root"; root; "--report"; $".gate/run/{step.Id}/{resultFile}" ]
-                // It names the files that it looks at then.
-                @ [ "--verbosity"; "d" ]
 
-            match! runDotnet root step.Timeout executable args with
+            match! runDotnetWith [ SeenFiles.variable ] root step.Timeout executable args with
             | Error e -> return failed (Process.describe e) []
             | Ok result when isMissingTool Tools.fsharpAnalyzers.Command result ->
                 return
@@ -558,23 +572,7 @@ let run
                          + "`dotnet tool install fsharp-analyzers`")
                         (lastLines redact result)
             | Ok result ->
-                let asWritten =
-                    if OperatingSystem.IsWindows() then
-                        Some SeenFiles.asWrittenOnWindows
-                    else
-                        None
-
-                let read =
-                    readResult root step result
-                    |> Result.bind (fun found ->
-                        // The tool also writes the messages, and one can have a line break.
-                        if found.Findings |> List.exists _.Message.Contains("Running analyzers for ") then
-                            Error "a message of an analyzer looks like a line of the tool"
-                        else
-                            SeenFiles.read asWritten root result.StdOut
-                            |> Result.map (fun isSeen -> found, isSeen))
-
-                match read with
+                match readResult root step result with
                 | Error reason ->
                     return
                         failed

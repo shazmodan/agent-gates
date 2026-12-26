@@ -101,7 +101,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 {
   "id": "fsharp-analyzers",
   "builtin": "fsharp-analyzers",
-  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.1.1/analyzers/dotnet/fs"],
+  "analyzers": ["{nuget}/fsharp.cognitivecomplexity.analyzers/0.2.0/analyzers/dotnet/fs"],
   "exclude": ["tests/App.Tests/App.Tests.fsproj"],
   "modes": ["full"],
   "dependsOn": ["build"]
@@ -110,7 +110,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 
 `dotnet gate init --fsharp-analyzers` sets all of this up:
 
-- It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.1.1 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
+- It installs the tool `fsharp-analyzers` 0.43.1 for the repository, adds the package 0.2.0 to one F# project without tests, and writes the step. These versions fit together. Another version that is there already is refused.
 - It uses the first project of the solution without tests, the nearest to the top. The analyzers look at all F# projects of the solution that `exclude` does not leave out.
 - Packages come from the sources that the repository has set (`dotnet nuget list source`), and it prints them. Look at them first in a repository that you do not trust: a source can have another package under the same name.
 - With a tool manifest or a package that is there already, it restores all tools of the manifest, or the project.
@@ -119,6 +119,7 @@ The step `fsharp-analyzers` runs the tool of the same name with analyzers that y
 To do it yourself:
 
 - Put the tool in the tool manifest (`dotnet tool install fsharp-analyzers`), and the package in a project with `PrivateAssets="all"`, so that `dotnet restore` gets it. The version in `analyzers` has to be the same.
+- One of the analyzers has to be FSharp.CognitiveComplexity.Analyzers 0.2.0 or later, also when you use others: only it says which files were analyzed. The step fails without it.
 - Findings of FCC001 to FCC004 have a measured value. A function that was above the limit already is only a regression when its value got worse.
 - Two functions with the same name in a file, for example in two modules, are compared by their values only: when one gets better and the other gets as bad as that one was, nothing is reported.
 - The step fails when an analyzer crashes, and when a project does not compile, because the analyzers did not see everything then. Let it depend on the step with `build`: a reference to a C# project needs its build output.
@@ -283,7 +284,7 @@ Every run writes all findings to `.gate/last.sarif`, each with `gateClass` (`new
 | [GATE040](gate-rules/GATE040.md) | error or warning | Package with a known vulnerability |
 | [GATE041](gate-rules/GATE041.md) | warning | Audit of packages not complete |
 | [GATE050](gate-rules/GATE050.md) | error | Project that no analyzer looks at |
-| [GATE051](gate-rules/GATE051.md) | error | F# file that no analyzer looks at |
+| [GATE051](gate-rules/GATE051.md) | error | Source file that no analyzer looks at |
 | [FCC001](gate-rules/FCC001.md) | warning | Function that is hard to read |
 | [FCC002](gate-rules/FCC002.md) | warning | Matches nested too deeply |
 | [FCC003](gate-rules/FCC003.md) | warning | Function with too many parameters |

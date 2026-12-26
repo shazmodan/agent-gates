@@ -51,12 +51,13 @@ let main (args: string list) : int =
             Directory.GetFiles(Path.GetDirectoryName project, "*.fs")
             |> Array.filter (fun file -> not ((File.ReadAllText file).Contains "// only for the build"))
 
-        if mode <> "silent" && valuesOf "--verbosity" = [ "d" ] then
-            for file in valuesOf "--project" |> Seq.collect filesOf do
-                Console.Out.WriteLine $"[10:00:00.000] [FSharp.Analyzers.Cli] info: Running analyzers for {file}"
-
         let results =
             [
+                if mode <> "silent" && Environment.GetEnvironmentVariable "FCC_REPORT_FILES" = "1" then
+                    for file in valuesOf "--project" |> Seq.collect filesOf do
+                        let message = JsonSerializer.Serialize $"Analyzed file: {file}"
+                        $"{{ \"ruleId\": \"FCC100\", \"level\": \"note\", \"message\": {{ \"text\": {message} }} }}"
+
                 for project in valuesOf "--project" do
                     for file in filesOf project do
                         for index, line in Seq.indexed (File.ReadLines file) do
@@ -91,7 +92,7 @@ let main (args: string list) : int =
             File.WriteAllText((valuesOf "--report").Head, sarif)
             0
         | "forged" ->
-            File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Top contributors", "Running analyzers for /x"))
+            File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Analyzed file: ", "Seen: "))
             0
         | "unknown" ->
             File.WriteAllText((valuesOf "--report").Head, sarif.Replace("Cognitive complexity of", "Complexity of"))

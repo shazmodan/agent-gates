@@ -142,7 +142,7 @@ let private compareModels
         return
             result
             |> Result.bind (fun result ->
-                match result.ExitCode, SarifInput.readWith inRepository root step.Id name with
+                match result.ExitCode, SarifInput.readWith (inRepository >> Some) root step.Id name with
                 | (0 | 1), Ok found when
                     found.Findings |> List.exists (fun f -> f.Severity = Severity.Error) = (result.ExitCode = 1)
                     ->

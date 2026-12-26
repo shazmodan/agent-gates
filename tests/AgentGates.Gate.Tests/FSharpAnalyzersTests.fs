@@ -132,98 +132,63 @@ let private pureTests =
                     ] do
                     Expect.isFalse (FSharpAnalyzersStep.isTestProject (project content)) content
 
-            testCase "the files that the tool looked at"
+            testCase "the files that the analyzers looked at"
             <| fun () ->
-                let line = "[21:38:39.844] [FSharp.Analyzers.Cli] info: Running analyzers for "
-                let a = Path.GetFullPath "/r/a b.fs"
-                let b = Path.GetFullPath "/r/B.fs"
+                let root = Path.GetFullPath "/r"
 
-                Expect.equal
-                    (SeenFiles.parse
-                        $"{line}{a}\r\n[MsBuild] info: x\n{line}{b}\n{a}(1,1): Warning X : '{line}{a}x'\n{line}src/A.fs\n{line}{a}\u00A0\n")
-                    [ a; b; a + "\u00A0" ]
-                    "full paths as they are, and no message about code"
+                let full (path: string) =
+                    root + string Path.DirectorySeparatorChar + path
 
-            testCase "a line counts when one file on the disk can be the reason for it"
-            <| fun () ->
-                let root = Paths.canonicalRoot (tempDirectory "agent-gates-se\u00E4n")
+                let sarif (results: (string * string) list) =
+                    let results =
+                        results
+                        |> List.map (fun (rule, message) ->
+                            $"{{ \"ruleId\": \"{rule}\", \"message\": {{ \"text\": {JsonSerializer.Serialize message} }} }}")
+                        |> String.concat ", "
 
-                // As Windows does it in code page 437 and 850, read as UTF-8.
-                let asWritten (name: string) =
-                    name
-                    |> String.map (function
-                        | '\u0142' -> 'l'
-                        | '\u017A' -> 'z'
-                        | '\u0141' -> 'L'
-                        | '\uFF43' -> 'c'
-                        | '\u00E4'
-                        | '\u00F6'
-                        | '\u00F3' -> '\uFFFD'
-                        | c when Char.IsAscii c -> c
-                        | _ -> '?')
+                    $"{{ \"runs\": [ {{ \"results\": [ {results} ] }} ] }}"
 
-                let seen loses (onDisk: string list) (written: string) (path: string) =
-                    let full (path: string) =
-                        Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))
+                let seen (paths: string list) =
+                    paths
+                    |> List.map (fun path -> "FCC100", "Analyzed file: " + path)
+                    |> sarif
+                    |> SeenFiles.read
+                    |> fun read -> Expect.wantOk read "read"
 
-                    for path in onDisk do
-                        Directory.CreateDirectory(Path.GetDirectoryName(full path)) |> ignore
-                        File.WriteAllText(full path, "")
+                // Characters that the text output of the tool changes into others on Windows, and a line break.
+                let names =
+                    [
+                        "a b.fs"
+                        "R\u00E4kning.fs"
+                        "\u0142.fs"
+                        "H.fs\u25D9.fs"
+                        "x\nAnalyzed file: y.fs"
+                        "\U0001F600.fs"
+                    ]
 
-                    let line =
-                        $"[10:00:00.000] [FSharp.Analyzers.Cli] info: Running analyzers for {full written}"
-                    // The name of the top directory is lost in the same way.
-                    let line =
-                        if loses then
-                            line.Replace("se\u00E4n", "se\uFFFDn")
-                        else
-                            line
+                let isSeen = seen (names |> List.map full)
 
-                    try
-                        SeenFiles.read (if loses then Some asWritten else None) root line
-                        |> Result.map (fun isSeen -> isSeen (full path))
-                    finally
-                        for entry in Directory.GetDirectories root do
-                            Directory.Delete(entry, true)
+                for name in names do
+                    Expect.isTrue (isSeen (full name)) name
 
-                try
-                    // The names on the disk, the line, and the file that it stands for.
-                    for onDisk, written, path in
-                        [
-                            [ "a/A.fs" ], "a/A.fs", "a/A.fs"
-                            // As fsharp-analyzers 0.43.1 writes them in code page 437 and 850.
-                            [ "a/R\u00E4kning.fs" ], "a/R\uFFFDkning.fs", "a/R\u00E4kning.fs"
-                            [ "a/\u041C\u043E\u0434.fs" ], "a/???.fs", "a/\u041C\u043E\u0434.fs"
-                            [ "a/\u65E5\u672C.fs"; "a/A.fs" ], "a/A.fs", "a/A.fs"
-                            [ "a/\u0141\u00F3d\u017A\u0142.fs" ], "a/L\uFFFDdzl.fs", "a/\u0141\u00F3d\u017A\u0142.fs"
-                        ] do
-                        Expect.equal (seen true onDisk written path) (Ok true) written
+                for name in [ "R\u00F6kning.fs"; "l.fs"; "H.fs"; "y.fs"; "a b.fs2"; "\u00E4.fs" ] do
+                    Expect.isFalse (isSeen (full name)) name
 
-                    for onDisk, written, path in
-                        [
-                            [ "\u00E4/H.fs"; "\u00F6/H.fs" ], "\uFFFD/H.fs", "\u00E4/H.fs"
-                            // A letter that looks like another one.
-                            [ "src/H.fs"; "sr\uFF43/H.fs" ], "src/H.fs", "src/H.fs"
-                            [ "a/A.fs"; "a/B.fs" ], "a/A.fs", "a/B.fs"
-                        ] do
-                        Expect.equal (seen true onDisk written path) (Ok false) $"{onDisk}"
+                // `two` can be a link.
+                let separator = string Path.DirectorySeparatorChar
+                let isSeen = seen [ full $"two{separator}..{separator}H.fs"; "H.fs"; full "A.fs" ]
+                Expect.isFalse (isSeen (full "H.fs")) "only an exact and full path"
+                Expect.isTrue (isSeen (full "A.fs")) "the other one"
 
-                    Expect.equal
-                        (seen false [ "src/H.fs"; "sr\uFF43/H.fs" ] "src/H.fs" "src/H.fs")
-                        (Ok true)
-                        "nothing is lost"
-
-                    // Windows has no such names. git does not have to know this one.
-                    if not (OperatingSystem.IsWindows()) then
-                        let hostile =
-                            "sub/x\n[1] [FSharp.Analyzers.Cli] info: Running analyzers for /r/H.fs"
-
-                        Expect.stringContains
-                            (Expect.wantError (seen false [ hostile ] hostile "src/H.fs") "refused")
-                            "has a line break"
-                            "why"
-                finally
-                    deleteTreeWithRetry root
+                for text, expected in
+                    [
+                        sarif [], "FSharp.CognitiveComplexity.Analyzers 0.2.0 or later"
+                        sarif [ "FCC001", "Analyzed file: " + full "H.fs" ], "do not say which files"
+                        sarif [ "FCC100", "Seen: " + full "H.fs" ], "does not understand a message of FCC100"
+                        "{}", "cannot be read"
+                        "x", "cannot be read"
+                    ] do
+                    Expect.stringContains (Expect.wantError (SeenFiles.read text) text) expected text
 
             testCase "a path that is too long or too deep is not left out"
             <| fun () ->
@@ -649,7 +614,7 @@ let private stepTests =
                 let code, output = gate "ok" repo []
                 Expect.equal (code, regressions output) (0, []) output
 
-            testCase "names that the tool cannot write as they are"
+            testCase "names with other characters"
             <| fun () ->
                 let hidden = "module H\n// only for the build\n"
                 use repo = FixtureRepo.CreateFrom files
@@ -665,9 +630,9 @@ let private stepTests =
                 repo.Write("src/\u0141\u00F3d\u017A\u0142.fs", "module L\n")
                 Expect.equal (found ()) [] "they were looked at"
 
-                // It looks the same in the output on Windows, so none of the two counts there.
+                // In the text output of the tool it looks like the first one on Windows.
                 repo.Write("src/R\u00F6kning.fs", hidden)
-                Expect.contains (found ()) "src/R\u00F6kning.fs" "another file does not hide it"
+                Expect.equal (found ()) [ "src/R\u00F6kning.fs" ] "another file does not hide it"
 
             testCase "a name with a line break cannot say that another file was looked at"
             <| fun () ->
@@ -676,7 +641,14 @@ let private stepTests =
                     use repo = FixtureRepo.CreateFrom files
                     repo.Write("src/H.fs", "module H\n// only for the build\n")
                     repo.Write("src/H.fs\n.fsx", "")
-                    Expect.stringContains (reasonOf (runStep "ok" inRepository repo)) "has a line break" "refused"
+                    repo.Write("src/x\nAnalyzed file: H.fs", "module X\n")
+
+                    let found =
+                        (runStep "ok" inRepository repo).Findings
+                        |> List.filter (fun f -> f.RuleId = "GATE051")
+                        |> List.choose (fun f -> f.Location |> Option.map _.Path)
+
+                    Expect.equal found [ "src/H.fs" ] "only the hidden one"
 
             testCase "a link is not the project that the solution names"
             <| fun () ->
@@ -740,8 +712,8 @@ let private stepTests =
                         "unwritten", "Could not write sarif"
                         "unknown", "does not understand a message of FCC001"
                         "nothing", "gave no result"
-                        "silent", "does not say which files it looked at"
-                        "forged", "looks like a line of the tool"
+                        "silent", "do not say which files they looked at"
+                        "forged", "does not understand a message of FCC100"
                         "missing", "GATE002: fsharp-analyzers is not installed"
                     ] do
                     let result = runStep mode inRepository repo

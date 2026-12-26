@@ -1,4 +1,4 @@
-# GATE051 — F# file that no analyzer looks at
+# GATE051 — Source file that no analyzer looks at
 
 Severity: error
 
@@ -14,7 +14,7 @@ A project can have a file under a condition that is true for the build and false
 
 Add the file to a project of the solution (`<Compile Include="..." />`) without a condition, or delete it when nothing needs it. When it has to depend on a target framework or a configuration, use `#if` in the file for that.
 
-On Windows, two paths that differ only in characters outside of ASCII, such as `ä` and `ö`, can look the same in the output of the tool, and both files are reported then: give one of them another name.
+A file also counts as not looked at when it has a comment that turns off `FCC100`, the result that names the file, or when its name has the character U+FFFD. Remove the comment, or give the file another name.
 
 ## What not to do
 
