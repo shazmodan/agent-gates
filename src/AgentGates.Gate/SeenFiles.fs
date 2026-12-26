@@ -15,6 +15,10 @@ let variable: string * string = "FCC_REPORT_FILES", "1"
 
 let private start = "Analyzed file: "
 
+/// Whether a line of the output only repeats the name of a file. That is for people: nothing is decided with it.
+let isAboutFile (line: string) =
+    line.Contains($" {rule} : {start}", StringComparison.Ordinal)
+
 /// The messages of the results that name a file.
 let private messagesIn (sarif: string) : string list =
     use document = JsonDocument.Parse sarif

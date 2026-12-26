@@ -614,6 +614,53 @@ let private stepTests =
                 let code, output = gate "ok" repo []
                 Expect.equal (code, regressions output) (0, []) output
 
+            testCase "every change of an old file counts, also with a byte order mark"
+            <| fun () ->
+                let content letter =
+                    $"\uFEFFmodule O\n// only for the build\nlet x = \"{letter}\"\n"
+
+                use repo = FixtureRepo.CreateFrom(files @ [ "src/Old.fs", content "\u0416" ])
+                repo.Write("src/Old.fs", content "\u0428")
+                let code, output = gate "ok" repo []
+
+                Expect.equal
+                    (code, regressions output |> List.map (fun (rule, file, _) -> rule, file))
+                    (1, [ "GATE051", "src/Old.fs" ])
+                    output
+
+            testCase "a file that is a link out of the repository is a finding without its content"
+            <| fun () ->
+                // On Windows a link to a file needs a right that most users do not have.
+                if not (OperatingSystem.IsWindows()) then
+                    use repo = FixtureRepo.CreateFrom files
+                    let outside = tempDirectory "agent-gates-outside"
+                    let file = Path.Combine(outside, "secret.txt")
+
+                    try
+                        File.WriteAllText(file, "// only for the build")
+                        repo.Write("other/x.txt", "")
+                        File.CreateSymbolicLink(repo.FullPath "other/Secret.fs", file) |> ignore
+                        // It never ends.
+                        File.CreateSymbolicLink(repo.FullPath "other/Zero.fs", "/dev/zero") |> ignore
+
+                        let found () =
+                            (runStep "ok" inRepository repo).Findings
+                            |> List.filter (fun f -> f.RuleId = "GATE051")
+                            |> List.map (fun f -> f.Location |> Option.map _.Path, f.Fingerprint)
+                            |> List.sort
+
+                        let before = found ()
+
+                        Expect.equal
+                            (before |> List.map fst)
+                            [ Some "other/Secret.fs"; Some "other/Zero.fs" ]
+                            "both are reported"
+
+                        File.WriteAllText(file, "// only for the build, another secret")
+                        Expect.equal (found ()) before "nothing about the content"
+                    finally
+                        deleteTreeWithRetry outside
+
             testCase "names with other characters"
             <| fun () ->
                 let hidden = "module H\n// only for the build\n"
@@ -679,7 +726,9 @@ let private stepTests =
                     let found = result.Findings |> List.map _.RuleId
 
                     Expect.equal result.Outcome Finished "it did its work"
-                    Expect.equal found [ "FCC001" ] "the same project and files"
+
+                    // Its files were seen, but the project itself can be built with other shared files.
+                    Expect.equal (List.sort found) [ "FCC001"; "GATE050" ] "the files are the same"
 
                     repo.Write("src/New.fs", "module N\n// only for the build\n")
                     let found = (runStep "ok" inRepository repo).Findings |> List.map _.RuleId
@@ -718,6 +767,17 @@ let private stepTests =
                     ] do
                     let result = runStep mode inRepository repo
                     Expect.stringContains (reasonOf result) expected mode
+
+                    match result.Outcome with
+                    | Failed(_, output) ->
+                        Expect.isFalse
+                            (output |> List.exists _.Contains("Analyzed file: "))
+                            "the names of files do not take the place of an error"
+
+                        if mode = "crash" then
+                            Expect.contains output "the reason" "it is still there"
+                    | _ -> ()
+
                     Expect.isEmpty result.Findings mode
 
             testCase "analyzers that are not there"

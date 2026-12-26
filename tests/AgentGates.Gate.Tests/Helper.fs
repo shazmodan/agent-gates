@@ -46,6 +46,9 @@ let main (args: string list) : int =
 
         let root = (valuesOf "--code-root").Head
 
+        if mode = "crash" then
+            Console.Out.WriteLine "the reason"
+
         // One can be there for the build only.
         let filesOf (project: string) =
             Directory.GetFiles(Path.GetDirectoryName project, "*.fs")
@@ -55,7 +58,13 @@ let main (args: string list) : int =
             [
                 if mode <> "silent" && Environment.GetEnvironmentVariable "FCC_REPORT_FILES" = "1" then
                     for file in valuesOf "--project" |> Seq.collect filesOf do
-                        let message = JsonSerializer.Serialize $"Analyzed file: {file}"
+                        let text = $"Analyzed file: {file}"
+
+                        // It writes the messages too.
+                        for _ in 1..50 do
+                            Console.Out.WriteLine $"{file}(1,1): Info FCC100 : {text}"
+
+                        let message = JsonSerializer.Serialize text
                         $"{{ \"ruleId\": \"FCC100\", \"level\": \"note\", \"message\": {{ \"text\": {message} }} }}"
 
                 for project in valuesOf "--project" do

@@ -103,7 +103,8 @@ let ofGitPath (path: string) : Result<RepoPath, PathError> =
         else
             Ok(RepoPath path)
 
-let private isWithin (root: string) (full: string) =
+/// Whether a full path is `root` or below it. Links are not resolved.
+let isWithin (root: string) (full: string) =
     let root = Path.TrimEndingDirectorySeparator root
 
     String.Equals(full, root, pathComparison)

@@ -430,13 +430,30 @@ let private notLookedAt (rule: string) (message: string) (path: string) (content
     }
 
 /// The content of a file, for a finding that is another one when the content changes. The base can be checked out with
-/// other line endings, so they do not count.
-let private contentOf (path: string) =
+/// other line endings, so they do not count. Nothing is read from outside of the repository: a link can lead to a
+/// device that never ends, or to a secret.
+let private contentOf (root: string) (path: string) =
+    let hash (bytes: byte array) =
+        bytes |> SHA256.HashData |> Convert.ToHexString
+
+    let real = Paths.canonicalRoot path
+
     try
-        File.ReadAllText(path, Text.Encoding.Latin1).Replace("\r\n", "\n")
-        |> Text.Encoding.Latin1.GetBytes
-        |> SHA256.HashData
-        |> Convert.ToHexString
+        if not (Paths.isWithin root real) then
+            $"outside {FileInfo(path).LinkTarget}" |> Text.Encoding.UTF8.GetBytes |> hash
+        else
+            use stream = File.OpenRead real
+
+            if stream.Length > SarifInput.maxSize then
+                SHA256.HashData stream |> Convert.ToHexString
+            else
+                let bytes = Array.zeroCreate<byte>(int stream.Length)
+                let count = stream.ReadAtLeast(bytes, bytes.Length, false)
+
+                // Each byte is a character, also after a byte order mark.
+                Text.Encoding.Latin1.GetString(bytes, 0, count).Replace("\r\n", "\n")
+                |> Text.Encoding.Latin1.GetBytes
+                |> hash
     with
     | :? IOException
     | :? UnauthorizedAccessException -> "unreadable"
@@ -470,10 +487,8 @@ let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string l
                 // git still lists a file that was deleted.
                 |> List.filter (fun path -> hasExtension extension path && File.Exists(fullPath path))
 
-            // The solution can name a project through a link. A link that git lists is another project: it can be built
-            // with other shared files.
-            let named =
-                Paths.pathSet (named |> List.collect (fun path -> [ path; Paths.canonicalRoot path ]))
+            // A link and what it leads to are two projects: each can be built with other shared files.
+            let named = Paths.pathSet named
 
             let projects = withExtension ".fsproj"
             let files = withExtension ".fs"
@@ -503,7 +518,7 @@ let private findUnseen (repo: Git.Repo) (excluded: Globs.Globs) (named: string l
                             fileNotLookedAt
                             "no analyzer looked at this F# file: no project has it, or only under a condition that was false for them"
                             path
-                            (contentOf (fullPath path))
+                            (contentOf root (fullPath path))
             ]
 
         return
@@ -563,6 +578,15 @@ let run
                 @ directories
                 @ [ "--code-root"; root; "--report"; $".gate/run/{step.Id}/{resultFile}" ]
 
+            // The tool writes them too, and the reason for a failure should be among the last lines.
+            let withoutFiles (result: ProcessResult) =
+                { result with
+                    StdOut =
+                        Text.splitLines result.StdOut
+                        |> List.filter (SeenFiles.isAboutFile >> not)
+                        |> String.concat "\n"
+                }
+
             match! runDotnetWith [ SeenFiles.variable ] root step.Timeout executable args with
             | Error e -> return failed (Process.describe e) []
             | Ok result when isMissingTool Tools.fsharpAnalyzers.Command result ->
@@ -570,14 +594,14 @@ let run
                     failed
                         ("GATE002: fsharp-analyzers is not installed; use `dotnet tool restore` or "
                          + "`dotnet tool install fsharp-analyzers`")
-                        (lastLines redact result)
+                        (lastLines redact (withoutFiles result))
             | Ok result ->
                 match readResult root step result with
                 | Error reason ->
                     return
                         failed
                             $"{reason} (fsharp-analyzers ended with exit code {result.ExitCode})"
-                            (lastLines redact result)
+                            (lastLines redact (withoutFiles result))
                 | Ok(found, isSeen) ->
                     let! unseen = findUnseen repo excluded (projects |> List.map Path.GetFullPath) isSeen
 
