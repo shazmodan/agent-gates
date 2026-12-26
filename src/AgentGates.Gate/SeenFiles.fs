@@ -23,17 +23,20 @@ let isAboutFile (line: string) =
 let private messagesIn (sarif: string) : string list =
     use document = JsonDocument.Parse sarif
 
-    [
-        for run in document.RootElement.GetProperty("runs").EnumerateArray() do
-            match run.TryGetProperty "results" with
-            | true, results when results.ValueKind = JsonValueKind.Array ->
-                for result in results.EnumerateArray() do
-                    match result.TryGetProperty "ruleId" with
-                    | true, id when id.ValueKind = JsonValueKind.String && id.GetString() = rule ->
-                        string (result.GetProperty("message").GetProperty("text").GetString())
-                    | _ -> ()
-            | _ -> ()
-    ]
+    let results =
+        [
+            for run in document.RootElement.GetProperty("runs").EnumerateArray() do
+                match run.TryGetProperty "results" with
+                | true, results -> yield! results.EnumerateArray()
+                | false, _ -> ()
+        ]
+
+    results
+    |> List.filter (fun result ->
+        match result.TryGetProperty "ruleId" with
+        | true, id -> id.ValueKind = JsonValueKind.String && id.GetString() = rule
+        | false, _ -> false)
+    |> List.map (fun result -> string (result.GetProperty("message").GetProperty("text").GetString()))
 
 /// Whether a path stands for one file, whatever the disk has. A `..` after a link leads elsewhere for the system than
 /// for .NET.

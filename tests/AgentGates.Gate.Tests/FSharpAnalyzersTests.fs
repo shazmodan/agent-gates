@@ -318,6 +318,11 @@ let private reasonOf (result: StepResult) =
     | Failed(reason, _) -> reason
     | other -> failtest $"it did not fail: {other}"
 
+let private outputOf (result: StepResult) =
+    match result.Outcome with
+    | Failed(_, output) -> output
+    | other -> failtest $"it did not fail: {other}"
+
 let private stepTests =
     testList
         "Analyzers for F#"
@@ -768,15 +773,14 @@ let private stepTests =
                     let result = runStep mode inRepository repo
                     Expect.stringContains (reasonOf result) expected mode
 
-                    match result.Outcome with
-                    | Failed(_, output) ->
-                        Expect.isFalse
-                            (output |> List.exists _.Contains("Analyzed file: "))
-                            "the names of files do not take the place of an error"
+                    let output = outputOf result
 
-                        if mode = "crash" then
-                            Expect.contains output "the reason" "it is still there"
-                    | _ -> ()
+                    Expect.isFalse
+                        (output |> List.exists _.Contains("Analyzed file: "))
+                        "the names of files do not take the place of an error"
+
+                    if mode = "crash" then
+                        Expect.contains output "the reason" "it is still there"
 
                     Expect.isEmpty result.Findings mode
 
